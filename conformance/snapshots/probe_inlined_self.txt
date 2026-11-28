@@ -1,0 +1,53 @@
+== a stub of the holder
+   validate: No issues found
+   convert:
+     ex:p1 a ex:Parcel ;
+     	ex:label "Outer" ;
+     	ex:sender ex:p1 .
+     _:c14n0 a ex:Root ;
+     	ex:parcels ex:p1 .
+== the holder restated
+   validate: No issues found
+   convert:
+     ex:p1 a ex:Parcel ;
+     	ex:label "Outer" ;
+     	ex:sender ex:p1 .
+     _:c14n0 a ex:Root ;
+     	ex:parcels ex:p1 .
+== the holder contradicted
+   validate: No issues found
+   convert:
+     ex:p1 a ex:Parcel ;
+     	ex:label "Inner" , "Outer" ;
+     	ex:sender ex:p1 .
+     _:c14n0 a ex:Root ;
+     	ex:parcels ex:p1 .
+== the holder contradicted by a copy holding another
+   validate: No issues found
+   convert:
+     ex:p1 a ex:Parcel ;
+     	ex:label "Inner" , "Outer" ;
+     	ex:sender ex:p1 , ex:p2 .
+     ex:p2 a ex:Parcel .
+     _:c14n0 a ex:Root ;
+     	ex:parcels ex:p1 .
+== another parcel
+   validate: No issues found
+   convert:
+     ex:p1 a ex:Parcel ;
+     	ex:label "Outer" ;
+     	ex:sender ex:p2 .
+     ex:p2 a ex:Parcel ;
+     	ex:label "Other" .
+     _:c14n0 a ex:Root ;
+     	ex:parcels ex:p1 .
+== a stub of a holder whose class requires its label
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 'label' is a required property in /parcels/0/sender
+   convert:
+     exit 1: ValueError: label must be supplied
+== a container holding a stub of itself
+   validate: No issues found
+   convert:
+     ex:r1 a ex:Root ;
+     	ex:label "Top" ;
+     	ex:roots ex:r1 .

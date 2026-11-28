@@ -177,6 +177,27 @@ set to `null` as one that names no class, and reading a dict entry's
 `null` body as a record with only its key.
 
 ```bash
+uv run --project conformance conformance/probe_inlined_self.py
+```
+
+The inlined-self probe has a record name a copy of itself inline: a stub
+carrying only its id, a copy restating its fields, a copy contradicting
+them, and one contradicting them while holding another record, with
+another record inline for contrast. It prints `linkml-validate`'s
+verdict and the Turtle `linkml-convert` writes. A stub or a restatement
+is the one record, keeping the holder's own fields and citing itself
+(`ex:p1 ex:sender ex:p1`). A contradicting copy validates too, and the
+RDF merges both values; a record that copy holds is kept as a record of
+its own (`ex:p2 a ex:Parcel`). A stub leaving out a slot its class
+requires is refused where it sits (`'label' is a required property in
+/parcels/0/sender`), and a dataset container that is a record may hold a
+stub of itself, as any record may. It is the evidence behind `verify`
+reading such a copy as the holder, cited, keeping the holder's fields,
+and checking the copy where it sits. Reporting a contradicting copy as a
+duplicate identifier is panschema's own rule, as it is for any record
+defined twice.
+
+```bash
 uv run --project conformance conformance/probe_json_schema_null.py
 ```
 

@@ -216,6 +216,10 @@ fn base_from_mapping<'a>(
 struct ExpandFrame {
     record: String,
     bases: std::collections::BTreeMap<String, Result<String, &'static str>>,
+    /// The record's class when it is named by its authored identifier, so
+    /// an inline copy of it can be recognized as it; a key is unique only
+    /// within its container.
+    copyable: Option<String>,
 }
 
 /// A slot's authored value(s) on an instance, keyed by slot **name** (not the
@@ -376,6 +380,37 @@ fn attach_contained(
     inst.slot_values.sort_by(|a, b| a.slot.cmp(&b.slot));
 }
 
+/// Whether `read`, a second definition of `existing`'s id, would lose
+/// something if `existing` were kept. Restating a record is fine only when
+/// nothing is lost: the same record authored identically in two places is
+/// one entity referenced two ways. A different class, or values the kept
+/// record does not carry, mean a second definition was discarded.
+fn loses_content(existing: &Instance, read: &Instance) -> bool {
+    let class_conflict = existing.types != read.types;
+    let value_kept = |slot: &str, v: &InstanceValue| {
+        existing
+            .slot_values
+            .iter()
+            .find(|e| e.slot == slot)
+            .is_some_and(|e| {
+                e.values.iter().any(|kept| match (v, kept) {
+                    // Containment vs citation is a spelling of the
+                    // same edge, not a content difference.
+                    (
+                        InstanceValue::Reference { target: a, .. },
+                        InstanceValue::Reference { target: b, .. },
+                    ) => a == b,
+                    _ => v == kept,
+                })
+            })
+    };
+    let content_lost = read
+        .slot_values
+        .iter()
+        .any(|sv| sv.values.iter().any(|v| !value_kept(&sv.slot, v)));
+    class_conflict || content_lost
+}
+
 /// How a record read on its own is named when it has no identifier.
 const LONE_RECORD: &str = "(record)";
 
@@ -491,6 +526,10 @@ pub struct InstanceSet {
     /// emits it, but validation checks it as it checks any record. `None`
     /// when the container is a record (`root_record`) or there is none.
     pub vessel: Option<Instance>,
+    /// Inline copies of a record within that record, each named by where
+    /// it sits (`p1.sender`): the record itself is cited there, and nothing
+    /// emits a copy, but validation checks each as it checks any record.
+    pub copies: Vec<Instance>,
     /// Container-collection entries that loaded no record, with why —
     /// reported by validation so the entries stay visible even when no
     /// container record exists to carry them. Empty for readers that
@@ -545,9 +584,13 @@ pub enum KeyKind {
 
 impl InstanceSet {
     /// Every record a check reads: the fields of a container that is no
-    /// record (`vessel`) first, as `(root)` sorts first, then the records.
+    /// record (`vessel`) first, as `(root)` sorts first, then the records,
+    /// then the inline copies of a record within itself.
     pub fn checked_records(&self) -> impl Iterator<Item = &Instance> {
-        self.vessel.iter().chain(&self.instances)
+        self.vessel
+            .iter()
+            .chain(&self.instances)
+            .chain(&self.copies)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -685,6 +728,7 @@ impl InstanceSet {
             root: None,
             root_record: None,
             vessel: None,
+            copies: Vec::new(),
             root_collision: None,
             root_candidates: None,
             unusable_collection_entries: Vec::new(),
@@ -748,8 +792,13 @@ impl InstanceSet {
         // The root's own expansion declarations govern its metadata card
         // exactly as its record view. Reading the root's fields as a record
         // below owns gap reporting, so the metadata reports nothing.
-        let root_frame =
+        let mut root_frame =
             loader.expand_frame(root_in_findings, container, &root_resolved, None, None);
+        // A container that is a record can hold a copy of itself, as any
+        // record can (`conformance/probe_inlined_self.py`).
+        if authored_identifier {
+            root_frame.copyable = Some(root_name.clone());
+        }
         loader.expand_scope.push(root_frame);
         let root_expansions = loader.expansions.clone();
         let root_types = [root_name.to_string()];
@@ -891,6 +940,9 @@ impl InstanceSet {
         let mut emitted_root_id: Option<String> = None;
         let mut root_collision: Option<String> = None;
         let mut vessel = None;
+        // The container's frame served what it holds; it is not its own
+        // container, nor a copy of itself.
+        loader.expand_scope.pop();
         let root_value = serde_norway::Value::Mapping(root_fields);
         if !authored_identifier {
             // LinkML checks the container's fields whether or not it is a
@@ -1184,6 +1236,12 @@ struct LinkmlLoader<'a> {
     /// Inline records at reference-declared slots, keyed by record and
     /// slot with a running count, carried to the set in key order.
     undeclared_inlinings: std::collections::BTreeMap<(Option<String>, String), UndeclaredInlining>,
+    /// Copies of a record inlined inside that record, each with where it
+    /// sits, kept until that record loads so what they restate can be
+    /// checked against it.
+    self_copies: Vec<(String, Instance)>,
+    /// Those copies once checked, each named by where it sits.
+    checked_copies: Vec<Instance>,
     /// The id of the record whose fields are being ingested, so a finding
     /// raised below it can name its holder; `None` between records (a
     /// collection on the dataset container) and while the fields of a
@@ -1229,6 +1287,8 @@ impl<'a> LinkmlLoader<'a> {
             effective_slots_by_class: std::collections::BTreeMap::new(),
             unusable_entries: Vec::new(),
             undeclared_inlinings: std::collections::BTreeMap::new(),
+            self_copies: Vec::new(),
+            checked_copies: Vec::new(),
             current_holder: None,
             place: String::new(),
             anonymous_ids: std::collections::HashSet::new(),
@@ -1265,6 +1325,7 @@ impl<'a> LinkmlLoader<'a> {
         external_references.dedup();
         InstanceSet {
             instances: self.instances,
+            copies: self.checked_copies,
             duplicate_ids: self.duplicate_ids,
             undeclared_fields: self.undeclared_fields,
             expansion_gaps: self.expansion_gaps,
@@ -1493,6 +1554,7 @@ impl<'a> LinkmlLoader<'a> {
         ExpandFrame {
             record: record.to_string(),
             bases,
+            copyable: None,
         }
     }
 
@@ -2257,7 +2319,9 @@ impl<'a> LinkmlLoader<'a> {
     /// Materialize one record of `class_name` and return its id (so an inlined
     /// object can be referenced by its container) plus whether this call
     /// materialized it — `false` when the id was already taken, so the caller
-    /// is restating an existing record rather than holding a new one.
+    /// is restating an existing record rather than holding a new one, and
+    /// when the record is a copy of one it sits inside, which the caller
+    /// cites and which is checked once that record has been read.
     /// `dict_key`, when present, is the record's identifier from an
     /// identifier-keyed collection. A record with no authored identifier
     /// is named by `self.place`, which the caller set to where it sits.
@@ -2269,45 +2333,84 @@ impl<'a> LinkmlLoader<'a> {
     ) -> Option<(String, bool)> {
         let read = self.read_record(class_name, dict_key, record, false)?;
         let id = read.id.clone();
+        if !read.anonymous
+            && self.expand_scope.iter().any(|frame| {
+                frame.record == id
+                    && frame
+                        .copyable
+                        .as_deref()
+                        .is_some_and(|class| read.types == [class])
+            })
+        {
+            // A copy of a record this one sits inside, of its class and
+            // under its identifier, is that record, cited
+            // (`conformance/probe_inlined_self.py`); what it restates is
+            // checked against that record once it has been read, and the
+            // copy itself is checked where it sits, as LinkML checks it.
+            self.self_copies.push((self.place.clone(), read));
+            return Some((id, false));
+        }
+        let copies: Vec<(String, Instance)>;
+        (copies, self.self_copies) = std::mem::take(&mut self.self_copies)
+            .into_iter()
+            .partition(|(_, copy)| copy.id == id);
         if read.anonymous {
             self.anonymous_ids.insert(id.clone());
         }
         let materialized = self.seen.insert(id.clone());
         if materialized {
             self.instances.push(read);
-        } else if let Some(existing) = self.instances.iter().find(|i| i.id == id) {
-            // Restating an existing record is fine only when nothing is
-            // lost: the same record authored identically in two places is
-            // one entity referenced two ways. A different class, or values
-            // the kept record does not carry, mean a second definition was
-            // discarded — report the id rather than let content vanish.
-            let class_conflict = existing.types != read.types;
-            let value_kept = |slot: &str, v: &InstanceValue| {
-                existing
-                    .slot_values
-                    .iter()
-                    .find(|e| e.slot == slot)
-                    .is_some_and(|e| {
-                        e.values.iter().any(|kept| match (v, kept) {
-                            // Containment vs citation is a spelling of the
-                            // same edge, not a content difference.
-                            (
-                                InstanceValue::Reference { target: a, .. },
-                                InstanceValue::Reference { target: b, .. },
-                            ) => a == b,
-                            _ => v == kept,
-                        })
-                    })
-            };
-            let content_lost = read
-                .slot_values
-                .iter()
-                .any(|sv| sv.values.iter().any(|v| !value_kept(&sv.slot, v)));
-            if class_conflict || content_lost {
-                self.note_duplicate_id(id.clone());
-            }
+        } else if let Some(existing) = self.instances.iter().find(|i| i.id == id)
+            && loses_content(existing, &read)
+        {
+            self.note_duplicate_id(id.clone());
+        }
+        if !copies.is_empty() {
+            self.absorb_copies(&id, copies);
         }
         Some((id, materialized))
+    }
+
+    /// Check each copy of record `id` found inside it against the record
+    /// kept under that id, carry over the records each copy held, and keep
+    /// the copy, named by where it sits, for validation.
+    fn absorb_copies(&mut self, id: &str, copies: Vec<(String, Instance)>) {
+        let Some(kept) = self.instances.iter_mut().find(|i| i.id == id) else {
+            return;
+        };
+        let lost = copies.iter().any(|(_, copy)| loses_content(kept, copy));
+        // A record first built inside a copy is held by the record the copy
+        // stands for, whichever of the two mentions came first.
+        let held_by_copies: Vec<(&str, &str)> = copies
+            .iter()
+            .flat_map(|(_, copy)| &copy.slot_values)
+            .flat_map(|sv| {
+                sv.values.iter().filter_map(move |v| match v {
+                    InstanceValue::Reference { target, held: true } => {
+                        Some((sv.slot.as_str(), target.as_str()))
+                    }
+                    _ => None,
+                })
+            })
+            .collect();
+        for sv in &mut kept.slot_values {
+            let slot = sv.slot.as_str();
+            for value in &mut sv.values {
+                if let InstanceValue::Reference { target, held } = value
+                    && held_by_copies.contains(&(slot, target.as_str()))
+                {
+                    *held = true;
+                }
+            }
+        }
+        if lost {
+            self.note_duplicate_id(id.to_string());
+        }
+        for (place, mut copy) in copies {
+            copy.id = place;
+            copy.anonymous = true;
+            self.checked_copies.push(copy);
+        }
     }
 
     /// One record of `class_name`, read but not yet materialized: its
@@ -2337,7 +2440,7 @@ impl<'a> LinkmlLoader<'a> {
 
         // A record is identified by its `identifier` slot or, failing that,
         // its `key` slot — LinkML's globally- and container-unique forms.
-        let id_slot = self.id_slot(class_name).map(|(name, _)| name);
+        let (id_slot, by_identifier) = self.id_slot(class_name).unzip();
         // A name/label/title slot supplies the display label, LinkML-conventionally.
         let label_slot = resolved
             .keys()
@@ -2387,7 +2490,10 @@ impl<'a> LinkmlLoader<'a> {
         let mut slot_values: Vec<SlotValue> = Vec::new();
         let holder = (!vessel).then(|| id.clone());
         let previous_holder = std::mem::replace(&mut self.current_holder, holder);
-        let frame = self.expand_frame(&id, map, &resolved, dict_key, id_slot.as_deref());
+        let mut frame = self.expand_frame(&id, map, &resolved, dict_key, id_slot.as_deref());
+        if !anonymous && by_identifier == Some(true) {
+            frame.copyable = Some(class_name.to_string());
+        }
         self.expand_scope.push(frame);
         let types_of_record = [class_name.to_string()];
         for (field_key, field_value) in map {
@@ -4848,6 +4954,304 @@ classes:
                 .map(|v| v.values_at("title").cloned().collect::<Vec<_>>()),
             Some(vec![InstanceValue::Scalar(ScalarValue::String("T".into()))]),
             "a container that leaves its id blank is no record, and its fields are read"
+        );
+    }
+
+    #[test]
+    fn a_record_inlining_a_stub_of_itself_keeps_its_own_fields() {
+        // The cases of `conformance/probe_inlined_self.py`: LinkML reads a
+        // stub or a restatement of the holder as the one record.
+        let schema: SchemaDefinition = serde_norway::from_str(SELF_INLINING).expect("schema");
+        for sender in ["{id: p1}", "{id: p1, label: Outer}"] {
+            let record = format!("{{id: p1, label: Outer, sender: {sender}}}");
+            let in_a_dataset = InstanceSet::from_linkml_data(
+                &schema,
+                &serde_norway::from_str(&format!("parcels:\n  - {record}\n")).expect("data"),
+            );
+            let alone = InstanceSet::from_record(
+                &schema,
+                "Parcel",
+                &serde_norway::from_str(&record).expect("record"),
+            );
+            for (how, set) in [("in a dataset", in_a_dataset), ("alone", alone)] {
+                let p1: Vec<_> = set.instances.iter().filter(|i| i.id == "p1").collect();
+                assert_eq!(
+                    (
+                        p1.len(),
+                        p1.first().map(|i| i.label.as_str()),
+                        p1.first()
+                            .map(|i| i.values_at("sender").cloned().collect::<Vec<_>>()),
+                        set.duplicate_ids.clone()
+                    ),
+                    (
+                        1,
+                        Some("Outer"),
+                        Some(vec![InstanceValue::Reference {
+                            target: "p1".into(),
+                            held: false
+                        }]),
+                        Vec::<String>::new()
+                    ),
+                    "sender: {sender} {how}: one p1 with its own label, citing itself; got: {:?}",
+                    set.instances
+                );
+            }
+        }
+    }
+
+    const SELF_INLINING: &str = "\
+name: t
+default_range: string
+classes:
+  Root:
+    tree_root: true
+    attributes:
+      parcels: {range: Parcel, multivalued: true, inlined_as_list: true}
+      sections: {range: Section, multivalued: true, inlined_as_list: true}
+  Parcel:
+    attributes:
+      id: {identifier: true}
+      label: {}
+      sender: {range: Parcel, inlined: true}
+      box: {range: Crate, inlined: true}
+  Crate:
+    attributes:
+      id: {identifier: true}
+  Section:
+    attributes:
+      name: {key: true}
+      subsections: {range: Section, multivalued: true, inlined_as_list: true}
+";
+
+    fn self_inlining(yaml: &str) -> InstanceSet {
+        let schema: SchemaDefinition = serde_norway::from_str(SELF_INLINING).expect("schema");
+        InstanceSet::from_linkml_data(&schema, &serde_norway::from_str(yaml).expect("data"))
+    }
+
+    #[test]
+    fn a_copy_contradicting_its_holder_is_reported_and_what_it_holds_kept() {
+        let set = self_inlining(
+            "parcels:\n  - {id: p1, label: Outer, sender: {id: p1, label: Inner, sender: {id: p2}}}\n",
+        );
+        assert_eq!(
+            (
+                set.instances
+                    .iter()
+                    .find(|i| i.id == "p1")
+                    .map(|i| i.label.as_str()),
+                set.instances.iter().any(|i| i.id == "p2"),
+                set.duplicate_ids
+            ),
+            (Some("Outer"), true, vec!["p1".to_string()]),
+            "the holder is kept and the contradiction reported, and the copy's own record \
+             stays, as LinkML keeps it (`conformance/probe_inlined_self.py`)"
+        );
+        let twice = self_inlining(
+            "parcels:\n  - {id: p1, label: Outer, sender: {id: p1, label: Inner, sender: {id: p1, \
+             label: Third}}}\n",
+        );
+        assert_eq!(
+            twice.duplicate_ids,
+            vec!["p1".to_string()],
+            "two contradicting copies are reported, not cancelled out; got: {:?}",
+            twice.instances
+        );
+    }
+
+    #[test]
+    fn a_copy_reached_through_another_record_is_its_holder() {
+        let set = self_inlining(
+            "parcels:\n  - {id: p1, label: Outer, sender: {id: p2, label: Mid, sender: {id: p1}}}\n",
+        );
+        let find = |id: &str| set.instances.iter().find(|i| i.id == id);
+        assert_eq!(
+            (
+                find("p1").map(|i| i.label.as_str()),
+                find("p2").map(|i| i.values_at("sender").cloned().collect::<Vec<_>>()),
+                set.duplicate_ids.clone()
+            ),
+            (
+                Some("Outer"),
+                Some(vec![InstanceValue::Reference {
+                    target: "p1".into(),
+                    held: false
+                }]),
+                vec![]
+            ),
+            "p2 cites p1, whose copy it holds, and p1 keeps its fields"
+        );
+        let contradicted = self_inlining(
+            "parcels:\n  - {id: p1, label: Outer, sender: {id: p2, label: Mid, sender: {id: p1, \
+             label: Inner}}}\n",
+        );
+        assert_eq!(
+            contradicted.duplicate_ids,
+            vec!["p1".to_string()],
+            "the copy is checked against p1, not the record it sits in"
+        );
+    }
+
+    #[test]
+    fn a_copy_is_checked_where_it_sits_and_its_records_are_held_by_its_holder() {
+        let set = self_inlining(
+            "parcels:\n  - {id: p1, sender: {id: p1, box: {id: c1}}, box: {id: c1}}\n",
+        );
+        assert_eq!(
+            (
+                set.copies.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+                set.instances
+                    .iter()
+                    .find(|i| i.id == "p1")
+                    .map(|i| i.values_at("box").cloned().collect::<Vec<_>>())
+            ),
+            (
+                vec!["p1.sender"],
+                Some(vec![InstanceValue::Reference {
+                    target: "c1".into(),
+                    held: true
+                }])
+            ),
+            "the copy is kept for checking under its place, and c1, built first inside the \
+             copy, is held by p1"
+        );
+
+        let schema: SchemaDefinition = serde_norway::from_str(
+            &SELF_INLINING.replace("      label: {}", "      label: {required: true}"),
+        )
+        .expect("schema");
+        let stub = InstanceSet::from_linkml_data(
+            &schema,
+            &serde_norway::from_str("parcels:\n  - {id: p1, label: Outer, sender: {id: p1}}\n")
+                .expect("data"),
+        );
+        assert_eq!(
+            crate::validate::validate_instances(&schema, &stub)
+                .iter()
+                .map(|v| (v.record.as_str(), crate::findings::Finding::kind(v)))
+                .collect::<Vec<_>>(),
+            vec![("p1.sender", crate::findings::kind::REQUIRED_SLOT_ABSENT)],
+            "LinkML refuses a stub leaving a required slot out, so verify reports it where it sits"
+        );
+    }
+
+    #[test]
+    fn a_copy_is_checked_against_the_record_kept_under_its_id() {
+        let set = self_inlining(
+            "parcels:\n  - {id: p1, label: A, sender: p1}\n  - {id: p9, sender: {id: p1, sender: \
+             {id: p1, label: A}}}\n",
+        );
+        assert_eq!(
+            set.duplicate_ids,
+            Vec::<String>::new(),
+            "the copy restates the first p1, which is kept, so nothing is lost"
+        );
+    }
+
+    #[test]
+    fn a_container_that_is_a_record_can_hold_a_copy_of_itself() {
+        let schema: SchemaDefinition = serde_norway::from_str(
+            "\
+name: t
+default_range: string
+classes:
+  Root:
+    tree_root: true
+    attributes:
+      id: {identifier: true}
+      label: {}
+      roots: {range: Root, multivalued: true, inlined_as_list: true}
+",
+        )
+        .expect("schema");
+        let set = InstanceSet::from_linkml_data(
+            &schema,
+            &serde_norway::from_str("id: r1\nlabel: Top\nroots:\n  - {id: r1}\n").expect("data"),
+        );
+        assert_eq!(
+            (
+                set.root_record.as_deref(),
+                set.instances
+                    .iter()
+                    .find(|i| i.id == "r1")
+                    .map(|i| i.label.as_str()),
+                set.duplicate_ids.clone(),
+                set.root_collision.clone()
+            ),
+            (Some("r1"), Some("Top"), vec![], None),
+            "the container keeps its fields and cites itself (`conformance/probe_inlined_self.py`)"
+        );
+    }
+
+    #[test]
+    fn only_a_same_class_record_under_its_holders_identifier_is_a_copy() {
+        let ids = |set: &InstanceSet| {
+            let mut ids: Vec<(String, String)> = set
+                .instances
+                .iter()
+                .map(|i| (i.id.clone(), i.types.join(",")))
+                .collect();
+            ids.sort();
+            ids
+        };
+        let keyed = self_inlining("sections:\n  - {name: a, subsections: [{name: a}]}\n");
+        assert_eq!(
+            keyed.duplicate_ids,
+            vec!["a".to_string()],
+            "a key is unique only within its container, so a child keyed alike is another \
+             record, and the two collide; got: {:?}",
+            ids(&keyed)
+        );
+        let other_class = self_inlining("parcels:\n  - {id: p1, label: Outer, box: {id: p1}}\n");
+        assert_eq!(
+            other_class.duplicate_ids,
+            vec!["p1".to_string()],
+            "a record of another class under the same id is no copy; got: {:?}",
+            ids(&other_class)
+        );
+        assert!(
+            other_class
+                .instances
+                .iter()
+                .any(|i| i.id == "p1" && i.types == ["Crate"]),
+            "it is built, not read as the holder; got: {:?}",
+            ids(&other_class)
+        );
+        let root_named = self_inlining("parcels:\n  - {id: '(root)', label: X}\n");
+        assert!(
+            root_named.instances.iter().any(|i| i.id == "(root)"),
+            "a record whose id spells the container's name is still built; got: {:?}",
+            ids(&root_named)
+        );
+        let unnamed_root: SchemaDefinition = serde_norway::from_str(
+            "\
+name: t
+default_range: string
+classes:
+  Root:
+    tree_root: true
+    attributes:
+      id: {identifier: true}
+      label: {}
+      roots: {range: Root, multivalued: true, inlined_as_list: true}
+",
+        )
+        .expect("schema");
+        let placed = self_inlining(
+            "parcels:\n  - {id: a.sender, label: G, sender: {id: a, sender: {label: G}}}\n",
+        );
+        assert!(
+            placed.copies.is_empty(),
+            "a record named by its place is no copy, whatever its place spells; got: {:?}",
+            placed.copies
+        );
+        let held = InstanceSet::from_linkml_data(
+            &unnamed_root,
+            &serde_norway::from_str("roots:\n  - {id: '(root)', label: X}\n").expect("data"),
+        );
+        assert!(
+            held.instances.iter().any(|i| i.id == "(root)"),
+            "a container that leaves its id out is no holder to copy; got: {:?}",
+            ids(&held)
         );
     }
 
