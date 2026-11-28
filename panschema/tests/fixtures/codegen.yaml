@@ -476,6 +476,30 @@ classes:
         description: Shelves, keyed by code.
         range: Shelf
         multivalued: true
+  # Required collections: the generated type refuses a null in either,
+  # where an optional one reads it as empty.
+  Register:
+    name: Register
+    description: People and codes a register must hold.
+    attributes:
+      registerId:
+        name: registerId
+        description: The register's identifier.
+        identifier: true
+        range: string
+      entrants:
+        name: entrants
+        description: People on the register, keyed by id.
+        range: Person
+        multivalued: true
+        inlined: true
+        required: true
+      codes:
+        name: codes
+        description: Codes the register carries.
+        range: string
+        multivalued: true
+        required: true
 
   # A mixin no class lists yet and an abstract class nothing inherits from:
   # each is a trait, and a slot ranging over one takes its closed enum,

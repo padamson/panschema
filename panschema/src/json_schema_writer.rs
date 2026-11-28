@@ -120,12 +120,16 @@ pub(crate) fn build_class_defs(schema: &SchemaDefinition) -> serde_json::Map<Str
             crate::linkml_resolve::resolve_effective_slots_with_provenance(class_def, schema)
         {
             let cardinality = crate::linkml_resolve::effective_cardinality(&resolved.definition);
-            properties.insert(
-                slot_name.clone(),
-                slot_property(&resolved.definition, schema, &mut dict_held),
-            );
+            let property = slot_property(&resolved.definition, schema, &mut dict_held);
             if cardinality.required {
+                properties.insert(slot_name.clone(), property);
                 required.push(Value::String(slot_name));
+            } else if resolved.definition.designates_type {
+                // A type designator names a class, which a null does not
+                // (`conformance/probe_null_values.py`).
+                properties.insert(slot_name, property);
+            } else {
+                properties.insert(slot_name, or_null(property));
             }
         }
 
@@ -196,13 +200,54 @@ fn slot_property(
             let entry = json!({ "$ref": format!("#/$defs/{}", id_optional_def(range)) });
             let bare = crate::linkml_resolve::compact_dict_slot(&range_slots)
                 .and_then(|open| bare_value_schema(&range_slots[open], schema));
-            let value = match bare {
-                Some(bare) => json!({ "anyOf": [entry, bare] }),
-                None => entry,
+            // An entry with a null body is a record carrying only its key,
+            // so it stands only where the class requires nothing else
+            // (`conformance/probe_json_schema_null.py`).
+            let key_only = range_slots.iter().all(|(name, slot)| {
+                name == key || !crate::linkml_resolve::effective_cardinality(slot).required
+            });
+            let mut branches = vec![entry];
+            branches.extend(bare);
+            if key_only {
+                branches.push(null_schema());
+            }
+            let value = match branches.len() {
+                1 => branches.remove(0),
+                _ => json!({ "anyOf": branches }),
             };
             json!({ "type": "object", "additionalProperties": value })
         }
     }
+}
+
+/// `property`, or `null`: LinkML reads an optional slot set to `null` as
+/// absent, and its own generator lets one be null
+/// (`conformance/probe_json_schema_null.py`). `null` joins a `type` or an
+/// `anyOf`'s branches, and is a second branch beside any other schema.
+fn or_null(property: Value) -> Value {
+    match property {
+        Value::Object(mut obj) => {
+            if let Some(kind @ Value::String(_)) = obj.get_mut("type") {
+                *kind = json!([kind.take(), "null"]);
+                return Value::Object(obj);
+            }
+            if obj.len() == 1
+                && let Some(Value::Array(branches)) = obj.get_mut("anyOf")
+            {
+                branches.push(null_schema());
+                return Value::Object(obj);
+            }
+            json!({ "anyOf": [Value::Object(obj), null_schema()] })
+        }
+        // The permissive `true`, the only other schema a slot takes,
+        // already allows a null.
+        other => other,
+    }
+}
+
+/// The schema a JSON `null` alone satisfies.
+fn null_schema() -> Value {
+    json!({ "type": "null" })
 }
 
 /// The class a slot's single `range` names, when it names one.
@@ -482,9 +527,12 @@ mod tests {
         assert_eq!(wine["type"], "object");
         assert_eq!(wine["additionalProperties"], serde_json::json!(false));
         assert_eq!(wine["properties"]["name"]["type"], "string");
-        assert_eq!(wine["properties"]["vintage"]["type"], "integer");
+        assert_eq!(
+            without_null(&wine["properties"]["vintage"])["type"],
+            "integer"
+        );
         // Multivalued → array of the scalar type.
-        assert_eq!(wine["properties"]["tags"]["type"], "array");
+        assert_eq!(without_null(&wine["properties"]["tags"])["type"], "array");
         assert_eq!(wine["properties"]["tags"]["items"]["type"], "string");
         assert_eq!(
             wine["required"],
@@ -557,25 +605,25 @@ enums:
 
         // Enum range → the permissible values as a JSON `enum` (sorted).
         assert_eq!(
-            wine["properties"]["color"],
+            without_null(&wine["properties"]["color"]),
             json!({ "enum": ["red", "rose", "white"] })
         );
         // Class range → a `$ref` to its `$def`; multivalued → array of `$ref`.
         assert_eq!(
-            wine["properties"]["region"],
+            without_null(&wine["properties"]["region"]),
             json!({ "$ref": "#/$defs/Region" })
         );
         assert_eq!(
-            wine["properties"]["grapes"],
+            without_null(&wine["properties"]["grapes"]),
             json!({ "type": "array", "items": { "$ref": "#/$defs/Region" } })
         );
         // Value constraints project onto the scalar base.
         assert_eq!(
-            wine["properties"]["strength"],
+            without_null(&wine["properties"]["strength"]),
             json!({ "type": "number", "minimum": 0.0, "maximum": 1.0 })
         );
         assert_eq!(
-            wine["properties"]["code"],
+            without_null(&wine["properties"]["code"]),
             json!({ "type": "string", "pattern": "^[A-Z]{3}$" })
         );
     }
@@ -614,6 +662,195 @@ enums:
             !v.is_valid(&json!({ "name": "x", "region": "not-an-object" })),
             "a scalar where a class ref is declared should fail"
         );
+    }
+
+    /// An optional property's schema without the `null` it also allows: the
+    /// schema of its value, which these assertions are about.
+    fn without_null(property: &Value) -> Value {
+        let nothing = null_schema();
+        let mut property = property.clone();
+        if let Some(Value::Array(kinds)) = property.get("type")
+            && let [kind, null_kind] = kinds.as_slice()
+            && null_kind == "null"
+        {
+            property["type"] = kind.clone();
+        }
+        if let Some(Value::Array(branches)) = property.get_mut("anyOf") {
+            branches.retain(|b| *b != nothing);
+            if let [only] = branches.as_slice() {
+                return only.clone();
+            }
+        }
+        property
+    }
+
+    #[test]
+    fn an_optional_slot_may_be_null_as_linkml_reads_it_and_a_required_one_may_not() {
+        // The shapes of `conformance/probe_json_schema_null.py`, spelled as
+        // `gen-json-schema` spells them.
+        let schema: SchemaDefinition = serde_norway::from_str(
+            "\
+name: t
+default_range: string
+enums:
+  Status:
+    permissible_values:
+      open:
+      sealed:
+classes:
+  Parcel:
+    tree_root: true
+    attributes:
+      id: {identifier: true}
+      label: {}
+      weight: {range: integer}
+      status: {range: Status}
+      sender: {range: Parcel}
+      size: {range: Size, inlined: true}
+      holder: {any_of: [{range: Person}, {range: Org}]}
+      tags: {multivalued: true}
+      stamps: {range: Size, multivalued: true, inlined_as_list: true}
+      bins: {range: Bin, multivalued: true, inlined: true}
+      lockers: {range: Locker, multivalued: true, inlined: true}
+      vaults: {range: Vault, multivalued: true, inlined: true}
+      kind: {designates_type: true}
+      code: {required: true}
+      kinds: {multivalued: true, required: true}
+      wrap: {range: Size, inlined: true, required: true}
+      blob: {range: Nonesuch}
+  Size:
+    attributes:
+      width: {range: integer}
+  Bin:
+    attributes:
+      id: {identifier: true}
+  Locker:
+    attributes:
+      id: {identifier: true}
+      code: {required: true}
+  Vault:
+    attributes:
+      id: {identifier: true}
+      code: {required: true}
+      owner: {required: true}
+  Person:
+    attributes:
+      id: {identifier: true}
+  Org:
+    attributes:
+      id: {identifier: true}
+",
+        )
+        .expect("schema");
+        let doc = build_json_schema(&schema);
+        let property = |slot: &str| doc["$defs"]["Parcel"]["properties"][slot].clone();
+        // Each spelled as `gen-json-schema` spells it, but for `holder`,
+        // which panschema writes as whole records, and `status`, whose
+        // enum it writes in place.
+        for (slot, want) in [
+            ("label", json!({ "type": ["string", "null"] })),
+            ("weight", json!({ "type": ["integer", "null"] })),
+            ("sender", json!({ "type": ["string", "null"] })),
+            (
+                "size",
+                json!({ "anyOf": [{ "$ref": "#/$defs/Size" }, { "type": "null" }] }),
+            ),
+            (
+                "status",
+                json!({ "anyOf": [{ "enum": ["open", "sealed"] }, { "type": "null" }] }),
+            ),
+            (
+                "holder",
+                json!({ "anyOf": [
+                    { "$ref": "#/$defs/Person" },
+                    { "$ref": "#/$defs/Org" },
+                    { "type": "null" }
+                ] }),
+            ),
+            (
+                "tags",
+                json!({ "type": ["array", "null"], "items": { "type": "string" } }),
+            ),
+            (
+                "stamps",
+                json!({ "type": ["array", "null"], "items": { "$ref": "#/$defs/Size" } }),
+            ),
+            (
+                "bins",
+                json!({
+                    "type": ["object", "null"],
+                    "additionalProperties": { "anyOf": [
+                        { "$ref": "#/$defs/Bin__identifier_optional" },
+                        { "type": "null" }
+                    ] }
+                }),
+            ),
+            // A class requiring more than its key takes no null body, only
+            // the bare value of its one open slot.
+            (
+                "lockers",
+                json!({
+                    "type": ["object", "null"],
+                    "additionalProperties": { "anyOf": [
+                        { "$ref": "#/$defs/Locker__identifier_optional" },
+                        { "type": "string" }
+                    ] }
+                }),
+            ),
+            // One requiring two slots has no bare form either, so its entry
+            // is the record alone.
+            (
+                "vaults",
+                json!({
+                    "type": ["object", "null"],
+                    "additionalProperties": { "$ref": "#/$defs/Vault__identifier_optional" }
+                }),
+            ),
+            // `gen-json-schema` adds the class's name as an `enum`, which
+            // refuses a null; panschema keeps the designator a string.
+            ("kind", json!({ "type": "string" })),
+            ("blob", json!(true)),
+            ("code", json!({ "type": "string" })),
+            (
+                "kinds",
+                json!({ "type": "array", "items": { "type": "string" } }),
+            ),
+            ("wrap", json!({ "$ref": "#/$defs/Size" })),
+        ] {
+            assert_eq!(property(slot), want, "`{slot}`");
+        }
+
+        let v = jsonschema::validator_for(&doc).expect("the document compiles");
+        let base = json!({ "id": "p1", "code": "c", "kinds": ["k"], "wrap": { "width": 1 } });
+        for slot in [
+            "label", "weight", "status", "sender", "size", "holder", "tags", "stamps", "bins",
+        ] {
+            let mut data = base.clone();
+            data[slot] = Value::Null;
+            assert!(v.is_valid(&data), "`{slot}: null` is an absent slot");
+        }
+        let mut entry = base.clone();
+        entry["bins"] = json!({ "b9": null });
+        assert!(
+            v.is_valid(&entry),
+            "a dict entry with a null body validates"
+        );
+        for (slot, value) in [("lockers", json!({ "k9": null })), ("kind", Value::Null)] {
+            let mut data = base.clone();
+            data[slot] = value;
+            assert!(
+                !v.is_valid(&data),
+                "`{slot}` refuses a null: a locker requires its code, and a designator names a class"
+            );
+        }
+        for slot in ["code", "kinds", "wrap"] {
+            let mut data = base.clone();
+            data[slot] = Value::Null;
+            assert!(
+                !v.is_valid(&data),
+                "`{slot}: null` leaves a required slot out"
+            );
+        }
     }
 
     // Oracle 2: instances validate as expected against the class schema —
@@ -674,7 +911,7 @@ classes:
         }
         let dog = &build_json_schema(&schema)["$defs"]["Dog"];
         assert_eq!(dog["properties"]["species"]["type"], "string");
-        assert_eq!(dog["properties"]["breed"]["type"], "string");
+        assert_eq!(without_null(&dog["properties"]["breed"])["type"], "string");
         assert_eq!(dog["required"], json!(["species"]));
     }
 
@@ -702,10 +939,13 @@ classes:
         }
         let defs = &build_json_schema(&schema)["$defs"];
         assert_eq!(
-            defs["Parcel"]["properties"]["seal"]["$ref"],
+            without_null(&defs["Parcel"]["properties"]["seal"])["$ref"],
             "#/$defs/Stamped"
         );
-        assert_eq!(defs["Stamped"]["properties"]["stamp"]["type"], "integer");
+        assert_eq!(
+            without_null(&defs["Stamped"]["properties"]["stamp"])["type"],
+            "integer"
+        );
     }
 
     /// `gen-json-schema` gives a reference the target identifier's type,
@@ -778,20 +1018,23 @@ types:
 
         // A `typeof: string` type with a pattern → string + pattern.
         assert_eq!(
-            person["properties"]["phone"],
+            without_null(&person["properties"]["phone"]),
             json!({ "type": "string", "pattern": "^\\+[0-9]+$" })
         );
         // A type carrying only `uri: xsd:integer` → integer.
-        assert_eq!(person["properties"]["visits"], json!({ "type": "integer" }));
         assert_eq!(
-            person["properties"]["site"],
+            without_null(&person["properties"]["visits"]),
+            json!({ "type": "integer" })
+        );
+        assert_eq!(
+            without_null(&person["properties"]["site"]),
             json!({ "type": "string", "format": "uri" }),
             "a type derived from `uri` carries its format"
         );
         // A `typeof` chain resolves to the base scalar and inherits the
         // ancestor's pattern.
         assert_eq!(
-            person["properties"]["home"],
+            without_null(&person["properties"]["home"]),
             json!({ "type": "string", "pattern": "^\\+[0-9]+$" })
         );
 
@@ -889,7 +1132,7 @@ classes:
         .expect("parse schema");
         let doc = build_json_schema(&schema);
         assert_eq!(
-            doc["$defs"]["Wine"]["properties"]["origin"],
+            without_null(&doc["$defs"]["Wine"]["properties"]["origin"]),
             json!({ "anyOf": [ { "$ref": "#/$defs/Region" }, { "type": "string" } ] })
         );
 
@@ -1104,6 +1347,10 @@ classes:
         assert!(
             v.is_valid(&json!({ "bins": { "b1": { "note": { "text": "loose" } } } })),
             "the full entry still validates"
+        );
+        assert!(
+            v.is_valid(&json!({ "shelves": { "s1": null } })),
+            "an entry with a null body is a record carrying only its key"
         );
     }
 }

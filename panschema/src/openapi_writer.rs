@@ -161,13 +161,17 @@ classes:
         // The class-ranged slot refs the OpenAPI components location, not `$defs`.
         assert_eq!(
             doc["components"]["schemas"]["Wine"]["properties"]["region"],
-            json!({ "$ref": "#/components/schemas/Region" })
+            json!({ "anyOf": [ { "$ref": "#/components/schemas/Region" }, { "type": "null" } ] })
         );
         // A `$ref` nested inside an `anyOf` array is retargeted too (the
         // recursion has to descend into arrays, not just objects).
         assert_eq!(
             doc["components"]["schemas"]["Wine"]["properties"]["origin"],
-            json!({ "anyOf": [ { "$ref": "#/components/schemas/Region" }, { "type": "string" } ] })
+            json!({ "anyOf": [
+                { "$ref": "#/components/schemas/Region" },
+                { "type": "string" },
+                { "type": "null" }
+            ] })
         );
         // No JSON-Schema `#/$defs/` ref survives anywhere in the document.
         assert!(

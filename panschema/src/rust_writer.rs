@@ -241,10 +241,14 @@ impl RustWriter {
                 render_trait(&mut body, name, def, schema, &roles)?;
             }
         }
+        let mut lists = false;
         for (name, def) in &schema.classes {
             if roles.get(name) == Some(&ClassRole::Struct) {
-                render_class(&mut body, name, def, &ctx, &mut any_of_enums)?;
+                lists |= render_class(&mut body, name, def, &ctx, &mut any_of_enums)?;
             }
+        }
+        if lists {
+            render_null_as_empty(&mut body)?;
         }
         let designator_by_class = designators_by_class(&effective);
         for name in schema.classes.keys() {
@@ -711,6 +715,9 @@ fn render_header<W: Write>(
         out,
         "// Requires: serde = {{ version = \"1\", features = [\"derive\"] }}{json_dep}, {time_dep}"
     )?;
+    // A field is left out when empty and a null reads as absent, which
+    // only a format that names its fields can carry.
+    out.write_str("// For self-describing formats such as JSON and YAML.\n")?;
     out.write_str("// Do not hand-edit; re-run `panschema generate` to refresh.\n")?;
     // Skip the consumer's fmt and clippy from inside the file, so neither
     // rewrites generated code and `panschema generate --check` stays byte-stable.
@@ -813,6 +820,28 @@ fn render_id_type<W: Write>(
     Ok(())
 }
 
+/// The generated helper a list field reads through, so a list set to null
+/// reads as empty.
+const NULL_AS_EMPTY: &str = "null_as_empty";
+
+/// Emit [`NULL_AS_EMPTY`], once, when any list field names it.
+fn render_null_as_empty<W: Write>(out: &mut W) -> fmt::Result {
+    writeln!(
+        out,
+        "/// Read a value set to null as its type's empty default, as LinkML reads a
+/// slot set to null as absent.
+fn {NULL_AS_EMPTY}<'de, D, T>(deserializer: D) -> ::core::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: ::core::default::Default + serde::Deserialize<'de>,
+{{
+    let value: ::core::option::Option<T> = serde::Deserialize::deserialize(deserializer)?;
+    ::core::result::Result::Ok(value.unwrap_or_default())
+}}
+"
+    )
+}
+
 /// Emit `<class>_dict`, the `#[serde(with)]` helper for a slot holding
 /// `class_name` records as a mapping keyed by `key`, the form LinkML gives
 /// a multivalued `inlined` slot. In memory each record is whole, as
@@ -833,7 +862,7 @@ fn render_dict_helper<W: Write>(out: &mut W, dict: &DictMap, ctx: &RenderCtx<'_>
             escape_str(open)
         ),
         None => format!(
-            "bare => return Err(D::Error::custom(format!(\"a `{class_name}` entry must be a mapping, got {{bare}}\"))),"
+            "bare => return Err(E::custom(format!(\"a `{class_name}` entry must be a mapping, got {{bare}}\"))),"
         ),
     };
     writeln!(
@@ -861,9 +890,24 @@ pub mod {module} {{
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> Result<{map}, D::Error> {{
-        use serde::de::Error as _;
         let entries: std::collections::BTreeMap<{key_type}, serde_json::Value> =
             serde::Deserialize::deserialize(deserializer)?;
+        records(entries)
+    }}
+
+    /// As `deserialize`, reading a dict set to null as empty, as LinkML
+    /// reads an optional slot set to null.
+    pub fn deserialize_or_null<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<{map}, D::Error> {{
+        let entries: Option<std::collections::BTreeMap<{key_type}, serde_json::Value>> =
+            serde::Deserialize::deserialize(deserializer)?;
+        records(entries.unwrap_or_default())
+    }}
+
+    fn records<E: serde::de::Error>(
+        entries: std::collections::BTreeMap<{key_type}, serde_json::Value>,
+    ) -> Result<{map}, E> {{
         entries
             .into_iter()
             .map(|(key, value)| {{
@@ -872,10 +916,10 @@ pub mod {module} {{
                     serde_json::Value::Null => serde_json::Map::new(),
                     {bare}
                 }};
-                let id = serde_json::to_value(&key).map_err(D::Error::custom)?;
+                let id = serde_json::to_value(&key).map_err(E::custom)?;
                 fields.insert(\"{key}\".to_string(), id);
                 let record = serde_json::from_value(serde_json::Value::Object(fields))
-                    .map_err(D::Error::custom)?;
+                    .map_err(E::custom)?;
                 Ok((key, record))
             }})
             .collect()
@@ -946,7 +990,7 @@ fn render_class<W: Write>(
     def: &ClassDefinition,
     ctx: &RenderCtx<'_>,
     any_of_enums: &mut BTreeMap<String, Vec<String>>,
-) -> fmt::Result {
+) -> Result<bool, fmt::Error> {
     let RenderCtx {
         schema,
         roles,
@@ -985,8 +1029,11 @@ fn render_class<W: Write>(
 
     // Module-level default fns for `ifabsent`-defaulted slots, emitted
     // after the struct so `#[serde(default = "<fn>")]` can resolve them.
-    // Each tuple is (fn_name, rust_type, body_expr).
-    let mut ifabsent_default_fns: Vec<(String, String, String)> = Vec::new();
+    // Each tuple is (fn_name, rust_type, body_expr, or_null), `or_null`
+    // when an optional slot also reads a null as the default.
+    let mut ifabsent_default_fns: Vec<(String, String, String, bool)> = Vec::new();
+    // Whether a list field reads through the null helper.
+    let mut lists = false;
 
     for (slot_name, slot) in &resolved {
         let snake = snake_case(slot_name);
@@ -1047,10 +1094,18 @@ fn render_class<W: Write>(
         if snake != *slot_name || rust_field != snake {
             serde_attrs.push(format!("rename = \"{}\"", escape_str(slot_name)));
         }
+        // LinkML reads an optional slot set to null as absent
+        // (`conformance/probe_null_values.py`), and serde reads a defaulted
+        // field, a `Vec`, or a map from its own shape only, so each optional
+        // one reads a null through a helper; a required one refuses it.
+        let optional = !is_required(slot);
         if let Some(d) = &ifabsent_default {
             let fn_name = ifabsent_default_fn_name(name, slot_name);
             serde_attrs.push(format!("default = \"{fn_name}\""));
-            ifabsent_default_fns.push((fn_name, d.rust_type(), d.default_expr()));
+            if optional {
+                serde_attrs.push(format!("deserialize_with = \"null_or_{fn_name}\""));
+            }
+            ifabsent_default_fns.push((fn_name, rust_type.clone(), d.default_expr(), optional));
         } else if !is_required(slot) && !is_multivalued(slot) {
             serde_attrs.push("default".to_string());
             serde_attrs.push("skip_serializing_if = \"Option::is_none\"".to_string());
@@ -1058,9 +1113,21 @@ fn render_class<W: Write>(
             serde_attrs.push("default".to_string());
             serde_attrs
                 .push("skip_serializing_if = \"std::collections::BTreeMap::is_empty\"".to_string());
-            serde_attrs.push(format!("with = \"{}\"", map.module()));
+            let module = map.module();
+            if optional {
+                serde_attrs.push(format!("serialize_with = \"{module}::serialize\""));
+                serde_attrs.push(format!(
+                    "deserialize_with = \"{module}::deserialize_or_null\""
+                ));
+            } else {
+                serde_attrs.push(format!("with = \"{module}\""));
+            }
         } else if is_multivalued(slot) {
             serde_attrs.push("default".to_string());
+            if optional {
+                serde_attrs.push(format!("deserialize_with = \"{NULL_AS_EMPTY}\""));
+                lists = true;
+            }
             serde_attrs.push("skip_serializing_if = \"Vec::is_empty\"".to_string());
         }
         if !serde_attrs.is_empty() {
@@ -1071,8 +1138,21 @@ fn render_class<W: Write>(
 
     out.write_str("}\n\n")?;
 
-    for (fn_name, rust_type, body_expr) in &ifabsent_default_fns {
+    for (fn_name, rust_type, body_expr, or_null) in &ifabsent_default_fns {
         writeln!(out, "fn {fn_name}() -> {rust_type} {{ {body_expr} }}\n")?;
+        if !or_null {
+            continue;
+        }
+        writeln!(
+            out,
+            "fn null_or_{fn_name}<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> ::core::result::Result<{rust_type}, D::Error> {{
+    let value: ::core::option::Option<{rust_type}> = serde::Deserialize::deserialize(deserializer)?;
+    ::core::result::Result::Ok(value.unwrap_or_else({fn_name}))
+}}
+"
+        )?;
     }
 
     render_constructor(out, name, &resolved, ctx, any_of_enums)?;
@@ -1114,7 +1194,7 @@ fn render_class<W: Write>(
     if !impl_targets.is_empty() {
         out.write_char('\n')?;
     }
-    Ok(())
+    Ok(lists)
 }
 
 /// Emit `impl <Name> { pub fn new(<required_fields…>) -> Self }` so
@@ -4391,9 +4471,37 @@ classes:
             ast::field_type(&out, "PlacedItem", "status") == Some(ast::ty("ItemStatus")),
             "status should render as the bare enum type; got:\n{out}"
         );
-        assert!(
-            out.contains("#[serde(default = \"default_placed_item_status\")]"),
-            "field should carry the serde default attribute; got:\n{out}"
+        assert_eq!(
+            ast::field_serde_attrs(&out, "PlacedItem", "status"),
+            ast::attrs(
+                r#"#[serde(default = "default_placed_item_status", deserialize_with = "null_or_default_placed_item_status")]"#
+            ),
+            "field should carry the serde default, and read a null as it"
+        );
+        assert_eq!(
+            ast::fn_returns(&out, "null_or_default_placed_item_status").map(|(ty, _)| ty),
+            Some(ast::ty("::core::result::Result<ItemStatus, D::Error>")),
+            "the null reader is emitted beside the default"
+        );
+
+        let (mut schema, mut def) = ifabsent_schema(Some("ItemStatus(planned)"));
+        for class in [
+            &mut def,
+            schema.classes.get_mut("PlacedItem").expect("class"),
+        ] {
+            class.attributes.get_mut("status").expect("status").required = true;
+        }
+        let required = render_placed_item(&schema, &def);
+        assert_eq!(
+            (
+                ast::field_serde_attrs(&required, "PlacedItem", "status"),
+                ast::fn_returns(&required, "null_or_default_placed_item_status")
+            ),
+            (
+                ast::attrs(r#"#[serde(default = "default_placed_item_status")]"#),
+                None
+            ),
+            "a required defaulted slot refuses a null"
         );
         assert!(
             ast::fn_returns(&out, "default_placed_item_status")
@@ -4406,6 +4514,39 @@ classes:
             !ast::method_params(&out, "PlacedItem", "new")
                 .is_some_and(|params| params.iter().any(|(name, _)| name == "status")),
             "ifabsent-defaulted field must not be a constructor parameter; got:\n{out}"
+        );
+    }
+
+    #[test]
+    fn a_null_reader_never_shares_a_name_with_another_slots_default() {
+        let (mut schema, mut def) = ifabsent_schema(Some("ItemStatus(planned)"));
+        for class in [
+            &mut def,
+            schema.classes.get_mut("PlacedItem").expect("class"),
+        ] {
+            let mut twin = class.attributes["status"].clone();
+            twin.name = "status_or_null".to_string();
+            class.attributes.insert("status_or_null".to_string(), twin);
+        }
+        let out = render_placed_item(&schema, &def);
+        let mut names: Vec<String> = ast::parse(&out)
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                syn::Item::Fn(f) => Some(f.sig.ident.to_string()),
+                _ => None,
+            })
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "default_placed_item_status",
+                "default_placed_item_status_or_null",
+                "null_or_default_placed_item_status",
+                "null_or_default_placed_item_status_or_null",
+            ],
+            "each default and each null reader has a name of its own"
         );
     }
 
@@ -5184,7 +5325,12 @@ classes:
         );
 
         let optional = ast::attrs(r#"#[serde(default, skip_serializing_if = "Option::is_none")]"#);
-        let list = ast::attrs(r#"#[serde(default, skip_serializing_if = "Vec::is_empty")]"#);
+        let list = ast::attrs(
+            r#"#[serde(default, deserialize_with = "null_as_empty", skip_serializing_if = "Vec::is_empty")]"#,
+        );
+        // A list with a minimum is required, so a null there is refused.
+        let required_list =
+            ast::attrs(r#"#[serde(default, skip_serializing_if = "Vec::is_empty")]"#);
         let fields = required
             .iter()
             .map(|f| (*f, required_type(f), vec![]))
@@ -5192,7 +5338,7 @@ classes:
                 ("maybe", "Option<String>", optional.clone()),
                 ("waived", "Option<String>", optional),
                 ("many", "Vec<String>", list.clone()),
-                ("bounded", "Vec<String>", list),
+                ("bounded", "Vec<String>", required_list),
             ]);
         for (field, ty, serde) in fields {
             assert!(
@@ -5918,12 +6064,33 @@ classes:
         assert_eq!(
             ast::field_serde_attrs(&out, "Cellar", "wineries"),
             ast::attrs(
-                r#"#[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", with = "winery_dict")]"#
-            )
+                r#"#[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", serialize_with = "winery_dict::serialize", deserialize_with = "winery_dict::deserialize_or_null")]"#
+            ),
+            "an optional dict reads a null as empty"
         );
         assert!(
             ast::has_module(&out, "winery_dict") && ast::has_module(&out, "shelf_dict"),
             "each dict-held class gets its serde helper; got:\n{out}"
+        );
+        let required = RustWriter::new().render(&schema_from_yaml(
+            "\
+name: cellar
+classes:
+  Winery:
+    attributes:
+      id: {identifier: true}
+  Vault:
+    attributes:
+      id: {identifier: true}
+      wineries: {range: Winery, multivalued: true, inlined: true, required: true}
+",
+        ));
+        assert_eq!(
+            ast::field_serde_attrs(&required, "Vault", "wineries"),
+            ast::attrs(
+                r#"#[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", with = "winery_dict")]"#
+            ),
+            "a required dict refuses a null"
         );
         assert!(
             out.contains("serde_json = \"1\""),
@@ -5999,6 +6166,43 @@ classes:
     }
 
     #[test]
+    fn the_null_helper_is_emitted_once_and_only_for_an_optional_list() {
+        let render = |yaml: &str| RustWriter::new().render(&schema_from_yaml(yaml));
+        let optional = render(
+            "\
+name: s
+classes:
+  Shelf:
+    attributes:
+      tags: {multivalued: true}
+  Crate:
+    attributes:
+      notes: {multivalued: true}
+",
+        );
+        assert_eq!(
+            optional.matches("fn null_as_empty").count(),
+            1,
+            "two optional lists share one helper; got:\n{optional}"
+        );
+        let required = render(
+            "\
+name: s
+classes:
+  Shelf:
+    attributes:
+      tags: {multivalued: true, required: true}
+      pairs: {multivalued: true, minimum_cardinality: 2}
+",
+        );
+        assert_eq!(
+            ast::fn_returns(&required, "null_as_empty"),
+            None,
+            "no optional list, no helper; got:\n{required}"
+        );
+    }
+
+    #[test]
     fn a_union_slot_keeps_its_union_list_even_where_its_range_is_dict_held() {
         let out = RustWriter::new().render(&schema_from_yaml(
             "\
@@ -6025,7 +6229,13 @@ classes:
         );
         assert_eq!(
             ast::field_serde_attrs(&out, "Cellar", "items"),
-            ast::attrs(r#"#[serde(default, skip_serializing_if = "Vec::is_empty")]"#)
+            ast::attrs(
+                r#"#[serde(default, deserialize_with = "null_as_empty", skip_serializing_if = "Vec::is_empty")]"#
+            )
+        );
+        assert!(
+            ast::fn_returns(&out, "null_as_empty").is_some(),
+            "the list field's null helper is emitted beside it; got:\n{out}"
         );
         assert!(
             !ast::has_module(&out, "winery_dict"),

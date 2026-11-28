@@ -415,6 +415,9 @@ fn main() {
         codegen::ItemStatus::planned,
         "absent `status` deserializes to the `ifabsent` enum default"
     );
+    let q_null: codegen::Question = serde_json::from_str(r#"{"label":"x","status":null}"#)
+        .expect("a defaulted slot set to null is absent, as LinkML reads it");
+    assert_eq!(q_null.status, codegen::ItemStatus::planned, "null reads as the default");
 
     // Scalar ifabsent defaults: each field renders as the bare Rust type
     // and is constructed here so every scalar default is actually compiled.
@@ -664,6 +667,21 @@ fn main() {
     let roster_back: codegen::Roster =
         serde_json::from_value(roster_json).expect("deserialize serialized Roster");
     assert_eq!(roster_back, roster, "dict collections round-trip");
+    let nulls: codegen::Roster = serde_json::from_value(serde_json::json!({
+        "rosterId": "r2", "members": null, "shelves": null
+    }))
+    .expect("a dict collection set to null is absent, as LinkML reads it");
+    assert!(nulls.members.is_empty(), "null members read as an empty map");
+    assert!(nulls.shelves.is_empty(), "null shelves read as an empty map");
+    for (slot, register) in [
+        ("entrants", serde_json::json!({"registerId": "g1", "entrants": null, "codes": ["c"]})),
+        ("codes", serde_json::json!({"registerId": "g1", "entrants": {}, "codes": null})),
+    ] {
+        assert!(
+            serde_json::from_value::<codegen::Register>(register).is_err(),
+            "a required `{slot}` set to null is a required slot left out"
+        );
+    }
 
     // A slot ranging over a trait nothing implements holds no value, and
     // one in the data is refused.
@@ -671,6 +689,10 @@ fn main() {
         serde_json::from_str("{}").expect("deserialize a Holder with nothing held");
     assert_eq!(holder.pending, None);
     assert!(holder.archetypes.is_empty());
+    let nulls: codegen::Holder = serde_json::from_str(r#"{"pending": null, "archetypes": null}"#)
+        .expect("a list set to null is absent, as LinkML reads it");
+    assert!(nulls.pending.is_none(), "a null pending reads as none");
+    assert!(nulls.archetypes.is_empty(), "null archetypes read as an empty list");
     assert!(
         serde_json::from_str::<codegen::Holder>(r#"{"pending": {"note": "x"}}"#).is_err(),
         "no class implements Pending, so no value can be read as one"

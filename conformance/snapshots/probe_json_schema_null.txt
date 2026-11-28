@@ -1,0 +1,21 @@
+== Parcel
+required: ['code', 'id', 'kinds', 'wrap']
+bins: {"additionalProperties": {"anyOf": [{"$ref": "#/$defs/Bin__identifier_optional"}, {"type": "null"}]}, "type": ["object", "null"]}
+code: {"type": "string"}
+holder: {"anyOf": [{"type": "string"}, {"type": "null"}]}
+id: {"type": "string"}
+kind: {"enum": ["Parcel"], "type": ["string", "null"]}
+kinds: {"items": {"type": "string"}, "type": "array"}
+label: {"type": ["string", "null"]}
+lockers: {"additionalProperties": {"anyOf": [{"$ref": "#/$defs/Locker__identifier_optional"}, {"type": "string"}]}, "type": ["object", "null"]}
+sender: {"type": ["string", "null"]}
+size: {"anyOf": [{"$ref": "#/$defs/Size"}, {"type": "null"}]}
+stamps: {"items": {"$ref": "#/$defs/Size"}, "type": ["array", "null"]}
+status: {"anyOf": [{"$ref": "#/$defs/Status"}, {"type": "null"}]}
+tags: {"items": {"type": "string"}, "type": ["array", "null"]}
+vaults: {"additionalProperties": {"$ref": "#/$defs/Vault__identifier_optional"}, "type": ["object", "null"]}
+weight: {"type": ["integer", "null"]}
+wrap: {"$ref": "#/$defs/Size"}
+== Bin__identifier_optional
+required: []
+id: {"type": "string"}

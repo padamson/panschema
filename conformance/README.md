@@ -177,6 +177,30 @@ set to `null` as one that names no class, and reading a dict entry's
 `null` body as a record with only its key.
 
 ```bash
+uv run --project conformance conformance/probe_json_schema_null.py
+```
+
+The JSON Schema null probe runs LinkML's `gen-json-schema` over one class
+whose slots cover the shapes panschema writes (text, a number, an enum, a
+reference, an inlined record, a union of classes, a list, a list of
+records, two dicts of records, a type designator, and a required slot of
+each kind) and prints each property's schema, with the definition a dict
+entry's body takes.
+
+An optional property may be `null`: `null` joins its `type`
+(`["string", "null"]`), or sits beside a referenced definition or a union
+as one more `anyOf` branch. A required property never may. Two cases look
+nullable and are not. A type designator's `type` allows `null`, but its
+`enum` of class names does not, so a `null` there is refused. A dict
+entry's body may be `null` only when its class requires nothing beyond
+its key: `bins`, whose class has only an id, takes a `null` body, and
+`lockers`, whose class also requires a `code`, does not.
+
+It is the evidence behind panschema's JSON Schema letting an optional
+slot be `null`, which LinkML reads as absent, and refusing a `null`
+designator and a `null` body where the entry's class requires more.
+
+```bash
 uv run --project conformance conformance/probe_value_arity.py
 ```
 
