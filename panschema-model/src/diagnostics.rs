@@ -3792,7 +3792,7 @@ pub fn unverified_absences(
     declarations: &AbsenceBindings,
     siblings: &[SiblingGraph],
 ) -> AbsenceVerification {
-    use crate::instances::InstanceValue;
+    use crate::instances::{InstanceValue, ValueShape};
     use std::collections::BTreeSet;
 
     struct SiblingRecord<'a> {
@@ -3854,20 +3854,27 @@ pub fn unverified_absences(
             let Some(governing) = declarations.governing(&inst.types, slot_name) else {
                 continue;
             };
-            let anchors: Result<Vec<String>, &str> = inst
+            let anchors: Result<Vec<String>, ValueShape> = inst
                 .values_at(slot_name)
                 .map(|v| match v {
                     InstanceValue::Reference { target, .. } => Ok(target.clone()),
                     InstanceValue::Scalar(s) => Ok(crate::instances::scalar_to_display(s)),
-                    InstanceValue::Unexpected(kind) => Err(*kind),
+                    InstanceValue::Unexpected(shape) => Err(*shape),
                 })
                 .collect();
             let anchors = match anchors {
                 Ok(anchors) => anchors,
-                Err(kind) => {
+                Err(shape) => {
                     out.uncheckable.push(UncheckableAbsence {
                         referrer: inst.id.clone(),
-                        reason: format!("an anchor value is {kind}, not a reference or IRI"),
+                        reason: match shape {
+                            ValueShape::NotAList => {
+                                format!("`{slot_name}` holds one value, not a list of anchors")
+                            }
+                            shape => {
+                                format!("an anchor value is {shape}, not a reference or IRI")
+                            }
+                        },
                     });
                     continue;
                 }
@@ -8765,6 +8772,38 @@ classes:
             found.unverified[0].message()
         );
 
+        let reasons = |schema: &SchemaDefinition, yaml: &str| {
+            unverified_absences(
+                schema,
+                &scoped_set(schema, yaml),
+                &AbsenceBindings::schema_wide("anchors", None),
+                &[sibling_graph(&sibling_schema, &sibling)],
+            )
+            .uncheckable
+            .into_iter()
+            .map(|u| u.reason)
+            .collect::<Vec<_>>()
+        };
+        for (schema, yaml) in [
+            (&schema, "id: b1\nanchors: cellar:w1\n"),
+            (
+                &query_claiming_schema(),
+                "id: b1\nqueries:\n  - {id: q1, anchors: 'cellar:w1'}\n",
+            ),
+        ] {
+            assert_eq!(
+                reasons(schema, yaml),
+                vec!["`anchors` holds one value, not a list of anchors"],
+                "one anchor where a list belongs is uncheckable and says why, on the \
+                 container and on a record: {yaml}"
+            );
+        }
+        assert_eq!(
+            reasons(&schema, "id: b1\nanchors: [7]\n"),
+            vec!["an anchor value is an unusable entry, not a reference or IRI"],
+            "an entry reported unusable is no anchor"
+        );
+
         let vessel = scoped_set(&schema, "anchors:\n  - cellar:w1\n  - cellar:f1\n");
         let found = unverified_absences(
             &schema,
@@ -9033,7 +9072,9 @@ classes:
         );
         assert_eq!(
             single_string_at(
-                &holding(vec![InstanceValue::Unexpected("a list")]),
+                &holding(vec![InstanceValue::Unexpected(
+                    crate::instances::ValueShape::List
+                )]),
                 "pinned"
             ),
             Err("`pinned` is a list, not a string".to_string())

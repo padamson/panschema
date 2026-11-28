@@ -25,3 +25,15 @@
 == a list nested in a multivalued reference
    validate: exit 1: [ERROR] [<tmp>/data.yaml/0] ['p2'] is not of type 'string' in /parcels/1/stops/0
    convert: {"stops": ["['p2']"]}
+== two records where at least two belong
+   validate: No issues found
+== one record where at least two belong
+   validate: [{'id': 'a1'}] is too short in /parcels/0/pair
+== one unreadable entry where at least two belong
+   validate: 7 is not of type 'object' in /parcels/0/pair/0; [7] is too short in /parcels/0/pair
+== a good record and an unreadable entry where at least two belong
+   validate: 7 is not of type 'object' in /parcels/0/pair/1
+== one dict-of-records entry where at least two belong
+   validate: 'id' is a required property in /parcels/0/pair/0; Additional properties are not allowed ('a1', 'a2' were unexpected) in /parcels/0/pair/0; [{'a1': {'label': 'A'}, 'a2': {'label': 'B'}}] is too short in /parcels/0/pair
+== one value where a list of at least two belongs
+   validate: 7 is not of type 'array', 'null' in /parcels/0/pair

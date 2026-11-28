@@ -197,6 +197,13 @@ text `"['L']"`. `verify` follows the validator. It reports each case and
 loads none of these values, which also matches the Rust panschema
 generates, since those types cannot hold them.
 
+A second set of cases gives a list a minimum of two records and asks
+what counts toward it. An entry the validator cannot read still counts:
+`[7]` is reported as too short and as a bad entry, while a good record
+beside a bad entry (`[{id: a1}, 7]`) is long enough and only the entry is
+reported. One value where the list belongs (`7`) is reported only as not
+a list. `verify` counts the same way.
+
 ```bash
 uv run --project conformance conformance/probe_vessel_fields.py
 ```

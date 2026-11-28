@@ -38,8 +38,7 @@ pub enum ScalarValue {
 /// instance by its `id`, or a value whose YAML kind didn't fit the slot's range
 /// kind (an object where a scalar is declared, or a non-identifier scalar where
 /// a class reference is declared). The mismatch is recorded rather than dropped
-/// so a validator can flag it; the payload is a human phrase for the actual
-/// kind (e.g. `"an object"`).
+/// so a validator can flag it; the payload is the value's [`ValueShape`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum InstanceValue {
     Scalar(ScalarValue),
@@ -56,7 +55,51 @@ pub enum InstanceValue {
         target: String,
         held: bool,
     },
-    Unexpected(&'static str),
+    Unexpected(ValueShape),
+}
+
+/// How a value a slot could not take was written, or what stands in a
+/// slot whose authored value loaded nothing. Its display is the phrase a
+/// message names it by ("an object").
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueShape {
+    Null,
+    Boolean,
+    Number,
+    String,
+    Object,
+    List,
+    /// A value of no other shape, such as a tagged one.
+    Other,
+    /// One value where a multivalued slot holds a list. It stands for the
+    /// slot's whole value and is its only value, so it is nothing to
+    /// count.
+    NotAList,
+    /// A value that loaded nothing and is reported on its own as an
+    /// unusable entry: one entry of a list or a dict, or a slot's one
+    /// value. It still counts as a value the slot was given, as LinkML
+    /// counts it (`conformance/probe_value_arity.py`).
+    UnusableEntry,
+}
+
+impl std::fmt::Display for ValueShape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Null => "a null",
+            Self::Boolean => "a boolean",
+            // Deliberately coarser than the scalar-kind vocabulary: this
+            // phrases a YAML value that fit no slot at all, where the
+            // integer/float split carries no information.
+            Self::Number => "a number",
+            Self::String => "a string",
+            Self::Object => "an object",
+            Self::List => "a list",
+            Self::Other => "a value",
+            Self::NotAList => "one value where a list belongs",
+            Self::UnusableEntry => "an unusable entry",
+        })
+    }
 }
 
 /// One record whose authoring fell short of a slot's `expand_against`
@@ -248,16 +291,6 @@ enum ClassChoice {
     WrappedDict,
 }
 
-/// The shape left in a slot whose records all failed to load, each entry
-/// reported unusable: it keeps the slot authored, and `verify` reports
-/// only the unusable entries beside it.
-pub(crate) const UNUSABLE_ENTRIES_SHAPE: &str = "a collection of unusable entries";
-
-/// The shape left in a multivalued slot given one value, not a list:
-/// LinkML refuses it (`conformance/probe_value_arity.py`), so the value
-/// does not load, and `verify` reports it as no list.
-pub(crate) const NOT_A_LIST_SHAPE: &str = "one value where a list belongs";
-
 /// Why a null among a class slot's records is refused, phrased to follow
 /// "entry …".
 const NULL_ENTRY_REASON: &str = "is a null; a null names no record";
@@ -299,13 +332,13 @@ struct ContainedSlot {
     slot: String,
     /// Each record's id, paired with whether the edge is containment.
     ids: Vec<(String, bool)>,
-    /// Whether every entry was reported unusable, so none loaded.
-    all_unusable: bool,
+    /// How many of its entries were reported unusable.
+    unusable: usize,
 }
 
 /// Give the container `inst` an edge to each record its class-ranged
-/// slots held, by slot, and the unusable-entries shape in each slot
-/// whose entries were all reported unusable.
+/// slots held, by slot, and an unusable-entry shape for each entry
+/// reported unusable.
 fn attach_contained(
     schema: &SchemaDefinition,
     anonymous_ids: &std::collections::HashSet<String>,
@@ -315,14 +348,14 @@ fn attach_contained(
     for ContainedSlot {
         slot,
         ids,
-        all_unusable,
+        unusable,
     } in contained
     {
-        if all_unusable {
+        for _ in 0..unusable {
             push_slot_value(
                 &mut inst.slot_values,
                 &slot,
-                InstanceValue::Unexpected(UNUSABLE_ENTRIES_SHAPE),
+                InstanceValue::Unexpected(ValueShape::UnusableEntry),
             );
         }
         for (id, held) in ids {
@@ -771,9 +804,7 @@ impl InstanceSet {
             let collection = is_record_collection(multivalued, &class_targets, all_classes);
             let union = !collection && class_targets.len() > 1;
             let mixed = !class_targets.is_empty() && !all_classes;
-            // A collection reports its own entries.
-            let refused_shape =
-                !collection && misshapen(value, multivalued, || collection).is_some();
+            let refused_shape = misshapen(value, multivalued, || collection).is_some();
             if mixed || refused_shape || (union && authored_identifier) {
                 // Read with the container's own fields, the authored keys
                 // choosing each value's member per record-level rules: on a
@@ -826,7 +857,7 @@ impl InstanceSet {
                 };
                 contained.push(ContainedSlot {
                     slot: slot_name.to_string(),
-                    all_unusable: ids.is_empty() && loader.unusable_entries.len() > unusable_before,
+                    unusable: loader.unusable_at(unusable_before, slot_name),
                     ids,
                 });
             } else {
@@ -1566,7 +1597,7 @@ impl<'a> LinkmlLoader<'a> {
         let (field, kind) = match key {
             serde_norway::Value::Number(n) => (n.to_string(), KeyKind::Quotable),
             serde_norway::Value::Bool(b) => (b.to_string(), KeyKind::Quotable),
-            other => (yaml_kind(other).to_string(), KeyKind::Unquotable),
+            other => (yaml_shape(other).to_string(), KeyKind::Unquotable),
         };
         self.undeclared_fields.push(UndeclaredField {
             record,
@@ -1731,6 +1762,15 @@ impl<'a> LinkmlLoader<'a> {
 
     /// Record a collection entry that loaded nothing, and why, naming the
     /// record being built when the entry sits below one.
+    /// How many entries of `slot`, on the record whose fields are being
+    /// read, were reported unusable since `mark` entries had been noted.
+    fn unusable_at(&self, mark: usize, slot: &str) -> usize {
+        self.unusable_entries[mark..]
+            .iter()
+            .filter(|u| u.slot == slot && u.record == self.current_holder)
+            .count()
+    }
+
     fn note_unusable(&mut self, slot: &str, key: Option<String>, reason: String) {
         self.unusable_entries.push(UnusableCollectionEntry {
             record: self.current_holder.clone(),
@@ -1908,7 +1948,7 @@ impl<'a> LinkmlLoader<'a> {
                 self.note_unusable(
                     slot,
                     None,
-                    format!("is {}, not a record or a record's id", yaml_kind(other)),
+                    format!("is {}, not a record or a record's id", yaml_shape(other)),
                 );
                 Vec::new()
             }
@@ -1951,19 +1991,16 @@ impl<'a> LinkmlLoader<'a> {
                     ids.push((id, true));
                 }
             }
-            serde_norway::Value::Null => {}
-            // LinkML's validator refuses a bare scalar at every multivalued
-            // slot as not a list, whatever its inlining
-            // (`conformance/probe_inlining.py`, the "one id" and "one
-            // integer" forms), so a container collection does not read it
-            // as a one-entry list.
+            // The container reads a null, and one value where the list
+            // belongs, with its own fields, so only a tagged value reaches
+            // this.
             other => self.note_unusable(
                 slot,
                 None,
                 format!(
                     "is {}, not a list or an identifier-keyed dict; write the collection as a \
                      list, even of one entry",
-                    yaml_kind(other)
+                    yaml_shape(other)
                 ),
             ),
         }
@@ -2014,7 +2051,7 @@ impl<'a> LinkmlLoader<'a> {
                 None,
                 format!(
                     "is {}; a collection entry must be a record or an id string",
-                    yaml_kind(other)
+                    yaml_shape(other)
                 ),
             ),
         }
@@ -2556,7 +2593,7 @@ impl<'a> LinkmlLoader<'a> {
             push_slot_value(
                 slot_values,
                 slot,
-                InstanceValue::Unexpected(yaml_kind(value)),
+                InstanceValue::Unexpected(yaml_shape(value)),
             );
             return;
         }
@@ -2596,6 +2633,7 @@ impl<'a> LinkmlLoader<'a> {
             serde_norway::Value::Mapping(map)
                 if is_record_collection(multivalued, &class_targets, all_classes) =>
             {
+                let unusable_before = self.unusable_entries.len();
                 let entries = self.collect_dict_entries(slot, &class_targets, map);
                 if let Some(def) = slot_def {
                     let holder = self.current_holder.clone();
@@ -2615,14 +2653,13 @@ impl<'a> LinkmlLoader<'a> {
                         ExpansionGapKind::InlineRecord,
                     );
                 }
-                if entries.is_empty() && !map.is_empty() {
-                    // Every entry was unusable: leave the authored value
-                    // visible on the record, so a required-slot check or
-                    // an absence claim cannot read the slot as unauthored.
+                // An unusable entry stays visible on the record, so a
+                // count or an absence claim reads the slot as authored.
+                for _ in 0..self.unusable_at(unusable_before, slot) {
                     push_slot_value(
                         slot_values,
                         slot,
-                        InstanceValue::Unexpected(UNUSABLE_ENTRIES_SHAPE),
+                        InstanceValue::Unexpected(ValueShape::UnusableEntry),
                     );
                 }
                 for (target, materialized) in entries {
@@ -2659,7 +2696,7 @@ impl<'a> LinkmlLoader<'a> {
                     ClassChoice::Ambiguous => push_slot_value(
                         slot_values,
                         slot,
-                        InstanceValue::Unexpected(yaml_kind(value)),
+                        InstanceValue::Unexpected(yaml_shape(value)),
                     ),
                     ClassChoice::WrappedDict => {
                         self.note_unusable(slot, None, WRAPPED_DICT_REASON.to_string());
@@ -2669,7 +2706,7 @@ impl<'a> LinkmlLoader<'a> {
                         push_slot_value(
                             slot_values,
                             slot,
-                            InstanceValue::Unexpected(UNUSABLE_ENTRIES_SHAPE),
+                            InstanceValue::Unexpected(ValueShape::UnusableEntry),
                         );
                     }
                 }
@@ -2693,7 +2730,7 @@ impl<'a> LinkmlLoader<'a> {
             other if all_classes => push_slot_value(
                 slot_values,
                 slot,
-                InstanceValue::Unexpected(yaml_kind(other)),
+                InstanceValue::Unexpected(yaml_shape(other)),
             ),
             // Scalar range, or a union mixing classes with types/enums: keep
             // the value as authored and let validation judge the branches.
@@ -2717,7 +2754,7 @@ impl<'a> LinkmlLoader<'a> {
                     push_slot_value(
                         slot_values,
                         slot,
-                        InstanceValue::Unexpected(yaml_kind(other)),
+                        InstanceValue::Unexpected(yaml_shape(other)),
                     );
                 }
             }
@@ -2764,33 +2801,31 @@ fn misshapen(
     value: &serde_norway::Value,
     multivalued: bool,
     holds_records: impl FnOnce() -> bool,
-) -> Option<&'static str> {
+) -> Option<ValueShape> {
     match value {
-        serde_norway::Value::Sequence(_) => (!multivalued).then_some("a list"),
+        serde_norway::Value::Sequence(_) => (!multivalued).then_some(ValueShape::List),
         serde_norway::Value::Mapping(_) => {
-            (multivalued && !holds_records()).then_some(NOT_A_LIST_SHAPE)
+            (multivalued && !holds_records()).then_some(ValueShape::NotAList)
         }
         serde_norway::Value::Null | serde_norway::Value::Tagged(_) => None,
-        _ => multivalued.then_some(NOT_A_LIST_SHAPE),
+        _ => multivalued.then_some(ValueShape::NotAList),
     }
 }
 
-/// A human phrase for a YAML value's kind, for a message about a value that
-/// does not fit where it was authored: a number or boolean at a class-ranged slot, an
-/// object at a scalar-ranged one, or a scalar where a collection belongs.
-/// (A slot set to null is absent and a sequence is flattened before this,
-/// so a null here is a list element or a mapping key.)
-fn yaml_kind(value: &serde_norway::Value) -> &'static str {
+/// A YAML value's shape, for a value that does not fit where it was
+/// authored: a number or boolean at a class-ranged slot, an object at a
+/// scalar-ranged one, or a scalar where a collection belongs. (A slot set
+/// to null is absent, so a null here is a list element, a designator's
+/// value, or a mapping key.)
+fn yaml_shape(value: &serde_norway::Value) -> ValueShape {
     match value {
-        serde_norway::Value::Null => "a null",
-        serde_norway::Value::Bool(_) => "a boolean",
-        // Deliberately coarser than the scalar-kind vocabulary: this
-        // phrases a YAML value that fit no slot at all, where the
-        // integer/float split carries no information.
-        serde_norway::Value::Number(_) => "a number",
-        serde_norway::Value::Mapping(_) => "an object",
-        serde_norway::Value::String(_) => "a string",
-        _ => "a value",
+        serde_norway::Value::Null => ValueShape::Null,
+        serde_norway::Value::Bool(_) => ValueShape::Boolean,
+        serde_norway::Value::Number(_) => ValueShape::Number,
+        serde_norway::Value::Mapping(_) => ValueShape::Object,
+        serde_norway::Value::String(_) => ValueShape::String,
+        serde_norway::Value::Sequence(_) => ValueShape::List,
+        serde_norway::Value::Tagged(_) => ValueShape::Other,
     }
 }
 
@@ -4393,7 +4428,7 @@ classes:
             keywords,
             vec![
                 &InstanceValue::Scalar(ScalarValue::String("alpha".to_string())),
-                &InstanceValue::Unexpected("an object"),
+                &InstanceValue::Unexpected(ValueShape::Object),
             ]
         );
     }
@@ -5568,33 +5603,26 @@ wineries:
         );
 
         // A bare scalar is neither spelling, and LinkML refuses it as not a
-        // list: it is reported, never dropped. A null is an absent slot.
-        for (scalar, kind) in [
-            ("7", "a number"),
-            ("true", "a boolean"),
-            ("morgonEstate", "a string"),
-        ] {
+        // list: it loads nothing and keeps that shape on the container, as
+        // on a record. A null is an absent slot.
+        for scalar in ["7", "true", "morgonEstate"] {
             let data: serde_norway::Value =
                 serde_norway::from_str(&format!("wineries: {scalar}\n")).expect("parse data");
             let set = InstanceSet::from_linkml_data(&schema, &data);
-            let reported: Vec<_> = set
-                .unusable_collection_entries
-                .iter()
-                .map(|u| {
-                    (
-                        u.record.as_deref(),
-                        u.key.as_deref(),
-                        u.slot.as_str(),
-                        u.reason.contains(kind),
-                    )
-                })
-                .collect();
             assert_eq!(
-                (set.instances.len(), reported),
-                (0, vec![(None, None, "wineries", true)]),
-                "`wineries: {scalar}` builds nothing and is reported once, on the container, as \
-                 {kind}; got: {:?}",
-                set.unusable_collection_entries
+                (
+                    set.instances.len(),
+                    set.vessel
+                        .as_ref()
+                        .map(|v| v.values_at("wineries").cloned().collect::<Vec<_>>()),
+                    set.unusable_collection_entries.len()
+                ),
+                (
+                    0,
+                    Some(vec![InstanceValue::Unexpected(ValueShape::NotAList)]),
+                    0
+                ),
+                "`wineries: {scalar}` builds nothing and is one value where a list belongs"
             );
         }
         let data: serde_norway::Value = serde_norway::from_str("wineries:\n").expect("parse data");
@@ -5766,7 +5794,7 @@ buildings:
                 && sv
                     .values
                     .iter()
-                    .any(|v| matches!(v, InstanceValue::Unexpected(UNUSABLE_ENTRIES_SHAPE)))),
+                    .any(|v| matches!(v, InstanceValue::Unexpected(ValueShape::UnusableEntry)))),
             "the authored-but-unusable value is present on the record; got: {:?}",
             b3.slot_values
         );
@@ -5825,7 +5853,7 @@ buildings:
         let b5 = nested.instances.iter().find(|i| i.id == "b5").expect("b5");
         assert_eq!(
             b5.values_at("rooms").collect::<Vec<_>>(),
-            vec![&InstanceValue::Unexpected("a list")],
+            vec![&InstanceValue::Unexpected(ValueShape::List)],
             "a list inside the list loads nothing and keeps its shape on the record"
         );
         let single = read(
@@ -6716,7 +6744,7 @@ classes:
                     .as_ref()
                     .map(|v| v.values_at("thing").cloned().collect::<Vec<_>>())
             ),
-            (0, Some(vec![InstanceValue::Unexpected("a list")])),
+            (0, Some(vec![InstanceValue::Unexpected(ValueShape::List)])),
             "a list where one record belongs builds nothing and keeps its shape; got: {set:?}"
         );
     }
@@ -6849,7 +6877,7 @@ classes:
                 .find(|sv| sv.slot == "related")
                 .expect("related recorded")
                 .values,
-            [InstanceValue::Unexpected("an object")]
+            [InstanceValue::Unexpected(ValueShape::Object)]
         );
 
         let schema: SchemaDefinition = serde_norway::from_str(CLASS_UNION_SCHEMA).expect("schema");
@@ -7385,7 +7413,7 @@ stamps: [[{name: nested}]]
         for slot in ["size", "either"] {
             assert_eq!(
                 vessel.values_at(slot).collect::<Vec<_>>(),
-                vec![&InstanceValue::Unexpected("a list")],
+                vec![&InstanceValue::Unexpected(ValueShape::List)],
                 "a list at the single-valued `{slot}` keeps only its shape"
             );
         }

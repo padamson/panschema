@@ -10,7 +10,7 @@
 //! checks — fidelity the display-oriented `literals` (stringified) and the
 //! still-incomplete JSON-Schema projection can't provide.
 
-use crate::instances::{InstanceSet, InstanceValue, ScalarValue, scalar_to_display};
+use crate::instances::{InstanceSet, InstanceValue, ScalarValue, ValueShape, scalar_to_display};
 use crate::linkml::{
     EnumDefinition, RuleConditions, SchemaDefinition, SlotCondition, ValuePresence,
 };
@@ -660,14 +660,13 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
                 // No values to size-check.
                 continue;
             }
-            // One value where a list belongs is that finding alone, never
-            // also a count outside the slot's bounds; the reader leaves its
-            // marker as the slot's only value.
-            if matches!(
-                authored.map(|sv| sv.values.as_slice()),
-                Some([InstanceValue::Unexpected(shape)])
-                    if *shape == crate::instances::NOT_A_LIST_SHAPE
-            ) {
+            // One value where a list belongs stands for the slot's whole
+            // value, so it is that finding alone and nothing to count.
+            if let Some(sv) = authored
+                && sv
+                    .values
+                    .contains(&InstanceValue::Unexpected(ValueShape::NotAList))
+            {
                 let (class, slot) = here();
                 push(ViolationKind::ValueNotAList { class, slot });
                 continue;
@@ -773,12 +772,10 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
                     // (an object where a scalar is declared, or a non-reference
                     // scalar where a class is) — a range-kind mismatch.
                     InstanceValue::Unexpected(shape) => {
-                        // The unusable-entry finding beside it names the
-                        // fix; this value exists so the slot reads as
-                        // authored — one problem yields one report.
-                        if *shape == crate::instances::UNUSABLE_ENTRIES_SHAPE
-                            || slot.designates_type
-                        {
+                        // An unusable entry's own finding names the fix,
+                        // and a designator's check reports its value: one
+                        // problem yields one report.
+                        if *shape == ValueShape::UnusableEntry || slot.designates_type {
                             continue;
                         }
                         let declared = if ranges.is_empty() {
@@ -791,7 +788,7 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
                         // — what failed is that its fields name no single
                         // member — so saying the kind is invalid would send
                         // the author looking in the wrong place.
-                        if *shape == "an object"
+                        if *shape == ValueShape::Object
                             && ranges.iter().any(|r| schema.classes.contains_key(r))
                         {
                             push(ViolationKind::ObjectNamesNoClassRange {
@@ -804,7 +801,7 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
                         push(ViolationKind::ValueShapeOutsideRange {
                             class,
                             slot,
-                            shape: (*shape).to_string(),
+                            shape: shape.to_string(),
                             ranges: declared,
                         });
                         continue;
@@ -3920,7 +3917,7 @@ classes:
 ";
         let schema: SchemaDefinition = serde_norway::from_str(DEPOT).expect("schema");
         let base = "title: T\nshelves:\n  - id: s1\n";
-        let cases: [(String, Vec<(&str, &str)>); 20] = [
+        let cases: [(String, Vec<(&str, &str)>); 21] = [
             (
                 format!("{base}notes: north\n"),
                 vec![(DATASET, kind::VALUE_NOT_A_LIST)],
@@ -3959,6 +3956,10 @@ classes:
             ),
             (
                 "title: T\nshelves: 7\n".to_string(),
+                vec![(DATASET, kind::VALUE_NOT_A_LIST)],
+            ),
+            (
+                "title: T\nshelves: [7]\n".to_string(),
                 vec![("shelves", kind::UNUSABLE_COLLECTION_ENTRY)],
             ),
             (
@@ -4014,7 +4015,7 @@ classes:
             "a container leaving its declared identifier out"
         );
         assert_eq!(
-            validate_instance_data(&identified, &data("id: d1\ntitle: T\nshelves: 7\n"))
+            validate_instance_data(&identified, &data("id: d1\ntitle: T\nshelves: [7]\n"))
                 .iter()
                 .map(Finding::kind)
                 .collect::<Vec<_>>(),
@@ -4022,6 +4023,37 @@ classes:
             "a required collection whose entries are unusable is authored, on a container \
              with an id too"
         );
+        let bounded: SchemaDefinition = serde_norway::from_str(&DEPOT.replace(
+            "      featured: {range: Shelf}",
+            "      featured: {range: Shelf}\n      crates: {range: Crate, multivalued: true, \
+             inlined_as_list: true, minimum_cardinality: 2}",
+        ))
+        .expect("schema");
+        // The minimum-count cases of `conformance/probe_value_arity.py`:
+        // an entry that cannot be read still counts as an entry, and one
+        // value where the list belongs is no list to count.
+        for (crates, want) in [
+            ("7", vec![(DATASET, kind::VALUE_NOT_A_LIST)]),
+            (
+                "[7]",
+                vec![
+                    (DATASET, kind::FEWER_VALUES_THAN_MINIMUM),
+                    ("crates", kind::UNUSABLE_COLLECTION_ENTRY),
+                ],
+            ),
+            (
+                "[{id: c1}, 7]",
+                vec![("crates", kind::UNUSABLE_COLLECTION_ENTRY)],
+            ),
+        ] {
+            let violations =
+                validate_instance_data(&bounded, &data(&format!("{base}crates: {crates}\n")));
+            assert_eq!(
+                records_and_kinds(&violations),
+                want,
+                "crates: {crates}; got: {violations:?}"
+            );
+        }
         assert_eq!(
             validate_instance_data(
                 &identified,
@@ -4203,6 +4235,18 @@ classes:
             )),
             "an unquotable key is reported as one, named by its kind; got: {:?}",
             violations.iter().map(|v| v.to_string()).collect::<Vec<_>>()
+        );
+        let listed: serde_norway::Value =
+            serde_norway::from_str("id: est\nshelves:\n  - id: s1\n    ? [a, b]\n    : 1\n")
+                .expect("data");
+        assert_eq!(
+            InstanceSet::from_linkml_data(&schema, &listed)
+                .undeclared_fields
+                .iter()
+                .map(|f| (f.field.as_str(), f.key_kind))
+                .collect::<Vec<_>>(),
+            vec![("a list", Some(crate::instances::KeyKind::Unquotable))],
+            "a list as a key is named by its shape"
         );
     }
 
@@ -4488,7 +4532,7 @@ classes:
             "a finding about the dataset itself names no place"
         );
         assert_eq!(
-            reported("wines: 7\n"),
+            reported("wines: [7]\n"),
             vec![(
                 "conformance/unusable-collection-entry",
                 Some("wines".to_string())
@@ -5134,13 +5178,94 @@ classes:
     }
 
     #[test]
+    fn an_unusable_entry_is_counted_on_the_record_whose_slot_holds_it() {
+        let set = InstanceSet::from_linkml_data(
+            &parcel_schema(),
+            &data(
+                "id: d0\nparcels:\n  - {id: p1, label: L, enclosed: {p9: {label: M, enclosed: {42: null}}}}\n",
+            ),
+        );
+        let values = |id: &str| {
+            set.instances
+                .iter()
+                .find(|i| i.id == id)
+                .map(|i| i.values_at("enclosed").cloned().collect::<Vec<_>>())
+        };
+        assert_eq!(
+            (values("p1"), values("p9")),
+            (
+                Some(vec![InstanceValue::Reference {
+                    target: "p9".into(),
+                    held: true
+                }]),
+                Some(vec![InstanceValue::Unexpected(ValueShape::UnusableEntry)])
+            ),
+            "p9's bad entry is p9's, though its slot shares p1's name"
+        );
+    }
+
+    #[test]
+    fn an_entry_reading_as_a_dict_of_records_is_one_unusable_entry_beside_good_ones() {
+        const SCHEMA: &str = "name: Estate\ndefault_range: string\nclasses:\n  Root:\n    tree_root: true\n    \
+             attributes:\n      id: {identifier: true}\n      buildings: {range: Building, \
+             multivalued: true, inlined_as_list: true}\n  Building:\n    attributes:\n      id: \
+             {identifier: true}\n      rooms: {range: Room, multivalued: true, inlined_as_list: \
+             true}\n  Room:\n    attributes:\n      id: {identifier: true}\n      area: {range: \
+             integer}\n";
+        let schema: SchemaDefinition = serde_norway::from_str(SCHEMA).expect("schema");
+        let yaml = "id: est\nbuildings:\n  - id: b5\n    rooms:\n      - r6: {area: 9}\n        \
+                    r7: {area: 12}\n      - {id: r8, area: 1}\n";
+        let violations = validate_instance_data(&schema, &data(yaml));
+        assert_eq!(
+            records_and_kinds(&violations),
+            vec![("b5", kind::UNUSABLE_COLLECTION_ENTRY)],
+            "the wrapped entry is reported once; got: {violations:?}"
+        );
+        let set = InstanceSet::from_linkml_data(&schema, &data(yaml));
+        let b5 = set.instances.iter().find(|i| i.id == "b5").expect("b5");
+        assert!(
+            matches!(
+                b5.values_at("rooms").collect::<Vec<_>>().as_slice(),
+                [
+                    InstanceValue::Unexpected(ValueShape::UnusableEntry),
+                    InstanceValue::Reference { target, .. },
+                ] if target == "r8"
+            ),
+            "the wrapped entry keeps its shape and the good one beside it stands; got: {:?}",
+            b5.values_at("rooms").collect::<Vec<_>>()
+        );
+
+        // LinkML counts the wrapped entry as the list's one entry, and
+        // reports the list too short as well as the entry
+        // (`conformance/probe_value_arity.py`).
+        let bounded: SchemaDefinition = serde_norway::from_str(&SCHEMA.replace(
+            "rooms: {range: Room, multivalued: true, inlined_as_list: true}",
+            "rooms: {range: Room, multivalued: true, inlined_as_list: true, minimum_cardinality: 2}",
+        ))
+        .expect("schema");
+        assert_eq!(
+            records_and_kinds(&validate_instance_data(
+                &bounded,
+                &data(
+                    "id: est\nbuildings:\n  - id: b5\n    rooms:\n      - r6: {area: 9}\n        r7: {area: 12}\n"
+                )
+            )),
+            vec![
+                ("b5", kind::FEWER_VALUES_THAN_MINIMUM),
+                ("b5", kind::UNUSABLE_COLLECTION_ENTRY)
+            ],
+            "a lone wrapped entry is one entry, below a minimum of two"
+        );
+    }
+
+    #[test]
     fn a_value_of_the_wrong_list_shape_loads_nothing_and_is_reported() {
         // The cases of `conformance/probe_value_arity.py`, whose
         // single-valued reference `route` is `sender` here and whose
         // multivalued `stops` is `route`: the validator refuses each by its
         // shape, whatever a list's length.
-        let shape = (kind::VALUE_SHAPE_OUTSIDE_RANGE, "a list");
-        let not_a_list = (kind::VALUE_NOT_A_LIST, crate::instances::NOT_A_LIST_SHAPE);
+        let shape = (kind::VALUE_SHAPE_OUTSIDE_RANGE, ValueShape::List);
+        let not_a_list = (kind::VALUE_NOT_A_LIST, ValueShape::NotAList);
         for (fields, slot, (want, marker)) in [
             ("label: [L]", "label", shape),
             ("label: [L, M]", "label", shape),
@@ -5180,8 +5305,8 @@ classes:
             "an undeclared field's list is not checked against a slot it has none of"
         );
         assert_eq!(
-            records_and_kinds(&in_a_dataset("{id: p1, label: L, tags: !custom [a, b]}")),
-            vec![("p1", kind::VALUE_SHAPE_OUTSIDE_RANGE)],
+            shapes_outside_range(&in_a_dataset("{id: p1, label: L, tags: !custom [a, b]}")),
+            vec![("p1", "tags", "a value")],
             "a tagged list is refused as a tagged value, not as one value where a list belongs"
         );
     }
