@@ -5157,11 +5157,209 @@ classes:
             Some(vec!["Bin".to_string()]),
             "the entry builds as a Bin named by its key"
         );
-        // A key that is not a string is no id to carry. JSON has no such
-        // key, so only a dataset can author one.
+        // A list is no key at all, so that entry carries no id.
         assert_eq!(
-            records_and_kinds(&in_a_dataset("{id: p1, label: L, bins: {42: null}}")),
+            records_and_kinds(&in_a_dataset("{id: p1, label: L, bins: {[a]: null}}")),
             vec![("p1", kind::UNUSABLE_COLLECTION_ENTRY)]
+        );
+    }
+
+    #[test]
+    fn a_dict_key_is_read_by_its_spelling_and_its_identifiers_range() {
+        // `conformance/probe_dict_keys.py`: LinkML reads an integer key as
+        // the string it spells, as JSON writes every key, and its runtime
+        // reads that string as the identifier's range reads it.
+        for (key, id) in [("42", "42"), ("-5", "-5"), ("'42'", "42"), ("b1", "b1")] {
+            let record = format!("{{id: p1, label: L, bins: {{{key}: {{}}}}}}");
+            assert_eq!(
+                records_and_kinds(&in_a_dataset(&record)),
+                vec![],
+                "the key {key} names a bin"
+            );
+            let set = InstanceSet::from_linkml_data(
+                &parcel_schema(),
+                &data(&format!("parcels:\n  - {record}\n")),
+            );
+            assert!(
+                set.instances.iter().any(|i| i.id == id),
+                "the key {key} names the bin `{id}`; got: {:?}",
+                set.instances.iter().map(|i| &i.id).collect::<Vec<_>>()
+            );
+        }
+        for (range, bins, value, want) in [
+            ("integer", "{42: {}}", ScalarValue::Integer(42), vec![]),
+            (
+                "integer",
+                "{'042': {id: 42}}",
+                ScalarValue::Integer(42),
+                vec![],
+            ),
+            (
+                "double",
+                "{'1.0': {id: 1.0}}",
+                ScalarValue::Float(1.0),
+                vec![],
+            ),
+            ("double", "{'1.5': {}}", ScalarValue::Float(1.5), vec![]),
+            (
+                "boolean",
+                "{'true': {}}",
+                ScalarValue::Boolean(true),
+                vec![],
+            ),
+            (
+                "integer",
+                "{b1: {}}",
+                ScalarValue::String("b1".into()),
+                vec![("b1", kind::SCALAR_KIND_OUTSIDE_RANGE)],
+            ),
+        ] {
+            let typed: SchemaDefinition = serde_norway::from_str(&PARCEL_SCHEMA.replace(
+                "  Bin:\n    attributes:\n      id: {identifier: true}",
+                &format!("  Bin:\n    attributes:\n      id: {{identifier: true, range: {range}}}"),
+            ))
+            .expect("schema");
+            let dataset = data(&format!(
+                "id: d0\nparcels:\n  - {{id: p1, label: L, bins: {bins}}}\n"
+            ));
+            let set = InstanceSet::from_linkml_data(&typed, &dataset);
+            let bin = set
+                .instances
+                .iter()
+                .find(|i| i.types == ["Bin"])
+                .expect("the bin");
+            assert_eq!(
+                (
+                    bin.values_at("id").cloned().collect::<Vec<_>>(),
+                    records_and_kinds(&validate_instances(&typed, &set))
+                ),
+                (vec![InstanceValue::Scalar(value)], want),
+                "bins: {bins} with a {range} identifier"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dict_key_that_is_no_string_or_integer_names_no_record() {
+        // LinkML's runtime spells these as Python does (`True`, `1.5`), so
+        // they name no id panschema could agree with it on.
+        for (key, says, quotable) in [
+            ("true", "the key `true`", true),
+            ("1.5", "the key `1.5`", true),
+            ("~", "a null as its key", false),
+            ("[a]", "a list as its key", false),
+        ] {
+            let violations = in_a_dataset(&format!("{{id: p1, label: L, bins: {{{key}: null}}}}"));
+            let reasons: Vec<&str> = violations
+                .iter()
+                .filter_map(|v| match &v.kind {
+                    ViolationKind::UnusableCollectionEntry(u) => Some(u.reason.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                violations.len() == 1
+                    && matches!(reasons.as_slice(), [reason]
+                        if reason.contains(says) && reason.contains("quote it") == quotable),
+                "the key {key} names no record, and only a key quoting can fix is told to be \
+                 quoted; got: {violations:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_spellings_of_one_dict_key_are_a_repeated_key() {
+        let violations = in_a_dataset("{id: p1, label: L, bins: {42: {}, '42': {}}}");
+        assert!(
+            matches!(violations.as_slice(), [Violation {
+                kind: ViolationKind::UnusableCollectionEntry(u),
+                ..
+            }] if u.key.as_deref() == Some("42") && u.reason.contains("repeats a key")),
+            "`42` and `'42'` spell one key, so the second is reported; got: {violations:?}"
+        );
+    }
+
+    #[test]
+    fn a_dict_entry_whose_body_names_another_record_is_refused() {
+        // `conformance/probe_dict_keys.py`: LinkML's runtime refuses a body
+        // naming another record than its key does. A key and an id that
+        // spell the same record agree, whatever their YAML kinds.
+        let refused = |violations: &[Violation]| {
+            violations
+                .iter()
+                .filter_map(|v| match &v.kind {
+                    ViolationKind::UnusableCollectionEntry(u) => {
+                        Some((u.key.clone(), u.reason.contains("names itself `b2`")))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for (bins, want) in [
+            ("{b1: {id: b1}}", vec![]),
+            ("{42: {id: 42}}", vec![]),
+            ("{b1: {id: b2}}", vec![(Some("b1".to_string()), true)]),
+            ("{42: {id: b2}}", vec![(Some("42".to_string()), true)]),
+        ] {
+            let violations = in_a_dataset(&format!("{{id: p1, label: L, bins: {bins}}}"));
+            assert_eq!(
+                refused(&violations),
+                want,
+                "bins: {bins}; got: {violations:?}"
+            );
+        }
+        let numbered: SchemaDefinition = serde_norway::from_str(&PARCEL_SCHEMA.replace(
+            "  Bin:\n    attributes:\n      id: {identifier: true}",
+            "  Bin:\n    attributes:\n      id: {identifier: true, range: integer}",
+        ))
+        .expect("schema");
+        assert_eq!(
+            validate_instance_data(
+                &numbered,
+                &data("id: d0\nparcels:\n  - {id: p1, label: L, bins: {42: {id: 42}}}\n")
+            ),
+            vec![],
+            "an integer key agrees with the integer id it spells, where LinkML's runtime fails"
+        );
+
+        // The refused entry builds nothing and is one entry of its slot.
+        let bounded: SchemaDefinition = serde_norway::from_str(&PARCEL_SCHEMA.replace(
+            "      bins: {range: Bin, multivalued: true, inlined: true}",
+            "      bins: {range: Bin, multivalued: true, inlined: true, maximum_cardinality: 2}",
+        ))
+        .expect("schema");
+        let set = InstanceSet::from_linkml_data(
+            &bounded,
+            &data("id: d0\nparcels:\n  - {id: p1, label: L, bins: {b1: {id: b2}, b3: {}}}\n"),
+        );
+        let p1 = set.instances.iter().find(|i| i.id == "p1").expect("p1");
+        assert_eq!(
+            (
+                p1.values_at("bins").count(),
+                set.instances
+                    .iter()
+                    .filter(|i| i.types == ["Bin"])
+                    .map(|i| i.id.as_str())
+                    .collect::<Vec<_>>(),
+                kinds(&validate_instances(&bounded, &set))
+            ),
+            (2, vec!["b3"], vec![kind::UNUSABLE_COLLECTION_ENTRY]),
+            "two entries were written: the refused one builds no record, and the slot is \
+             within its maximum of two"
+        );
+
+        let any_of: SchemaDefinition = serde_norway::from_str(&PARCEL_SCHEMA.replace(
+            "  Bin:\n    attributes:\n      id: {identifier: true}",
+            "  Bin:\n    attributes:\n      id: {identifier: true, any_of: [{range: integer}]}",
+        ))
+        .expect("schema");
+        assert_eq!(
+            validate_instance_data(
+                &any_of,
+                &data("id: d0\nparcels:\n  - {id: p1, label: L, bins: {42: {}}}\n")
+            ),
+            vec![],
+            "a key is read by the identifier's effective range, an `any_of` one included"
         );
     }
 
@@ -5182,7 +5380,7 @@ classes:
         let set = InstanceSet::from_linkml_data(
             &parcel_schema(),
             &data(
-                "id: d0\nparcels:\n  - {id: p1, label: L, enclosed: {p9: {label: M, enclosed: {42: null}}}}\n",
+                "id: d0\nparcels:\n  - {id: p1, label: L, enclosed: {p9: {label: M, enclosed: {[a]: null}}}}\n",
             ),
         );
         let values = |id: &str| {

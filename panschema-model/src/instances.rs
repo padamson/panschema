@@ -449,7 +449,7 @@ pub struct UnusableCollectionEntry {
     /// The slot holding the entry.
     pub slot: String,
     /// The dict key — the entry's would-be id — when the collection was
-    /// spelled as a dict with a string key.
+    /// spelled as a dict with a string or an integer key.
     pub key: Option<String>,
     /// Why the entry loaded nothing, phrased to follow "entry `k` …".
     pub reason: String,
@@ -876,7 +876,6 @@ impl InstanceSet {
                     }
                     None => value,
                 };
-                let unusable_before = loader.unusable_entries.len();
                 let ids = if collection {
                     // A collection holds its records by role, however each
                     // entry is spelled; a union of classes chooses each
@@ -906,7 +905,7 @@ impl InstanceSet {
                 };
                 contained.push(ContainedSlot {
                     slot: slot_name.to_string(),
-                    unusable: loader.unusable_at(unusable_before, slot_name),
+                    unusable: authored_entries(value, collection).saturating_sub(ids.len()),
                     ids,
                 });
             } else {
@@ -1824,15 +1823,6 @@ impl<'a> LinkmlLoader<'a> {
 
     /// Record a collection entry that loaded nothing, and why, naming the
     /// record being built when the entry sits below one.
-    /// How many entries of `slot`, on the record whose fields are being
-    /// read, were reported unusable since `mark` entries had been noted.
-    fn unusable_at(&self, mark: usize, slot: &str) -> usize {
-        self.unusable_entries[mark..]
-            .iter()
-            .filter(|u| u.slot == slot && u.record == self.current_holder)
-            .count()
-    }
-
     fn note_unusable(&mut self, slot: &str, key: Option<String>, reason: String) {
         self.unusable_entries.push(UnusableCollectionEntry {
             record: self.current_holder.clone(),
@@ -2131,11 +2121,25 @@ impl<'a> LinkmlLoader<'a> {
     ) -> Vec<(String, bool)> {
         let mut ids = Vec::new();
         let empty = serde_norway::Value::Mapping(serde_norway::Mapping::new());
+        let mut spelled = std::collections::HashSet::new();
         for (index, (key, record)) in map.iter().enumerate() {
-            let key_str = key.as_str();
+            // See `key_spelling` for which keys name a record.
+            let key_spelling = key_spelling(key);
+            let key_str = key_spelling.as_deref();
+            // `42` and `'42'` are two YAML keys spelling one.
+            if let Some(k) = key_str
+                && !spelled.insert(k.to_string())
+            {
+                self.note_unusable(
+                    slot,
+                    Some(k.to_string()),
+                    "repeats a key of this dict; each entry's key is its own record's id"
+                        .to_string(),
+                );
+                continue;
+            }
             // LinkML reads an entry with a null body as a record carrying
-            // only its key (`conformance/probe_null_values.py`); a key that
-            // is not a string is no id, so that entry stays unusable.
+            // only its key (`conformance/probe_null_values.py`).
             let record = if record.is_null() && key_str.is_some() {
                 &empty
             } else {
@@ -2156,24 +2160,15 @@ impl<'a> LinkmlLoader<'a> {
                         self.note_unusable(
                             slot,
                             None,
-                            "has a non-string key; the record loads by its own id — \
-                             quote the key to make it the authored one"
-                                .to_string(),
+                            format!("{}; the record loads by its own id", key_refusal(key)),
                         );
                     }
                     match self.disambiguate_class(candidates, entry) {
                         ClassChoice::One(class) => {
-                            // LinkML keys a dict of records by their
-                            // identifier, so a key on a class with none
-                            // is in no slot and reaches no output.
                             if let Some(k) = key_str
-                                && self.id_slot(&class).is_none()
+                                && !self.entry_key_fits(slot, &class, k, entry)
                             {
-                                self.note_unusable(
-                                    slot,
-                                    Some(k.to_string()),
-                                    keyless_reason(&class),
-                                );
+                                continue;
                             }
                             let built = self.at_entry(index, |loader| {
                                 loader.build_record(&class, key_str, record)
@@ -2194,11 +2189,7 @@ impl<'a> LinkmlLoader<'a> {
                 }
                 _ => {
                     let Some(k) = key_str else {
-                        self.note_unusable(
-                            slot,
-                            None,
-                            "has a non-string key; quote the key to make it an id".to_string(),
-                        );
+                        self.note_unusable(slot, None, key_refusal(key));
                         continue;
                     };
                     let built = self.at_entry(index, |loader| {
@@ -2209,6 +2200,40 @@ impl<'a> LinkmlLoader<'a> {
             }
         }
         ids
+    }
+
+    /// Whether a dict entry keyed `key` can be built as a record of
+    /// `class`, reporting a key that does not fit. LinkML keys a dict of
+    /// records by their identifier, so a key on a class with none is in no
+    /// slot and reaches no output, though the record still builds. LinkML
+    /// refuses a body naming another record than its key does
+    /// (`conformance/probe_dict_keys.py`), so that entry builds nothing.
+    fn entry_key_fits(
+        &mut self,
+        slot: &str,
+        class: &str,
+        key: &str,
+        entry: &serde_norway::Mapping,
+    ) -> bool {
+        let Some((id_name, _)) = self.id_slot(class) else {
+            self.note_unusable(slot, Some(key.to_string()), keyless_reason(class));
+            return true;
+        };
+        // Both read as the identifier's range reads them, so `'1.0'` and
+        // `1.0` name one record.
+        let resolved = self.resolved_slots(class);
+        let named = scalar_to_display(&key_value(self.schema, id_range(&resolved, &id_name), key));
+        let Some(own) = own_id(entry, &id_name).filter(|own| *own != named) else {
+            return true;
+        };
+        self.note_unusable(
+            slot,
+            Some(key.to_string()),
+            format!(
+                "names itself `{own}`; a dict entry's key is its identifier, so the two must agree"
+            ),
+        );
+        false
     }
 
     /// A compact SimpleDict entry builds as the one union member with a
@@ -2460,15 +2485,17 @@ impl<'a> LinkmlLoader<'a> {
         // it sits: a label is not an identifier, and a count of the records
         // read so far is the same in every dataset.
         let place = std::mem::take(&mut self.place);
+        // A dict key is read as the identifier's range reads it, and names
+        // the record by that reading, so `'042'` and `42` are one record
+        // under an integer identifier.
+        let key_as_id = dict_key
+            .zip(id_slot.as_deref())
+            .map(|(key, id_name)| key_value(self.schema, id_range(&resolved, id_name), key));
         let authored_id = id_slot.as_deref().and_then(|id_name| {
-            dict_key.map(str::to_string).or_else(|| {
-                map.get(id_name)
-                    .and_then(scalar_value)
-                    .map(|scalar| match scalar {
-                        ScalarValue::String(id) => id,
-                        other => scalar_to_display(&other),
-                    })
-            })
+            key_as_id
+                .as_ref()
+                .map(scalar_to_display)
+                .or_else(|| own_id(map, id_name))
         });
         let authored_id = authored_id.filter(|_| !vessel);
         let anonymous = authored_id.is_none();
@@ -2596,12 +2623,12 @@ impl<'a> LinkmlLoader<'a> {
         self.place = place;
         // An identifier supplied as an identifier-keyed collection's map key is
         // an authored value too — record it so a validator sees it present.
-        if let (Some(key), Some(id_name)) = (dict_key, id_slot.as_deref())
+        if let (Some(key), Some(id_name)) = (key_as_id, id_slot.as_deref())
             && !slot_values.iter().any(|sv| sv.slot == id_name)
         {
             slot_values.push(SlotValue {
                 slot: id_name.to_string(),
-                values: vec![InstanceValue::Scalar(ScalarValue::String(key.to_string()))],
+                values: vec![InstanceValue::Scalar(key)],
             });
         }
         literals.sort();
@@ -2739,7 +2766,6 @@ impl<'a> LinkmlLoader<'a> {
             serde_norway::Value::Mapping(map)
                 if is_record_collection(multivalued, &class_targets, all_classes) =>
             {
-                let unusable_before = self.unusable_entries.len();
                 let entries = self.collect_dict_entries(slot, &class_targets, map);
                 if let Some(def) = slot_def {
                     let holder = self.current_holder.clone();
@@ -2761,7 +2787,7 @@ impl<'a> LinkmlLoader<'a> {
                 }
                 // An unusable entry stays visible on the record, so a
                 // count or an absence claim reads the slot as authored.
-                for _ in 0..self.unusable_at(unusable_before, slot) {
+                for _ in 0..map.len().saturating_sub(entries.len()) {
                     push_slot_value(
                         slot_values,
                         slot,
@@ -2916,6 +2942,77 @@ fn misshapen(
         serde_norway::Value::Null | serde_norway::Value::Tagged(_) => None,
         _ => multivalued.then_some(ValueShape::NotAList),
     }
+}
+
+/// The string a dict key spells, as LinkML reads it: a string as itself,
+/// an integer in decimal. `None` for any other key: LinkML's runtime spells
+/// a float or a boolean as Python does (`True`), which no reader should
+/// have to guess, and a null, a list, or an object spells no id.
+fn key_spelling(key: &serde_norway::Value) -> Option<std::borrow::Cow<'_, str>> {
+    match key {
+        serde_norway::Value::String(text) => Some(std::borrow::Cow::Borrowed(text)),
+        serde_norway::Value::Number(n) if !n.is_f64() => {
+            Some(std::borrow::Cow::Owned(n.to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// Why a dict key that is no string or integer names no record, phrased
+/// to follow "entry …": a number or a boolean can be quoted into an id,
+/// and nothing else can.
+fn key_refusal(key: &serde_norway::Value) -> String {
+    match scalar_value(key) {
+        Some(scalar) => format!(
+            "has the key `{}`, which is not a string or an integer; quote it to make it an id",
+            scalar_to_display(&scalar)
+        ),
+        None => format!("has {} as its key, which names no record", yaml_shape(key)),
+    }
+}
+
+/// The one range a class's identifier is read under, when it has one.
+fn id_range<'r>(
+    resolved: &'r std::collections::BTreeMap<String, crate::linkml_resolve::ResolvedSlot>,
+    id_name: &str,
+) -> Option<&'r str> {
+    match resolved.get(id_name)?.effective_ranges().as_slice() {
+        [one] => Some(one.as_str()),
+        _ => None,
+    }
+}
+
+/// How many entries a class-ranged value was written with: a list's
+/// items, a dict's entries where the slot is a `collection`, and otherwise
+/// the one value.
+fn authored_entries(value: &serde_norway::Value, collection: bool) -> usize {
+    match value {
+        serde_norway::Value::Sequence(items) => items.len(),
+        serde_norway::Value::Mapping(entries) if collection => entries.len(),
+        _ => 1,
+    }
+}
+
+/// A dict key read as its identifier's `range` reads it, as LinkML's
+/// runtime reads it (`conformance/probe_dict_keys.py`): an integer range
+/// takes `42` as the integer 42. A key its range cannot read stays text,
+/// for validation to report as the wrong kind.
+fn key_value(schema: &SchemaDefinition, range: Option<&str>, key: &str) -> ScalarValue {
+    range
+        .and_then(|r| crate::primitives::effective_primitive(schema, r))
+        .and_then(|kind| crate::primitives::parse_lexical(kind, key))
+        .unwrap_or_else(|| ScalarValue::String(key.to_string()))
+}
+
+/// The identifier a record's body names for itself at `id_name`, spelled as
+/// a record's id is: a string as itself, any other scalar as it displays.
+fn own_id(map: &serde_norway::Mapping, id_name: &str) -> Option<String> {
+    map.get(id_name)
+        .and_then(scalar_value)
+        .map(|scalar| match scalar {
+            ScalarValue::String(id) => id,
+            other => scalar_to_display(&other),
+        })
 }
 
 /// A YAML value's shape, for a value that does not fit where it was
@@ -4901,6 +4998,22 @@ classes:
                 held: false
             }]),
             "a number at a single class range cites the record it names, as an id it names"
+        );
+
+        let set = read("shelves: {s1: {}, s2: {id: zz}}\n");
+        assert_eq!(
+            set.vessel
+                .as_ref()
+                .map(|v| v.values_at("shelves").cloned().collect::<Vec<_>>()),
+            Some(vec![
+                InstanceValue::Unexpected(ValueShape::UnusableEntry),
+                InstanceValue::Reference {
+                    target: "s1".into(),
+                    held: true
+                }
+            ]),
+            "a dict of two entries is two values of its collection: the one built and the \
+             one refused"
         );
 
         let set = read("either: {weight: 2}\n");
@@ -7498,7 +7611,8 @@ classes:
         let schema: SchemaDefinition =
             serde_norway::from_str(UNION_CONTAINER_SCHEMA).expect("schema");
         let data: serde_norway::Value =
-            serde_norway::from_str("id: est\nthings:\n  5: {id: s1, held: x}\n").expect("data");
+            serde_norway::from_str("id: est\nthings:\n  ? [5]\n  : {id: s1, held: x}\n")
+                .expect("data");
         let set = InstanceSet::from_linkml_data(&schema, &data);
         assert!(
             set.instances.iter().any(|i| i.id == "s1"),
@@ -7508,7 +7622,7 @@ classes:
         assert!(
             set.unusable_collection_entries
                 .iter()
-                .any(|u| u.slot == "things" && u.reason.contains("non-string key")),
+                .any(|u| u.slot == "things" && u.reason.contains("a list as its key")),
             "the discarded authored key is reported; got: {:?}",
             set.unusable_collection_entries
         );

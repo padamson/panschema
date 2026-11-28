@@ -1,0 +1,64 @@
+== a string key, the identifier a uriorcurie
+   validate: No issues found
+   convert:
+     ex:b1 a ex:Bin ;
+     	ex:label "L" .
+     _:c14n0 a ex:Root ;
+     	ex:bins ex:b1 .
+== an integer key, the identifier a uriorcurie
+   validate: No issues found
+   convert:
+     exit 1: ValueError: : Unknown CURIE prefix: @base
+== a boolean key, the identifier a uriorcurie
+   validate: No issues found
+   convert:
+     exit 1: ValueError: : Unknown CURIE prefix: @base
+== a float key, the identifier a uriorcurie
+   validate: No issues found
+   convert:
+     exit 1: ValueError: : Unknown CURIE prefix: @base
+== a string spelling a number, the identifier a uriorcurie
+   validate: No issues found
+   convert:
+     exit 1: ValueError: : Unknown CURIE prefix: @base
+== a string key, the identifier a integer
+   validate: No issues found
+   convert:
+     exit 1: ValueError: invalid literal for int() with base 10: 'ex:b1'
+== an integer key, the identifier a integer
+   validate: No issues found
+   convert:
+     exit 1: ValueError: Slot: bins - attribute id value (42) does not match key (42)
+== a boolean key, the identifier a integer
+   validate: No issues found
+   convert:
+     exit 1: ValueError: invalid literal for int() with base 10: 'True'
+== a float key, the identifier a integer
+   validate: No issues found
+   convert:
+     exit 1: ValueError: invalid literal for int() with base 10: '1.5'
+== a string spelling a number, the identifier a integer
+   validate: No issues found
+   convert:
+     exit 1: ValueError: Slot: bins - attribute id value (42) does not match key (42)
+== a string key, the identifier a string, loaded to JSON
+   convert: { "bins": { "ex:b1": { "id": "ex:b1", "label": "L" } }, "@type": "Root" }
+== an integer key, the identifier a string, loaded to JSON
+   convert: { "bins": { "42": { "id": "42", "label": "L" } }, "@type": "Root" }
+== a boolean key, the identifier a string, loaded to JSON
+   convert: { "bins": { "True": { "id": "True", "label": "L" } }, "@type": "Root" }
+== a float key, the identifier a string, loaded to JSON
+   convert: { "bins": { "1.5": { "id": "1.5", "label": "L" } }, "@type": "Root" }
+== a string spelling a number, the identifier a string, loaded to JSON
+   convert: { "bins": { "42": { "id": "42", "label": "L" } }, "@type": "Root" }
+== a key the body's id agrees with
+   validate: No issues found
+   convert:
+     ex:b1 a ex:Bin ;
+     	ex:label "L" .
+     _:c14n0 a ex:Root ;
+     	ex:bins ex:b1 .
+== a key the body's id disagrees with
+   validate: No issues found
+   convert:
+     exit 1: ValueError: Slot: bins - attribute id value (File "data.yaml", line 2, col 15: ex:b2) does not match key (ex:b1)

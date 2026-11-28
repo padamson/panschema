@@ -177,6 +177,30 @@ set to `null` as one that names no class, and reading a dict entry's
 `null` body as a record with only its key.
 
 ```bash
+uv run --project conformance conformance/probe_dict_keys.py
+```
+
+The dict-keys probe keys an entry of an identifier-keyed dict with a
+YAML string, an integer, a boolean, a float, and a string spelling a
+number, and gives two more entries a body naming the record too,
+agreeing with the key or not. It prints `linkml-validate`'s verdict and
+what `linkml-convert` loads.
+
+The validator accepts every key, since JSON writes a key as a string.
+The runtime, loading a text identifier to JSON, spells an integer key as
+its digits (`"42"`) and a boolean or a float as Python does (`"True"`,
+`"1.5"`). For an integer identifier it parses the key by that range,
+refusing `ex:b1` (`invalid literal for int()`). It refuses a body whose
+id disagrees with its key (`does not match key`). It also fails on every
+key of an integer identifier, `42` included (`id value (42) does not
+match key (42)`), which reads as a runtime defect rather than a verdict.
+
+It is the evidence behind `verify` reading an integer key as the string
+it spells and its identifier's value as that identifier's range reads
+it, asking for a boolean or a float key to be quoted, and reporting a
+body that disagrees with its key.
+
+```bash
 uv run --project conformance conformance/probe_inlined_self.py
 ```
 

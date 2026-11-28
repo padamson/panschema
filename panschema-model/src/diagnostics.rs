@@ -3079,22 +3079,20 @@ pub fn value_claims(
             }
             .map(ClaimedValue::Iri);
         }
+        use crate::instances::ScalarValue;
         match crate::primitives::effective_primitive(sibling, range) {
-            Some("integer") => value
-                .parse::<i64>()
-                .map(ClaimedValue::Integer)
-                .map_err(|_| format!("`{value}` is not an integer")),
-            Some("float" | "double" | "decimal") => value
-                .parse::<f64>()
-                .ok()
-                .filter(|n| n.is_finite())
-                .map(ClaimedValue::Number)
-                .ok_or_else(|| format!("`{value}` is not a number")),
-            Some("boolean") => match value.to_ascii_lowercase().as_str() {
-                "true" => Ok(ClaimedValue::Boolean(true)),
-                "false" => Ok(ClaimedValue::Boolean(false)),
-                _ => Err(format!("`{value}` is not a boolean")),
-            },
+            Some(kind @ ("integer" | "float" | "double" | "decimal" | "boolean")) => {
+                match crate::primitives::parse_lexical(kind, value) {
+                    Some(ScalarValue::Integer(n)) => Ok(ClaimedValue::Integer(n)),
+                    Some(ScalarValue::Float(n)) => Ok(ClaimedValue::Number(n)),
+                    Some(ScalarValue::Boolean(b)) => Ok(ClaimedValue::Boolean(b)),
+                    _ => Err(match kind {
+                        "integer" => format!("`{value}` is not an integer"),
+                        "boolean" => format!("`{value}` is not a boolean"),
+                        _ => format!("`{value}` is not a number"),
+                    }),
+                }
+            }
             Some("uri" | "uriorcurie" | "curie") if value.contains(':') => {
                 claimed_iri(schema, sibling, value, true).map(ClaimedValue::Iri)
             }

@@ -283,6 +283,28 @@ pub fn kind_matches(primitive: &str, scalar: &crate::instances::ScalarValue) -> 
     }
 }
 
+/// `text` read as `primitive` reads it: an integer, a finite number, or a
+/// boolean in any case, and `None` when the text is none of these; for a
+/// primitive whose values are text, the text itself. Shared by whatever
+/// reads an authored string as a typed value, so they read it one way.
+pub fn parse_lexical(primitive: &str, text: &str) -> Option<crate::instances::ScalarValue> {
+    use crate::instances::ScalarValue;
+    match primitive {
+        "integer" => text.parse().ok().map(ScalarValue::Integer),
+        "float" | "double" | "decimal" => text
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .map(ScalarValue::Float),
+        "boolean" => match text.to_ascii_lowercase().as_str() {
+            "true" => Some(ScalarValue::Boolean(true)),
+            "false" => Some(ScalarValue::Boolean(false)),
+            _ => None,
+        },
+        _ => Some(ScalarValue::String(text.to_string())),
+    }
+}
+
 /// The LinkML primitive whose lexical space an XSD datatype reference
 /// denotes — accepts a CURIE (`xsd:integer`) or an absolute IRI. `None`
 /// for datatypes with no primitive counterpart.
@@ -309,6 +331,31 @@ fn primitive_for_datatype_uri(uri: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_is_read_as_its_primitive_reads_it_or_not_at_all() {
+        use crate::instances::ScalarValue::{Boolean, Float, Integer, String as Text};
+        for (primitive, text, want) in [
+            ("integer", "42", Some(Integer(42))),
+            ("integer", "-5", Some(Integer(-5))),
+            ("integer", "1.5", None),
+            ("float", "1.5", Some(Float(1.5))),
+            ("double", "42", Some(Float(42.0))),
+            ("decimal", "inf", None),
+            ("float", "b1", None),
+            ("boolean", "true", Some(Boolean(true))),
+            ("boolean", "FALSE", Some(Boolean(false))),
+            ("boolean", "yes", None),
+            ("string", "b1", Some(Text("b1".to_string()))),
+            ("uriorcurie", "42", Some(Text("42".to_string()))),
+        ] {
+            assert_eq!(
+                parse_lexical(primitive, text),
+                want,
+                "`{text}` as {primitive}"
+            );
+        }
+    }
 
     #[test]
     fn canonicalizes_common_aliases() {
