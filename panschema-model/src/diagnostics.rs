@@ -1250,16 +1250,27 @@ pub struct UnverifiedAbsence {
     pub anchors: Vec<String>,
     /// The authored `via` narrowing, when the claim carried one.
     pub via: Option<String>,
+    /// The slots and values the claim narrowed by, as authored; the
+    /// joining record carries every one.
+    pub values: Vec<(String, String)>,
     /// The sibling record that references every listed anchor.
     pub joined_by: String,
 }
 
 impl UnverifiedAbsence {
     pub fn message(&self) -> String {
-        let joiner = match &self.via {
+        let mut joiner = match &self.via {
             Some(via) => format!("`{via}` record"),
             None => "record".to_string(),
         };
+        if !self.values.is_empty() {
+            let values: Vec<String> = self
+                .values
+                .iter()
+                .map(|(slot, value)| format!("`{slot}: {value}`"))
+                .collect();
+            joiner.push_str(&format!(" with {}", values.join(" and ")));
+        }
         let claim = match self.anchors.as_slice() {
             [one] => format!(
                 "no {joiner} references `{one}`, but sibling record `{}` references it",
@@ -1309,6 +1320,36 @@ finding!(
     referrer
 );
 
+/// A narrowed absence claim naming a slot its connecting class does not
+/// carry: no record could carry the value, so the claim would hold
+/// vacuously.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UncarriedNarrowingSlot {
+    /// The claiming record's id.
+    pub referrer: String,
+    pub slot: String,
+    /// The connecting class, as the sibling names it.
+    pub class: String,
+    /// The `resolve_against` entry the class was read in.
+    pub sibling: String,
+}
+
+impl UncarriedNarrowingSlot {
+    pub fn message(&self) -> String {
+        format!(
+            "instance `{}`: narrows its stated absence by `{}`, which is not a slot of `{}` in \
+             `{}`, so no record could carry the value",
+            self.referrer, self.slot, self.class, self.sibling
+        )
+    }
+}
+
+finding!(
+    UncarriedNarrowingSlot,
+    kind::ABSENCE_CLAIM_SLOT_NOT_CARRIED,
+    referrer
+);
+
 /// What an absence-verification pass found over one referring dataset.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AbsenceVerification {
@@ -1316,12 +1357,15 @@ pub struct AbsenceVerification {
     /// some sibling dataset, and a `via` (when stated) naming a class
     /// some sibling declares.
     pub claims: usize,
-    /// Evaluated claims some sibling record contradicts.
+    /// Evaluated claims that do not hold: one a sibling record
+    /// contradicts, or one narrowed by a slot its class does not carry.
     pub contradicted_claims: usize,
     /// Claims that could not be evaluated, each with its reason.
     pub uncheckable: Vec<UncheckableAbsence>,
     /// Every contradiction found, one per joining record.
     pub unverified: Vec<UnverifiedAbsence>,
+    /// Every narrowing slot a connecting class does not carry.
+    pub uncarried: Vec<UncarriedNarrowingSlot>,
 }
 
 impl AbsenceVerification {
@@ -1338,13 +1382,32 @@ pub enum AbsenceVia {
     /// No narrowing: no record of any kind may join the anchors.
     Unnarrowed,
     /// Narrowed to joining records of the class the named slot's value
-    /// designates on each claiming record, or of an `is_a` descendant.
-    Slot(String),
-    /// The declaration's `via_slot` was not a string, so the narrowing
-    /// is unreadable: the claims it governs are uncheckable — never
-    /// evaluated wide of what the author wrote.
+    /// designates on each claiming record, or of an `is_a` descendant,
+    /// and, with `narrowed_by`, to those carrying every value the
+    /// claiming record lists.
+    Slot {
+        slot: String,
+        narrowed_by: Option<ValueNarrowing>,
+    },
+    /// The declaration is defective (a non-string `via_slot`, a
+    /// malformed `narrowed_by`, or `narrowed_by` without `via_slot`), so
+    /// the narrowing is unreadable: the claims it governs are
+    /// uncheckable — never evaluated wide of what the author wrote.
     Malformed,
 }
+
+/// Where a claiming record lists the values a joining record must carry:
+/// each entry at `values_slot` names a slot of the connecting class at
+/// `slot_slot` and a value at `value_slot`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValueNarrowing {
+    pub values_slot: String,
+    pub slot_slot: String,
+    pub value_slot: String,
+}
+
+/// The fields a `narrowed_by` mapping takes.
+pub const VALUE_NARROWING_FIELDS: [&str; 3] = ["values_slot", "slot_slot", "value_slot"];
 
 /// One slot's declarations across scopes: the top-level `slots:`
 /// declaration binds every class carrying the slot; a class's own
@@ -1443,7 +1506,10 @@ impl AbsenceBindings {
         bindings.insert_schema_wide(
             slot,
             match via {
-                Some(v) => AbsenceVia::Slot(v.to_string()),
+                Some(v) => AbsenceVia::Slot {
+                    slot: v.to_string(),
+                    narrowed_by: None,
+                },
                 None => AbsenceVia::Unnarrowed,
             },
         );
@@ -1482,53 +1548,129 @@ fn carried_slot_names(schema: &SchemaDefinition) -> std::collections::BTreeSet<S
 }
 
 /// The one parse of an `asserts_absence` annotation value: null is a
-/// bare assertion, a mapping takes `via_slot` (a string) and nothing
-/// else, and anything else — including a non-string `via_slot` — reads
-/// as [`AbsenceVia::Malformed`] beside an issue naming the defect.
+/// bare assertion, a mapping takes `via_slot` (a string) and
+/// `narrowed_by` (which needs `via_slot`) and nothing else, and anything
+/// else reads as [`AbsenceVia::Malformed`] beside an issue naming the
+/// defect.
 fn parse_absence_declaration(
     slot: &str,
     value: &serde_norway::Value,
     issues: &mut Vec<AbsenceDeclarationIssue>,
 ) -> AbsenceVia {
-    match value {
-        serde_norway::Value::Null => AbsenceVia::Unnarrowed,
-        serde_norway::Value::Mapping(m) => {
-            let mut via = AbsenceVia::Unnarrowed;
-            for (key, field) in m {
-                match key.as_str() {
-                    Some("via_slot") => match field.as_str() {
-                        Some(v) => via = AbsenceVia::Slot(v.to_string()),
-                        None => {
-                            issues.push(AbsenceDeclarationIssue {
-                                slot: slot.to_string(),
-                                detail: "`via_slot` must be a string naming a slot; the \
-                                         claims are uncheckable until it is"
-                                    .to_string(),
-                            });
-                            via = AbsenceVia::Malformed;
-                        }
-                    },
-                    _ => issues.push(AbsenceDeclarationIssue {
-                        slot: slot.to_string(),
-                        detail: format!(
-                            "unrecognized field `{}` — the declaration takes only `via_slot`",
-                            key.as_str().unwrap_or("<non-string key>")
-                        ),
-                    }),
+    let mut issue = |detail: String| {
+        issues.push(AbsenceDeclarationIssue {
+            slot: slot.to_string(),
+            detail,
+        })
+    };
+    let m = match value {
+        serde_norway::Value::Null => return AbsenceVia::Unnarrowed,
+        serde_norway::Value::Mapping(m) => m,
+        _ => {
+            issue(
+                "the value must be a mapping under `value:` (optional `via_slot` and \
+                 `narrowed_by`), or null for a bare assertion; the claims are uncheckable \
+                 until it is"
+                    .to_string(),
+            );
+            return AbsenceVia::Malformed;
+        }
+    };
+    let mut via: Option<Option<String>> = None;
+    let mut narrowing: Option<Option<ValueNarrowing>> = None;
+    for (key, field) in m {
+        match key.as_str() {
+            Some("via_slot") => {
+                via = Some(field.as_str().map(str::to_string));
+                if field.as_str().is_none() {
+                    issue(
+                        "`via_slot` must be a string naming a slot; the claims are \
+                         uncheckable until it is"
+                            .to_string(),
+                    );
                 }
             }
-            via
-        }
-        _ => {
-            issues.push(AbsenceDeclarationIssue {
-                slot: slot.to_string(),
-                detail: "the value must be a mapping under `value:` (optional `via_slot`), \
-                         or null for a bare assertion; the claims are uncheckable until it is"
-                    .to_string(),
-            });
-            AbsenceVia::Malformed
+            Some("narrowed_by") => narrowing = Some(parse_value_narrowing(field, &mut issue)),
+            _ => issue(format!(
+                "unrecognized field `{}` — the declaration takes only `via_slot` and \
+                 `narrowed_by`",
+                key.as_str().unwrap_or("<non-string key>")
+            )),
         }
     }
+    match (via, narrowing) {
+        (None, None) => AbsenceVia::Unnarrowed,
+        (None, Some(_)) => {
+            issue(
+                "`narrowed_by` needs `via_slot`, since the slots it names are slots of the \
+                 connecting class; the claims are uncheckable until it has one"
+                    .to_string(),
+            );
+            AbsenceVia::Malformed
+        }
+        (Some(Some(slot)), None) => AbsenceVia::Slot {
+            slot,
+            narrowed_by: None,
+        },
+        (Some(Some(slot)), Some(Some(narrowing))) => AbsenceVia::Slot {
+            slot,
+            narrowed_by: Some(narrowing),
+        },
+        (Some(None), _) | (Some(_), Some(None)) => AbsenceVia::Malformed,
+    }
+}
+
+/// The parse of a `narrowed_by` mapping: string `values_slot`,
+/// `slot_slot`, and `value_slot`, and nothing else. `None` beside an
+/// issue for each defect.
+fn parse_value_narrowing(
+    value: &serde_norway::Value,
+    issue: &mut impl FnMut(String),
+) -> Option<ValueNarrowing> {
+    let serde_norway::Value::Mapping(m) = value else {
+        issue(
+            "`narrowed_by` must be a mapping with `values_slot`, `slot_slot`, and \
+             `value_slot`; the claims are uncheckable until it is"
+                .to_string(),
+        );
+        return None;
+    };
+    for key in m.keys().filter(|k| {
+        !k.as_str()
+            .is_some_and(|k| VALUE_NARROWING_FIELDS.contains(&k))
+    }) {
+        issue(format!(
+            "unrecognized field `{}` in `narrowed_by`, which takes only `values_slot`, \
+             `slot_slot`, and `value_slot`",
+            key.as_str().unwrap_or("<non-string key>")
+        ));
+    }
+    let mut field = |name: &str| match m.get(name).map(|v| v.as_str()) {
+        Some(Some(named)) => Some(named.to_string()),
+        Some(None) => {
+            issue(format!(
+                "`narrowed_by`'s `{name}` must be a string naming a slot; the claims are \
+                 uncheckable until it is"
+            ));
+            None
+        }
+        None => {
+            issue(format!(
+                "`narrowed_by` needs `{name}`; the claims are uncheckable until it has it"
+            ));
+            None
+        }
+    };
+    let (values_slot, slot_slot, value_slot) = (
+        field("values_slot"),
+        field("slot_slot"),
+        field("value_slot"),
+    );
+    Some(ValueNarrowing {
+        values_slot: values_slot?,
+        slot_slot: slot_slot?,
+        value_slot: value_slot?,
+    })
 }
 
 /// Every `asserts_absence` declaration and every defect in one, from a
@@ -1550,7 +1692,9 @@ pub fn absence_declarations(
         return (bindings, issues);
     }
 
-    let carried = carried_slot_names(schema);
+    let resolved = resolved_classes(schema);
+    let carried: std::collections::BTreeSet<&String> =
+        resolved.values().flat_map(|slots| slots.keys()).collect();
     for slot in bindings.by_slot.keys() {
         if !carried.contains(slot) {
             issues.push(AbsenceDeclarationIssue {
@@ -1560,7 +1704,7 @@ pub fn absence_declarations(
         }
     }
     for (slot, via) in &declared_vias {
-        if let AbsenceVia::Slot(target) = via
+        if let AbsenceVia::Slot { slot: target, .. } = via
             && !carried.contains(target)
         {
             issues.push(AbsenceDeclarationIssue {
@@ -1572,7 +1716,102 @@ pub fn absence_declarations(
             });
         }
     }
+    issues.extend(value_narrowing_defects(schema, &resolved, &bindings));
     (bindings, issues)
+}
+
+/// Every class's effective slots, by class name.
+fn resolved_classes(
+    schema: &SchemaDefinition,
+) -> BTreeMap<&str, BTreeMap<String, crate::linkml::SlotDefinition>> {
+    schema
+        .classes
+        .iter()
+        .map(|(name, class)| {
+            (
+                name.as_str(),
+                crate::linkml_resolve::resolve_effective_slots(class, schema),
+            )
+        })
+        .collect()
+}
+
+/// A defect for each named field that no record of `range` (or of a
+/// class it can be, through `is_a` or `mixins`) carries.
+fn uncarried_entry_fields(
+    schema: &SchemaDefinition,
+    resolved: &BTreeMap<&str, BTreeMap<String, crate::linkml::SlotDefinition>>,
+    range: &str,
+    fields: &[(&str, &String)],
+) -> Vec<String> {
+    let entry_classes = instantiable_under(schema, range);
+    fields
+        .iter()
+        .filter(|(_, named)| {
+            !entry_classes
+                .iter()
+                .any(|class| resolved[class].contains_key(*named))
+        })
+        .map(|(field, named)| {
+            format!("`{field}` names `{named}`, which its entry class `{range}` does not carry")
+        })
+        .collect()
+}
+
+/// Defects in each `narrowed_by`, judged per class that can have records
+/// and carries a declaring slot: the class must carry `values_slot`, its
+/// range must be a class, and that class's records must carry
+/// `slot_slot` and `value_slot`. Reported once per slot and defect.
+fn value_narrowing_defects(
+    schema: &SchemaDefinition,
+    resolved: &BTreeMap<&str, BTreeMap<String, crate::linkml::SlotDefinition>>,
+    bindings: &AbsenceBindings,
+) -> Vec<AbsenceDeclarationIssue> {
+    let mut defects: std::collections::BTreeSet<(String, String)> =
+        std::collections::BTreeSet::new();
+    for (class_name, class) in &schema.classes {
+        if class.r#abstract || class.mixin {
+            continue;
+        }
+        let slots = &resolved[class_name.as_str()];
+        for slot in slots.keys() {
+            let Some(AbsenceVia::Slot {
+                narrowed_by: Some(narrowing),
+                ..
+            }) = bindings.governing(std::slice::from_ref(class_name), slot)
+            else {
+                continue;
+            };
+            let values_slot = &narrowing.values_slot;
+            let details = match slots.get(values_slot).map(|def| def.range.as_deref()) {
+                None => vec![format!(
+                    "`values_slot` names `{values_slot}`, which `{class_name}` does not carry"
+                )],
+                Some(Some(range)) if schema.classes.contains_key(range) => uncarried_entry_fields(
+                    schema,
+                    resolved,
+                    range,
+                    &[
+                        ("slot_slot", &narrowing.slot_slot),
+                        ("value_slot", &narrowing.value_slot),
+                    ],
+                ),
+                Some(Some(range)) => vec![format!(
+                    "`values_slot` `{values_slot}` ranges over `{range}`, which is not a class, \
+                     so its entries are not records"
+                )],
+                Some(None) => vec![format!(
+                    "`values_slot` `{values_slot}` has no class range, so its entries are not \
+                     records"
+                )],
+            };
+            defects.extend(details.into_iter().map(|detail| (slot.clone(), detail)));
+        }
+    }
+    defects
+        .into_iter()
+        .map(|(slot, detail)| AbsenceDeclarationIssue { slot, detail })
+        .collect()
 }
 
 /// The declarations alone — the checker's half of
@@ -1807,7 +2046,13 @@ pub const SLOT_SEMANTICS_FAMILIES: &[SlotSemanticsFamily] = &[
         sibling_check: Some(SiblingCheck {
             declared: |schema| absence_bindings(schema).len(),
             stated: |schema, set| {
-                unverified_absences(schema, set, &absence_bindings(schema), &[]).read()
+                unverified_absences(
+                    schema,
+                    set,
+                    &absence_bindings(schema),
+                    &SiblingRecords::index(&[]),
+                )
+                .read()
             },
             unchecked_kind: kind::ABSENCE_CLAIM_UNCHECKED,
         }),
@@ -2324,16 +2569,7 @@ pub fn value_claim_declarations(
     if bindings.is_empty() {
         return (bindings, issues);
     }
-    let resolved: BTreeMap<&str, BTreeMap<String, crate::linkml::SlotDefinition>> = schema
-        .classes
-        .iter()
-        .map(|(name, class)| {
-            (
-                name.as_str(),
-                crate::linkml_resolve::resolve_effective_slots(class, schema),
-            )
-        })
-        .collect();
+    let resolved = resolved_classes(schema);
     let mut post: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
     let mut defect = |slot: &str, detail: String| post.insert((slot.to_string(), detail));
     for slot in bindings
@@ -2366,24 +2602,17 @@ pub fn value_claim_declarations(
             };
             match def.range.as_deref() {
                 Some(range) if schema.classes.contains_key(range) => {
-                    let entry_classes = instantiable_under(schema, range);
-                    for (field, named) in [
-                        ("record_slot", record_slot),
-                        ("slot_slot", slot_slot),
-                        ("value_slot", value_slot),
-                    ] {
-                        if !entry_classes
-                            .iter()
-                            .any(|class| resolved[class].contains_key(named))
-                        {
-                            defect(
-                                slot,
-                                format!(
-                                    "`{field}` names `{named}`, which its entry class `{range}` \
-                                     does not carry"
-                                ),
-                            );
-                        }
+                    for detail in uncarried_entry_fields(
+                        schema,
+                        &resolved,
+                        range,
+                        &[
+                            ("record_slot", record_slot),
+                            ("slot_slot", slot_slot),
+                            ("value_slot", value_slot),
+                        ],
+                    ) {
+                        defect(slot, detail);
                     }
                 }
                 Some(range) => {
@@ -2941,10 +3170,6 @@ impl<'a> SiblingRecords<'a> {
                 let mut slots = BTreeMap::new();
                 for (n, set) in graph.sets.iter().enumerate() {
                     for inst in &set.instances {
-                        let Some(iri) = by_set[n].get(inst.id.as_str()) else {
-                            continue;
-                        };
-                        by_iri.entry(iri.clone()).or_default().push((n, inst));
                         for (name, class) in inst
                             .types
                             .iter()
@@ -2954,6 +3179,10 @@ impl<'a> SiblingRecords<'a> {
                                 crate::linkml_resolve::resolve_effective_slots(class, graph.schema)
                             });
                         }
+                        let Some(iri) = by_set[n].get(inst.id.as_str()) else {
+                            continue;
+                        };
+                        by_iri.entry(iri.clone()).or_default().push((n, inst));
                     }
                 }
                 IndexedSibling {
@@ -2982,6 +3211,118 @@ enum ClaimedValue {
     Number(f64),
     Boolean(bool),
     Iri(String),
+}
+
+/// The IRI a claimed `prefix:local` or absolute `value` denotes: its
+/// expansion against the claiming schema, or the value itself when
+/// neither schema declares its prefix (a scheme such as `mailto:`).
+/// Unreadable when only the sibling declares the prefix, or when
+/// `verbatim` is off and this schema does not.
+fn claimed_iri(
+    schema: &SchemaDefinition,
+    sibling: &SchemaDefinition,
+    value: &str,
+    verbatim: bool,
+) -> Result<String, String> {
+    if let Some(iri) = crate::linkml_resolve::expand_curie(schema, value) {
+        return Ok(iri);
+    }
+    let prefix = value.split_once(':').map_or(value, |(prefix, _)| prefix);
+    if verbatim && !sibling.prefixes.contains_key(prefix) {
+        return Ok(value.to_string());
+    }
+    Err(format!(
+        "`{value}` uses the prefix `{prefix}`, which this schema does not declare"
+    ))
+}
+
+/// Read `value` the way `slot`'s range in the sibling reads it, for a
+/// record of the sibling's dataset `set`.
+fn read_claimed(
+    schema: &SchemaDefinition,
+    index: &IndexedSibling,
+    set: usize,
+    slot: &str,
+    def: &crate::linkml::SlotDefinition,
+    value: &str,
+) -> Result<ClaimedValue, String> {
+    if !def.any_of.is_empty() {
+        return Err(format!(
+            "`{slot}` has alternative ranges (`any_of`), so which one reads `{value}` \
+             cannot be decided"
+        ));
+    }
+    let sibling = index.graph.schema;
+    let Some(range) = def.range.as_deref() else {
+        return Ok(ClaimedValue::Text(value.to_string()));
+    };
+    if let Some(enum_def) = sibling.enums.get(range) {
+        return crate::rules::permitted_value_key(enum_def, value)
+            .map(|key| ClaimedValue::Member {
+                enumeration: range.to_string(),
+                key: key.to_string(),
+            })
+            .ok_or_else(|| format!("`{value}` is not a permissible value of `{range}`"));
+    }
+    if sibling.classes.contains_key(range) {
+        return if value.contains(':') {
+            claimed_iri(schema, sibling, value, false)
+        } else {
+            Ok(index.reference_iri(set, value))
+        }
+        .map(ClaimedValue::Iri);
+    }
+    use crate::instances::ScalarValue;
+    match crate::primitives::effective_primitive(sibling, range) {
+        Some(kind @ ("integer" | "float" | "double" | "decimal" | "boolean")) => {
+            match crate::primitives::parse_lexical(kind, value) {
+                Some(ScalarValue::Integer(n)) => Ok(ClaimedValue::Integer(n)),
+                Some(ScalarValue::Float(n)) => Ok(ClaimedValue::Number(n)),
+                Some(ScalarValue::Boolean(b)) => Ok(ClaimedValue::Boolean(b)),
+                _ => Err(match kind {
+                    "integer" => format!("`{value}` is not an integer"),
+                    "boolean" => format!("`{value}` is not a boolean"),
+                    _ => format!("`{value}` is not a number"),
+                }),
+            }
+        }
+        Some("uri" | "uriorcurie" | "curie") if value.contains(':') => {
+            claimed_iri(schema, sibling, value, true).map(ClaimedValue::Iri)
+        }
+        _ => Ok(ClaimedValue::Text(value.to_string())),
+    }
+}
+
+fn carries(
+    index: &IndexedSibling,
+    set: usize,
+    claimed: &ClaimedValue,
+    stored: &crate::instances::InstanceValue,
+) -> bool {
+    use crate::instances::{InstanceValue, ScalarValue};
+    match (claimed, stored) {
+        (ClaimedValue::Iri(iri), InstanceValue::Reference { target, .. }) => {
+            index.reference_iri(set, target) == *iri
+        }
+        (ClaimedValue::Iri(iri), InstanceValue::Scalar(ScalarValue::String(s))) => {
+            crate::linkml_resolve::expand_curie_or_verbatim(index.graph.schema, s) == *iri
+        }
+        (ClaimedValue::Integer(n), InstanceValue::Scalar(ScalarValue::Integer(i))) => i == n,
+        (ClaimedValue::Number(n), InstanceValue::Scalar(ScalarValue::Integer(i))) => {
+            *i as f64 == *n
+        }
+        (ClaimedValue::Number(n), InstanceValue::Scalar(ScalarValue::Float(f))) => f == n,
+        (ClaimedValue::Boolean(b), InstanceValue::Scalar(ScalarValue::Boolean(s))) => b == s,
+        (ClaimedValue::Member { enumeration, key }, InstanceValue::Scalar(s)) => {
+            index.graph.schema.enums.get(enumeration).and_then(|e| {
+                crate::rules::permitted_value_key(e, &crate::instances::scalar_to_display(s))
+            }) == Some(key.as_str())
+        }
+        (ClaimedValue::Text(t), InstanceValue::Scalar(s)) => {
+            crate::instances::scalar_to_display(s) == *t
+        }
+        _ => false,
+    }
 }
 
 /// Every value claim a dataset's records state, evaluated against the
@@ -3018,117 +3359,6 @@ pub fn value_claims(
 
     fn single_string<'a>(inst: &'a Instance, slot: &str) -> Result<&'a str, String> {
         single_string_at(inst, slot)?.ok_or_else(|| format!("the entry carries no `{slot}`"))
-    }
-
-    /// The IRI a claimed `prefix:local` or absolute `value` denotes: its
-    /// expansion against the claiming schema, or the value itself when
-    /// neither schema declares its prefix (a scheme such as `mailto:`).
-    /// Unreadable when only the sibling declares the prefix, or when
-    /// `verbatim` is off and this schema does not.
-    fn claimed_iri(
-        schema: &SchemaDefinition,
-        sibling: &SchemaDefinition,
-        value: &str,
-        verbatim: bool,
-    ) -> Result<String, String> {
-        if let Some(iri) = crate::linkml_resolve::expand_curie(schema, value) {
-            return Ok(iri);
-        }
-        let prefix = value.split_once(':').map_or(value, |(prefix, _)| prefix);
-        if verbatim && !sibling.prefixes.contains_key(prefix) {
-            return Ok(value.to_string());
-        }
-        Err(format!(
-            "`{value}` uses the prefix `{prefix}`, which this schema does not declare"
-        ))
-    }
-
-    /// Read `value` the way `slot`'s range in the sibling reads it, for a
-    /// record of the sibling's dataset `set`.
-    fn read_claimed(
-        schema: &SchemaDefinition,
-        index: &IndexedSibling,
-        set: usize,
-        slot: &str,
-        def: &crate::linkml::SlotDefinition,
-        value: &str,
-    ) -> Result<ClaimedValue, String> {
-        if !def.any_of.is_empty() {
-            return Err(format!(
-                "`{slot}` has alternative ranges (`any_of`), so which one reads `{value}` \
-                 cannot be decided"
-            ));
-        }
-        let sibling = index.graph.schema;
-        let Some(range) = def.range.as_deref() else {
-            return Ok(ClaimedValue::Text(value.to_string()));
-        };
-        if let Some(enum_def) = sibling.enums.get(range) {
-            return crate::rules::permitted_value_key(enum_def, value)
-                .map(|key| ClaimedValue::Member {
-                    enumeration: range.to_string(),
-                    key: key.to_string(),
-                })
-                .ok_or_else(|| format!("`{value}` is not a permissible value of `{range}`"));
-        }
-        if sibling.classes.contains_key(range) {
-            return if value.contains(':') {
-                claimed_iri(schema, sibling, value, false)
-            } else {
-                Ok(index.reference_iri(set, value))
-            }
-            .map(ClaimedValue::Iri);
-        }
-        use crate::instances::ScalarValue;
-        match crate::primitives::effective_primitive(sibling, range) {
-            Some(kind @ ("integer" | "float" | "double" | "decimal" | "boolean")) => {
-                match crate::primitives::parse_lexical(kind, value) {
-                    Some(ScalarValue::Integer(n)) => Ok(ClaimedValue::Integer(n)),
-                    Some(ScalarValue::Float(n)) => Ok(ClaimedValue::Number(n)),
-                    Some(ScalarValue::Boolean(b)) => Ok(ClaimedValue::Boolean(b)),
-                    _ => Err(match kind {
-                        "integer" => format!("`{value}` is not an integer"),
-                        "boolean" => format!("`{value}` is not a boolean"),
-                        _ => format!("`{value}` is not a number"),
-                    }),
-                }
-            }
-            Some("uri" | "uriorcurie" | "curie") if value.contains(':') => {
-                claimed_iri(schema, sibling, value, true).map(ClaimedValue::Iri)
-            }
-            _ => Ok(ClaimedValue::Text(value.to_string())),
-        }
-    }
-
-    fn carries(
-        index: &IndexedSibling,
-        set: usize,
-        claimed: &ClaimedValue,
-        stored: &InstanceValue,
-    ) -> bool {
-        match (claimed, stored) {
-            (ClaimedValue::Iri(iri), InstanceValue::Reference { target, .. }) => {
-                index.reference_iri(set, target) == *iri
-            }
-            (ClaimedValue::Iri(iri), InstanceValue::Scalar(ScalarValue::String(s))) => {
-                crate::linkml_resolve::expand_curie_or_verbatim(index.graph.schema, s) == *iri
-            }
-            (ClaimedValue::Integer(n), InstanceValue::Scalar(ScalarValue::Integer(i))) => i == n,
-            (ClaimedValue::Number(n), InstanceValue::Scalar(ScalarValue::Integer(i))) => {
-                *i as f64 == *n
-            }
-            (ClaimedValue::Number(n), InstanceValue::Scalar(ScalarValue::Float(f))) => f == n,
-            (ClaimedValue::Boolean(b), InstanceValue::Scalar(ScalarValue::Boolean(s))) => b == s,
-            (ClaimedValue::Member { enumeration, key }, InstanceValue::Scalar(s)) => {
-                index.graph.schema.enums.get(enumeration).and_then(|e| {
-                    crate::rules::permitted_value_key(e, &crate::instances::scalar_to_display(s))
-                }) == Some(key.as_str())
-            }
-            (ClaimedValue::Text(t), InstanceValue::Scalar(s)) => {
-                crate::instances::scalar_to_display(s) == *t
-            }
-            _ => false,
-        }
     }
 
     let records: BTreeMap<&str, &Instance> = set
@@ -3764,6 +3994,65 @@ pub fn expansion_declaration_issues(schema: &SchemaDefinition) -> Vec<ExpansionD
     expansion_declarations(schema).1
 }
 
+/// Each sibling class's effective slots, keyed by the sibling's position
+/// and the class name.
+type NarrowingSlots = BTreeMap<(usize, String), BTreeMap<String, crate::linkml::SlotDefinition>>;
+
+/// `slot` as `class` carries it in the sibling at `position`, or `None`
+/// when the class does not carry it or the sibling declares no such class.
+fn narrowing_slot(
+    cache: &mut NarrowingSlots,
+    position: usize,
+    schema: &SchemaDefinition,
+    class: &str,
+    slot: &str,
+) -> Option<crate::linkml::SlotDefinition> {
+    cache
+        .entry((position, class.to_string()))
+        .or_insert_with(|| {
+            schema
+                .classes
+                .get(class)
+                .map(|c| crate::linkml_resolve::resolve_effective_slots(c, schema))
+                .unwrap_or_default()
+        })
+        .get(slot)
+        .cloned()
+}
+
+/// The slot and value each entry at a narrowing's `values_slot` lists,
+/// as authored; an entry that is not a record of the claiming dataset, or
+/// carries no single string at either field, is the reason the claim
+/// cannot be read.
+fn narrowing_values(
+    records: &BTreeMap<&str, &crate::instances::Instance>,
+    claiming: &crate::instances::Instance,
+    narrowing: &ValueNarrowing,
+) -> Result<Vec<(String, String)>, String> {
+    use crate::instances::InstanceValue;
+    let values_slot = &narrowing.values_slot;
+    claiming
+        .values_at(values_slot)
+        .enumerate()
+        .map(|(position, value)| {
+            let entry = match value {
+                InstanceValue::Reference { target, .. } => records.get(target.as_str()).copied(),
+                _ => None,
+            }
+            .ok_or_else(|| format!("entry {position} at `{values_slot}` is not a record"))?;
+            let field = |slot: &str| {
+                single_string_at(entry, slot)
+                    .map_err(|detail| format!("entry {position} at `{values_slot}`: {detail}"))?
+                    .map(str::to_string)
+                    .ok_or_else(|| {
+                        format!("entry {position} at `{values_slot}` carries no `{slot}`")
+                    })
+            };
+            Ok((field(&narrowing.slot_slot)?, field(&narrowing.value_slot)?))
+        })
+        .collect()
+}
+
 /// Verify each record's stated absence claim against sibling datasets.
 ///
 /// A record listing anchors under a declared slot (reference targets or
@@ -3788,14 +4077,15 @@ pub fn unverified_absences(
     schema: &crate::linkml::SchemaDefinition,
     set: &crate::instances::InstanceSet,
     declarations: &AbsenceBindings,
-    siblings: &[SiblingGraph],
+    siblings: &SiblingRecords,
 ) -> AbsenceVerification {
     use crate::instances::{InstanceValue, ValueShape};
     use std::collections::BTreeSet;
 
     struct SiblingRecord<'a> {
-        id: &'a str,
-        types: &'a [String],
+        record: &'a crate::instances::Instance,
+        /// The sibling dataset holding the record, by position.
+        set: usize,
         referenced: BTreeSet<String>,
     }
     struct SiblingIndex<'a> {
@@ -3805,14 +4095,15 @@ pub fn unverified_absences(
     }
 
     let mut minted_union: BTreeSet<String> = BTreeSet::new();
-    let indexes: Vec<SiblingIndex> = siblings
+    let graphs: Vec<SiblingGraph> = siblings.siblings.iter().map(|s| s.graph).collect();
+    let indexes: Vec<SiblingIndex> = graphs
         .iter()
         .map(|sibling| {
             let (sibling_schema, sibling_sets) = (sibling.schema, sibling.sets);
             let by_id = crate::instances::instance_iris_by_id(sibling_schema, sibling_sets);
             minted_union.extend(by_id.values().cloned());
             let mut records = Vec::new();
-            for sibling_set in sibling_sets {
+            for (set, sibling_set) in sibling_sets.iter().enumerate() {
                 for record in &sibling_set.instances {
                     let referenced = record
                         .slot_values
@@ -3828,8 +4119,8 @@ pub fn unverified_absences(
                         .map(|t| crate::instances::reference_target_iri(&by_id, sibling_schema, t))
                         .collect();
                     records.push(SiblingRecord {
-                        id: &record.id,
-                        types: &record.types,
+                        record,
+                        set,
                         referenced,
                     });
                 }
@@ -3841,6 +4132,15 @@ pub fn unverified_absences(
             }
         })
         .collect();
+
+    let mut claiming_records: Option<BTreeMap<&str, &crate::instances::Instance>> = None;
+    let mut claiming_slots: BTreeMap<&str, BTreeMap<String, crate::linkml::SlotDefinition>> =
+        BTreeMap::new();
+
+    // The connecting class family's effective slots, resolved once per
+    // sibling and class however many claims a narrowing judges them for;
+    // a class of the family may have no record in the sibling's index.
+    let mut class_slots: NarrowingSlots = BTreeMap::new();
 
     let mut out = AbsenceVerification::default();
     // The record's governing declaration decides the narrowing; a
@@ -3884,18 +4184,44 @@ pub fn unverified_absences(
             // a record's value (uncarried slot) would silently evaluate the
             // claim wide — a strictly stronger check than declared.
             // Uncheckable instead.
-            let via_slot: Option<&str> = match governing {
-                AbsenceVia::Unnarrowed => None,
+            let (via_slot, narrowing): (Option<&str>, Option<&ValueNarrowing>) = match governing {
+                AbsenceVia::Unnarrowed => (None, None),
                 AbsenceVia::Malformed => {
                     out.uncheckable.push(UncheckableAbsence {
                         referrer: inst.id.clone(),
-                        reason: "the declaration's `via_slot` is malformed, so the narrowing \
-                             cannot be evaluated"
+                        reason: "the declaration is defective (see the schema's load \
+                             warnings), so the narrowing cannot be evaluated"
                             .to_string(),
                     });
                     continue;
                 }
-                AbsenceVia::Slot(via) if !carried.contains(via) => {
+                AbsenceVia::Slot {
+                    narrowed_by: Some(narrowing),
+                    ..
+                } if !inst.types.iter().any(|class| {
+                    claiming_slots
+                        .entry(class.as_str())
+                        .or_insert_with(|| {
+                            schema
+                                .classes
+                                .get(class)
+                                .map(|c| crate::linkml_resolve::resolve_effective_slots(c, schema))
+                                .unwrap_or_default()
+                        })
+                        .contains_key(&narrowing.values_slot)
+                }) =>
+                {
+                    out.uncheckable.push(UncheckableAbsence {
+                        referrer: inst.id.clone(),
+                        reason: format!(
+                            "the declared `values_slot` `{}` is not a slot of the record's class, \
+                             so the narrowing cannot be read",
+                            narrowing.values_slot
+                        ),
+                    });
+                    continue;
+                }
+                AbsenceVia::Slot { slot: via, .. } if !carried.contains(via) => {
                     out.uncheckable.push(UncheckableAbsence {
                         referrer: inst.id.clone(),
                         reason: format!(
@@ -3905,7 +4231,10 @@ pub fn unverified_absences(
                     });
                     continue;
                 }
-                AbsenceVia::Slot(via) => Some(via.as_str()),
+                AbsenceVia::Slot {
+                    slot: via,
+                    narrowed_by,
+                } => (Some(via.as_str()), narrowed_by.as_ref()),
             };
             let anchor_iris: BTreeSet<String> = anchors
                 .iter()
@@ -3997,37 +4326,194 @@ pub fn unverified_absences(
                 }
             }
 
-            out.claims += 1;
-            let mut contradicted = false;
-            for (position, index) in indexes.iter().enumerate() {
-                let allowed: Option<&str> = match via_matches.get(position) {
-                    Some(crate::linkml_resolve::ClassMatch::One(name)) => Some(name),
+            let values = match narrowing.map(|n| {
+                let records = claiming_records.get_or_insert_with(|| {
+                    set.instances
+                        .iter()
+                        .map(|inst| (inst.id.as_str(), inst))
+                        .collect()
+                });
+                narrowing_values(records, inst, n)
+            }) {
+                None => Vec::new(),
+                Some(Ok(values)) => values,
+                Some(Err(reason)) => {
+                    out.uncheckable.push(UncheckableAbsence {
+                        referrer: inst.id.clone(),
+                        reason,
+                    });
+                    continue;
+                }
+            };
+            // The connecting class each sibling names, when the claim names
+            // one: a sibling where it names nothing is skipped.
+            let allowed: Vec<Option<&str>> = via_matches
+                .iter()
+                .map(|m| match m {
+                    crate::linkml_resolve::ClassMatch::One(name) => Some(*name),
                     _ => None,
-                };
-                if via_authored.is_some() && allowed.is_none() {
+                })
+                .collect();
+            if !values.is_empty() && via_authored.is_none() {
+                out.uncheckable.push(UncheckableAbsence {
+                    referrer: inst.id.clone(),
+                    reason: format!(
+                        "it lists values to narrow by but names no connecting class at `{}`",
+                        via_slot.unwrap_or_default()
+                    ),
+                });
+                continue;
+            }
+            let readers = &siblings.siblings;
+            // Each listed slot is judged on the connecting class and the
+            // classes under it in every sibling that names it: a slot none
+            // of them carries fails the claim outright, and a value the
+            // carrying slot's range cannot read leaves it uncheckable.
+            let mut uncarried: Vec<UncarriedNarrowingSlot> = Vec::new();
+            let mut unreadable: Option<String> = None;
+            if !values.is_empty() {
+                for (position, index) in indexes.iter().enumerate() {
+                    let Some(connecting) = allowed.get(position).copied().flatten() else {
+                        continue;
+                    };
+                    // The classes whose records can join: the connecting
+                    // class and its `is_a` descendants, as the join admits them.
+                    let family: Vec<&str> = index
+                        .schema
+                        .classes
+                        .keys()
+                        .map(String::as_str)
+                        .filter(|class| {
+                            crate::linkml_resolve::class_satisfies(index.schema, class, connecting)
+                        })
+                        .collect();
+                    for (slot, value) in &values {
+                        let defs: Vec<crate::linkml::SlotDefinition> = family
+                            .iter()
+                            .filter_map(|class| {
+                                narrowing_slot(
+                                    &mut class_slots,
+                                    position,
+                                    index.schema,
+                                    class,
+                                    slot,
+                                )
+                            })
+                            .collect();
+                        if defs.is_empty() {
+                            uncarried.push(UncarriedNarrowingSlot {
+                                referrer: inst.id.clone(),
+                                slot: slot.clone(),
+                                class: connecting.to_string(),
+                                sibling: graphs[position].entry.to_string(),
+                            });
+                            continue;
+                        }
+                        if readers[position].by_set.is_empty() {
+                            continue;
+                        }
+                        // Unreadable only when no carrying class reads it: a
+                        // record of a class that does may still contradict.
+                        let reads: Vec<Result<ClaimedValue, String>> = defs
+                            .iter()
+                            .map(|def| {
+                                read_claimed(schema, &readers[position], 0, slot, def, value)
+                            })
+                            .collect();
+                        if !reads.iter().any(Result::is_ok)
+                            && let Some(Err(reason)) = reads.into_iter().next()
+                        {
+                            unreadable.get_or_insert(reason);
+                        }
+                    }
+                }
+            }
+            if !uncarried.is_empty() {
+                out.claims += 1;
+                out.contradicted_claims += 1;
+                out.uncarried.extend(uncarried);
+                continue;
+            }
+            if let Some(reason) = unreadable {
+                out.uncheckable.push(UncheckableAbsence {
+                    referrer: inst.id.clone(),
+                    reason,
+                });
+                continue;
+            }
+
+            // A joining record's value read by its own class's range: a
+            // subclass may narrow the range the connecting class declares,
+            // and a value it cannot read leaves the claim uncheckable
+            // unless another record contradicts it outright.
+            let mut joins: Vec<UnverifiedAbsence> = Vec::new();
+            let mut join_unreadable: Option<String> = None;
+            for (position, index) in indexes.iter().enumerate() {
+                if via_authored.is_some() && allowed.get(position).copied().flatten().is_none() {
                     continue;
                 }
                 for record in &index.records {
-                    if let Some(allowed) = allowed
-                        && !record.types.iter().any(|t| {
-                            crate::linkml_resolve::class_satisfies(index.schema, t, allowed)
+                    if let Some(connecting) = allowed.get(position).copied().flatten()
+                        && !record.record.types.iter().any(|t| {
+                            crate::linkml_resolve::class_satisfies(index.schema, t, connecting)
                         })
                     {
                         continue;
                     }
-                    if anchor_iris.is_subset(&record.referenced) {
-                        out.unverified.push(UnverifiedAbsence {
-                            referrer: inst.id.clone(),
-                            anchors: anchors.clone(),
-                            via: via_authored.clone(),
-                            joined_by: record.id.to_string(),
-                        });
-                        contradicted = true;
+                    if !anchor_iris.is_subset(&record.referenced) {
+                        continue;
                     }
+                    // Every value is judged before the record is: one it
+                    // plainly does not carry rules it out, whatever order the
+                    // values are listed in, and only then does a value it
+                    // cannot read leave the claim uncheckable.
+                    let carried: Vec<Result<bool, String>> = values
+                        .iter()
+                        .map(|(slot, value)| {
+                            let reader = &readers[position];
+                            let Some(def) = record
+                                .record
+                                .types
+                                .iter()
+                                .find_map(|class| reader.slots.get(class.as_str())?.get(slot))
+                            else {
+                                return Ok(false);
+                            };
+                            let claimed =
+                                read_claimed(schema, reader, record.set, slot, def, value)?;
+                            Ok(record
+                                .record
+                                .values_at(slot)
+                                .any(|stored| carries(reader, record.set, &claimed, stored)))
+                        })
+                        .collect();
+                    if carried.contains(&Ok(false)) {
+                        continue;
+                    }
+                    if let Some(Err(reason)) = carried.into_iter().find(Result::is_err) {
+                        join_unreadable.get_or_insert(reason);
+                        continue;
+                    }
+                    joins.push(UnverifiedAbsence {
+                        referrer: inst.id.clone(),
+                        anchors: anchors.clone(),
+                        via: via_authored.clone(),
+                        values: values.clone(),
+                        joined_by: record.record.id.clone(),
+                    });
                 }
             }
-            if contradicted {
+            if !joins.is_empty() {
+                out.claims += 1;
                 out.contradicted_claims += 1;
+                out.unverified.extend(joins);
+            } else if let Some(reason) = join_unreadable {
+                out.uncheckable.push(UncheckableAbsence {
+                    referrer: inst.id.clone(),
+                    reason,
+                });
+            } else {
+                out.claims += 1;
             }
         }
     }
@@ -6308,7 +6794,7 @@ classes:
              via_slot: kind\n  LeafBench:\n    is_a: SubBench\n",
         );
         let bindings = absence_bindings(&schema);
-        let narrowed = AbsenceVia::Slot("kind".to_string());
+        let narrowed = via_slot("kind");
         assert_eq!(
             bindings.governing(&["SubBench".to_string()], "lone"),
             Some(&narrowed),
@@ -6347,7 +6833,7 @@ classes:
             let bindings = absence_bindings(&classes(mixin_annotations));
             assert_eq!(
                 bindings.governing(&["Thing".to_string()], "lone"),
-                Some(&AbsenceVia::Slot("from_parent".to_string())),
+                Some(&via_slot("from_parent")),
                 "{case}"
             );
         }
@@ -6369,12 +6855,12 @@ classes:
         let bindings = absence_bindings(&schema);
         assert_eq!(
             bindings.governing(&["Child".to_string()], "lone"),
-            Some(&AbsenceVia::Slot("from_mixin".to_string())),
+            Some(&via_slot("from_mixin")),
             "Child's mixin is consulted before its is_a lineage"
         );
         assert_eq!(
             bindings.governing(&["MixedOnly".to_string()], "lone"),
-            Some(&AbsenceVia::Slot("from_mixin".to_string())),
+            Some(&via_slot("from_mixin")),
             "a mixin's declaration governs a class that inherits only through it"
         );
     }
@@ -6437,7 +6923,7 @@ classes:
         );
         assert_eq!(
             bindings.governing(&["Bench".to_string()], "unconnected"),
-            Some(&AbsenceVia::Slot("connecting_class".to_string())),
+            Some(&via_slot("connecting_class")),
             "the top-level declaration governs every carrying class"
         );
         assert_eq!(
@@ -6765,10 +7251,21 @@ classes:
                     referrer: "q3".to_string(),
                     anchors: vec!["cat:aws".to_string()],
                     via: None,
+                    values: Vec::new(),
                     joined_by: "p1".to_string(),
                 }),
                 "absence-claim/contradicted",
                 "q3",
+            ),
+            (
+                Box::new(UncarriedNarrowingSlot {
+                    referrer: "q9".to_string(),
+                    slot: "color".to_string(),
+                    class: "Assessment".to_string(),
+                    sibling: "catalog".to_string(),
+                }),
+                "absence-claim/slot-not-carried",
+                "q9",
             ),
             (
                 Box::new(UncheckableAbsence {
@@ -8579,7 +9076,7 @@ classes:
             &schema,
             &set,
             &declarations,
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(
             (
@@ -8630,7 +9127,7 @@ classes:
             &schema,
             &set,
             &declarations,
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(found.claims, 1);
         assert!(
@@ -8665,7 +9162,7 @@ classes:
             &schema,
             &set,
             &declarations,
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(
             found.claims, 0,
@@ -8696,7 +9193,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("unconnected", Some("ghost")),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(
             found.claims, 0,
@@ -8754,7 +9251,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("anchors", None),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(found.claims, 1);
         assert_eq!(
@@ -8775,7 +9272,7 @@ classes:
                 schema,
                 &scoped_set(schema, yaml),
                 &AbsenceBindings::schema_wide("anchors", None),
-                &[sibling_graph(&sibling_schema, &sibling)],
+                &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
             )
             .uncheckable
             .into_iter()
@@ -8807,7 +9304,7 @@ classes:
             &schema,
             &vessel,
             &AbsenceBindings::schema_wide("anchors", None),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(
             found
@@ -8833,7 +9330,7 @@ classes:
                 &schema,
                 &set,
                 &AbsenceBindings::schema_wide("anchors", None),
-                &[sibling_graph(&sibling_schema, &sibling)],
+                &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
             )
             .unverified,
             vec![],
@@ -8855,7 +9352,7 @@ classes:
                 &schema,
                 &joined_via_link,
                 &AbsenceBindings::schema_wide("anchors", Some("via")),
-                &[sibling_graph(&sibling_schema, &sibling)],
+                &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
             )
             .unverified
             .len(),
@@ -8871,7 +9368,7 @@ classes:
                 &schema,
                 &narrowed_elsewhere,
                 &AbsenceBindings::schema_wide("anchors", Some("via")),
-                &[sibling_graph(&sibling_schema, &sibling)],
+                &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
             )
             .unverified,
             vec![],
@@ -8887,7 +9384,7 @@ classes:
                 &schema,
                 &named_via,
                 &AbsenceBindings::schema_wide("anchors", Some("via")),
-                &[sibling_graph(&sibling_schema, &sibling)],
+                &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
             )
             .unverified
             .len(),
@@ -8926,7 +9423,7 @@ classes:
                 &schema,
                 &scoped_set(&schema, claim),
                 &AbsenceBindings::schema_wide("anchors", via),
-                &[sibling_graph(&sibling_schema, &sibling)],
+                &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
             )
             .unverified
             .into_iter()
@@ -8945,6 +9442,583 @@ classes:
             ),
             ["p1"],
             "a Pairing is a Link, so it breaks a claim narrowed to Link"
+        );
+    }
+
+    /// A narrowing to the class `slot` names, with no values.
+    fn via_slot(slot: &str) -> AbsenceVia {
+        AbsenceVia::Slot {
+            slot: slot.to_string(),
+            narrowed_by: None,
+        }
+    }
+
+    /// A wine catalog whose assessments join the wines they assess:
+    /// `va-zin` (good, 0.8, a source, two tags), `va-merlot` (average,
+    /// no confidence), and `ta-syrah`, a `TopAssessment` and so an
+    /// `Assessment` (good, five stars, a `grade` its class reads as a
+    /// `Verdict`), `va-syrah` (a `grade` of `excellent`, read as a
+    /// string), and an identifier-less `Note` on the merlot (good). A
+    /// `NumericAssessment` reads `score` as an integer and a
+    /// `TextAssessment` as a string: `tx-merlot` scores the merlot
+    /// `high`. `r-zin` is a `Review`, which mixes in `Rated` and so is no
+    /// `Rated` by `is_a` (five stars).
+    fn assessed_cellar() -> (SchemaDefinition, crate::instances::InstanceSet) {
+        let schema = parse(
+            "id: https://example.org/cellar\nname: cellar\ndefault_prefix: cellar\nprefixes:\n  \
+             cellar: https://example.org/cellar/\ndefault_range: string\nenums:\n  Verdict:\n    \
+             permissible_values: {good: {}, average: {}}\nslots:\n  id: {identifier: true}\n\
+             classes:\n  Catalog:\n    tree_root: true\n    slots: [id]\n    attributes:\n      \
+             wines: {range: Wine, multivalued: true, inlined_as_list: true}\n      \
+             assessments: {range: Assessment, multivalued: true, inlined_as_list: true}\n      \
+             top_assessments: {range: TopAssessment, multivalued: true, inlined_as_list: true}\n      \
+             notes: {range: Note, multivalued: true, inlined_as_list: true}\n      \
+             text_assessments: {range: TextAssessment, multivalued: true, inlined_as_list: true}\n      \
+             reviews: {range: Review, multivalued: true, inlined_as_list: true}\n  \
+             Wine:\n    slots: [id]\n  Assessment:\n    slots: [id]\n    attributes:\n      \
+             wine: {range: Wine}\n      verdict: {range: Verdict}\n      \
+             confidence: {range: float}\n      source: {}\n      tags: {multivalued: true}\n      \
+             grade: {}\n  TopAssessment:\n    is_a: Assessment\n    attributes:\n      \
+             stars: {range: integer}\n    slot_usage:\n      grade: {range: Verdict}\n  \
+             Note:\n    attributes:\n      wine: {range: Wine}\n      verdict: {range: Verdict}\n  \
+             NumericAssessment:\n    is_a: Assessment\n    attributes:\n      score: {range: integer}\n  \
+             TextAssessment:\n    is_a: Assessment\n    attributes:\n      score: {}\n  \
+             Rated:\n    mixin: true\n    attributes:\n      wine: {range: Wine}\n  \
+             Review:\n    mixins: [Rated]\n    slots: [id]\n    attributes:\n      \
+             stars: {range: integer}\n",
+        );
+        let set = scoped_set(
+            &schema,
+            "id: cat\nwines: [{id: zin}, {id: merlot}, {id: syrah}]\nassessments:\n  - {id: va-zin, \
+             wine: zin, verdict: good, confidence: 0.8, source: Pairing guide, tags: [cellar, bold]}\n  \
+             - {id: va-merlot, wine: merlot, verdict: average}\n  - {id: va-syrah, wine: syrah, \
+             grade: excellent}\ntop_assessments:\n  - {id: ta-syrah, \
+             wine: syrah, verdict: good, stars: 5, grade: good}\nnotes:\n  - {wine: merlot, verdict: \
+             good}\ntext_assessments:\n  - {id: tx-merlot, wine: merlot, score: high}\nreviews:\n  \
+             - {id: r-zin, wine: zin, stars: 5}\n",
+        );
+        (schema, set)
+    }
+
+    /// The claiming side of a narrowed absence: `unconnected` holds the
+    /// anchors, `via` the connecting class, `connecting_values` the
+    /// values a joining record must carry.
+    fn narrowing_bench(narrowed_by: &str) -> SchemaDefinition {
+        parse(&format!(
+            "id: https://example.org/bench\nname: bench\ndefault_prefix: bench\nprefixes:\n  \
+             bench: https://example.org/bench/\n  cellar: https://example.org/cellar/\n\
+             default_range: string\nslots:\n  id: {{identifier: true}}\nclasses:\n  Bench:\n    \
+             tree_root: true\n    slots: [id]\n    attributes:\n      unconnected:\n        \
+             range: uri\n        multivalued: true\n        annotations:\n          \
+             asserts_absence:\n            value: {narrowed_by}\n      via: {{range: uri}}\n      \
+             connecting_values: {{range: ConnectingValue, multivalued: true, inlined_as_list: \
+             true}}\n  ConnectingValue:\n    attributes:\n      slot: {{}}\n      value: {{}}\n"
+        ))
+    }
+
+    const NARROWED_BY: &str = "{via_slot: via, narrowed_by: {values_slot: connecting_values, \
+                               slot_slot: slot, value_slot: value}}";
+
+    /// The verification of one claiming record, `id: b1` followed by
+    /// `claim`, against the assessed cellar.
+    fn narrowed_absence(claim: &str) -> AbsenceVerification {
+        narrowed_absence_declared(NARROWED_BY, claim)
+    }
+
+    /// [`narrowed_absence`] under the declaration `narrowed_by`.
+    fn narrowed_absence_declared(narrowed_by: &str, claim: &str) -> AbsenceVerification {
+        let (sibling_schema, sibling) = assessed_cellar();
+        let schema = narrowing_bench(narrowed_by);
+        unverified_absences(
+            &schema,
+            &scoped_set(&schema, &format!("id: b1\n{claim}")),
+            &absence_bindings(&schema),
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
+        )
+    }
+
+    #[test]
+    fn a_narrowed_absence_holds_when_no_joining_record_carries_every_value() {
+        for (case, claim) in [
+            (
+                "another enum value",
+                "unconnected: ['cellar:zin']\nvia: Assessment\nconnecting_values: [{slot: \
+                 verdict, value: average}]\n",
+            ),
+            (
+                "another string",
+                "unconnected: ['cellar:zin']\nvia: Assessment\nconnecting_values: [{slot: \
+                 source, value: House sommelier}]\n",
+            ),
+            (
+                "one value of two",
+                "unconnected: ['cellar:zin']\nvia: Assessment\nconnecting_values: [{slot: \
+                 verdict, value: good}, {slot: confidence, value: '0.9'}]\n",
+            ),
+            (
+                "the slot left unset",
+                "unconnected: ['cellar:merlot']\nvia: Assessment\nconnecting_values: [{slot: \
+                 confidence, value: '0.8'}]\n",
+            ),
+            (
+                "a slot the joining record's own class does not carry",
+                "unconnected: ['cellar:zin']\nvia: Assessment\nconnecting_values: [{slot: \
+                 stars, value: '5'}]\n",
+            ),
+            (
+                "an unreadable value listed before one the record does not carry",
+                "unconnected: ['cellar:syrah']\nvia: Assessment\nconnecting_values: [{slot: \
+                 grade, value: superb}, {slot: verdict, value: average}]\n",
+            ),
+            (
+                "an unreadable value listed after one the record does not carry",
+                "unconnected: ['cellar:syrah']\nvia: Assessment\nconnecting_values: [{slot: \
+                 verdict, value: average}, {slot: grade, value: superb}]\n",
+            ),
+            (
+                "a value not among a multivalued slot's",
+                "unconnected: ['cellar:zin']\nvia: Assessment\nconnecting_values: [{slot: \
+                 tags, value: rustic}]\n",
+            ),
+        ] {
+            let found = narrowed_absence(claim);
+            assert_eq!(
+                (found.claims, found.contradicted_claims),
+                (1, 0),
+                "{case}: the one joining assessment does not carry every value, so the claim \
+                 holds; got: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_narrowed_absence_is_contradicted_by_a_joining_record_carrying_every_value() {
+        for (case, claim, joined_by, values) in [
+            (
+                "an enum value",
+                "unconnected: ['cellar:zin']\nvia: Assessment\nconnecting_values: [{slot: \
+                 verdict, value: good}]\n",
+                "va-zin",
+                vec![("verdict", "good")],
+            ),
+            (
+                "a number by numeric equality",
+                "unconnected: ['cellar:zin']\nvia: Assessment\nconnecting_values: [{slot: \
+                 confidence, value: '0.80'}]\n",
+                "va-zin",
+                vec![("confidence", "0.80")],
+            ),
+            (
+                "a value among a multivalued slot's",
+                "unconnected: ['cellar:zin']\nvia: Assessment\nconnecting_values: [{slot: \
+                 tags, value: bold}]\n",
+                "va-zin",
+                vec![("tags", "bold")],
+            ),
+            (
+                "a record of a subclass of the connecting class",
+                "unconnected: ['cellar:syrah']\nvia: Assessment\nconnecting_values: [{slot: \
+                 verdict, value: good}]\n",
+                "ta-syrah",
+                vec![("verdict", "good")],
+            ),
+            (
+                "a slot only a subclass of the connecting class carries",
+                "unconnected: ['cellar:syrah']\nvia: Assessment\nconnecting_values: [{slot: \
+                 stars, value: '5'}]\n",
+                "ta-syrah",
+                vec![("stars", "5")],
+            ),
+            (
+                "a value one subclass's range reads and another's does not",
+                "unconnected: ['cellar:merlot']\nvia: Assessment\nconnecting_values: [{slot: \
+                 score, value: high}]\n",
+                "tx-merlot",
+                vec![("score", "high")],
+            ),
+            (
+                "a record with no identifier",
+                "unconnected: ['cellar:merlot']\nvia: Note\nconnecting_values: [{slot: \
+                 verdict, value: good}]\n",
+                "cat.notes[0]",
+                vec![("verdict", "good")],
+            ),
+            (
+                "a readable carrying record beside one whose value cannot be read",
+                "unconnected: ['cellar:syrah']\nvia: Assessment\nconnecting_values: [{slot: \
+                 grade, value: excellent}]\n",
+                "va-syrah",
+                vec![("grade", "excellent")],
+            ),
+            (
+                "no values listed, so the claim is unnarrowed",
+                "unconnected: ['cellar:zin']\nvia: Assessment\n",
+                "va-zin",
+                vec![],
+            ),
+        ] {
+            let found = narrowed_absence(claim);
+            assert_eq!(
+                (
+                    found.contradicted_claims,
+                    found
+                        .unverified
+                        .iter()
+                        .map(|u| (u.joined_by.as_str(), u.values.clone()))
+                        .collect::<Vec<_>>()
+                ),
+                (
+                    1,
+                    vec![(
+                        joined_by,
+                        values
+                            .iter()
+                            .map(|(s, v)| (s.to_string(), v.to_string()))
+                            .collect()
+                    )]
+                ),
+                "{case}: the joining record and the values it carries; got: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_narrowing_slot_the_connecting_class_does_not_carry_fails_the_claim() {
+        let found = narrowed_absence(
+            "unconnected: ['cellar:zin']\nvia: Assessment\nconnecting_values: [{slot: color, \
+             value: red}, {slot: confidence, value: high}]\n",
+        );
+        assert_eq!(
+            (
+                found.claims,
+                found.contradicted_claims,
+                found.uncheckable.len()
+            ),
+            (1, 1, 0),
+            "an uncarried slot fails outright, even beside a value no slot can read; got: \
+             {found:?}"
+        );
+        assert_eq!(
+            found.uncarried,
+            vec![UncarriedNarrowingSlot {
+                referrer: "b1".to_string(),
+                slot: "color".to_string(),
+                class: "Assessment".to_string(),
+                sibling: "sibling".to_string(),
+            }],
+            "the finding names the slot, the connecting class, and the sibling"
+        );
+
+        let through_a_mixin = narrowed_absence(
+            "unconnected: ['cellar:zin']\nvia: Rated\nconnecting_values: [{slot: stars, value: \
+             '5'}]\n",
+        );
+        assert_eq!(
+            through_a_mixin
+                .uncarried
+                .iter()
+                .map(|u| (u.slot.as_str(), u.class.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("stars", "Rated")],
+            "a class mixing `Rated` in cannot join as `Rated`, so its slot does not count; got: \
+             {through_a_mixin:?}"
+        );
+    }
+
+    #[test]
+    fn a_class_inheriting_a_narrowing_without_its_values_slot_leaves_the_claim_uncheckable() {
+        let (sibling_schema, sibling) = assessed_cellar();
+        let schema = parse(&format!(
+            "id: https://example.org/bench\nname: bench\ndefault_prefix: bench\nprefixes:\n  \
+             bench: https://example.org/bench/\n  cellar: https://example.org/cellar/\n\
+             default_range: string\nslots:\n  id: {{identifier: true}}\nclasses:\n  Bench:\n    \
+             tree_root: true\n    slots: [id]\n    attributes:\n      questions: {{range: \
+             Question, multivalued: true, inlined_as_list: true}}\n      probes: {{range: Probe, \
+             multivalued: true, inlined_as_list: true}}\n  Claimant:\n    mixin: true\n    \
+             attributes:\n      unconnected:\n        range: uri\n        multivalued: true\n        \
+             annotations:\n          asserts_absence:\n            value: {NARROWED_BY}\n      \
+             via: {{range: uri}}\n  Question:\n    mixins: [Claimant]\n    slots: [id]\n    \
+             attributes:\n      connecting_values: {{range: ConnectingValue, multivalued: true, \
+             inlined_as_list: true}}\n  Probe:\n    mixins: [Claimant]\n    slots: [id]\n  \
+             ConnectingValue:\n    attributes:\n      slot: {{}}\n      value: {{}}\n"
+        ));
+        let found = unverified_absences(
+            &schema,
+            &scoped_set(
+                &schema,
+                "id: b1\nprobes:\n  - {id: p1, unconnected: ['cellar:zin'], via: Assessment}\n",
+            ),
+            &absence_bindings(&schema),
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
+        );
+        assert_eq!(
+            (
+                found.claims,
+                found
+                    .uncheckable
+                    .iter()
+                    .filter(|u| u.referrer == "p1" && u.reason.contains("`connecting_values`"))
+                    .count()
+            ),
+            (0, 1),
+            "a Probe has nowhere to list values, so its narrowed claim is not evaluated wide; got: \
+             {found:?}"
+        );
+    }
+
+    #[test]
+    fn a_narrowed_absence_that_cannot_be_read_is_uncheckable() {
+        for (case, claim, named) in [
+            (
+                "a non-number at a numeric slot",
+                "unconnected: ['cellar:zin']\nvia: Assessment\nconnecting_values: [{slot: \
+                 confidence, value: high}]\n",
+                "`high`",
+            ),
+            (
+                "an unreadable value with no joining record",
+                "unconnected: ['cellar:zin']\nvia: TopAssessment\nconnecting_values: [{slot: \
+                 confidence, value: high}]\n",
+                "`high`",
+            ),
+            (
+                "an enum's non-member",
+                "unconnected: ['cellar:zin']\nvia: Assessment\nconnecting_values: [{slot: \
+                 verdict, value: excellent}]\n",
+                "`excellent`",
+            ),
+            (
+                "a value only a subclass's narrowed range rejects",
+                "unconnected: ['cellar:syrah']\nvia: Assessment\nconnecting_values: [{slot: \
+                 grade, value: superb}]\n",
+                "`superb`",
+            ),
+            (
+                "an entry with no value",
+                "unconnected: ['cellar:zin']\nvia: Assessment\nconnecting_values: [{slot: \
+                 verdict}]\n",
+                "`value`",
+            ),
+            (
+                "an entry that is not a record",
+                "unconnected: ['cellar:zin']\nvia: Assessment\nconnecting_values: [verdict]\n",
+                "`connecting_values`",
+            ),
+            (
+                "an entry naming several slots",
+                "unconnected: ['cellar:zin']\nvia: Assessment\nconnecting_values: [{slot: \
+                 [verdict, source], value: good}]\n",
+                "`slot`",
+            ),
+            (
+                "values listed with no connecting class",
+                "unconnected: ['cellar:zin']\nconnecting_values: [{slot: verdict, value: \
+                 average}]\n",
+                "`via`",
+            ),
+        ] {
+            let found = narrowed_absence(claim);
+            assert_eq!(
+                (
+                    found.claims,
+                    found.unverified.len(),
+                    found.uncarried.len(),
+                    found
+                        .uncheckable
+                        .iter()
+                        .filter(|u| u.reason.contains(named))
+                        .count()
+                ),
+                (0, 0, 0, 1),
+                "{case}: uncheckable, never evaluated, naming {named}; got: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_values_slot_no_class_carries_leaves_the_claim_uncheckable() {
+        let found = narrowed_absence_declared(
+            "{via_slot: via, narrowed_by: {values_slot: ghost, slot_slot: slot, value_slot: \
+             value}}",
+            "unconnected: ['cellar:zin']\nvia: Assessment\n",
+        );
+        assert_eq!(
+            (
+                found.claims,
+                found
+                    .uncheckable
+                    .iter()
+                    .filter(|u| u.reason.contains("`ghost`"))
+                    .count()
+            ),
+            (0, 1),
+            "the narrowing can never be read, so the claim is not evaluated wide; got: {found:?}"
+        );
+    }
+
+    #[test]
+    fn an_unverified_absence_names_the_values_it_was_narrowed_by() {
+        let absence = |values: &[(&str, &str)]| {
+            UnverifiedAbsence {
+                referrer: "b1".to_string(),
+                anchors: vec!["cellar:zin".to_string()],
+                via: Some("Assessment".to_string()),
+                values: values
+                    .iter()
+                    .map(|(s, v)| (s.to_string(), v.to_string()))
+                    .collect(),
+                joined_by: "va-zin".to_string(),
+            }
+            .message()
+        };
+        let narrowed = absence(&[("verdict", "good"), ("confidence", "0.8")]);
+        assert!(
+            narrowed.contains("`verdict: good`") && narrowed.contains("`confidence: 0.8`"),
+            "each value the joining record carries is named; got: {narrowed}"
+        );
+        let unnarrowed = absence(&[]);
+        assert!(
+            !unnarrowed.contains(" with "),
+            "an unnarrowed claim names no values; got: {unnarrowed}"
+        );
+    }
+
+    #[test]
+    fn each_value_narrowing_defect_is_reported_once() {
+        let defects = |narrowed_by: &str| {
+            absence_declaration_issues(&narrowing_bench(narrowed_by))
+                .into_iter()
+                .map(|i| i.detail)
+                .collect::<Vec<_>>()
+        };
+        for (case, narrowed_by, names) in [
+            (
+                "no via_slot",
+                "{narrowed_by: {values_slot: connecting_values, slot_slot: slot, value_slot: \
+                 value}}",
+                &["`via_slot`"][..],
+            ),
+            (
+                "not a mapping",
+                "{via_slot: via, narrowed_by: 3}",
+                &["`narrowed_by`"][..],
+            ),
+            (
+                "an unknown field",
+                "{via_slot: via, narrowed_by: {values_slot: connecting_values, slot_slot: slot, \
+                 value_slot: value, extra: x}}",
+                &["`extra`"][..],
+            ),
+            (
+                "a missing field",
+                "{via_slot: via, narrowed_by: {values_slot: connecting_values, slot_slot: slot}}",
+                &["`value_slot`"][..],
+            ),
+            (
+                "a non-string field",
+                "{via_slot: via, narrowed_by: {values_slot: connecting_values, slot_slot: [s], \
+                 value_slot: value}}",
+                &["`slot_slot`"][..],
+            ),
+            (
+                "a values_slot the carrying class does not carry",
+                "{via_slot: via, narrowed_by: {values_slot: ghost, slot_slot: slot, value_slot: \
+                 value}}",
+                &["`ghost`", "`Bench`"][..],
+            ),
+            (
+                "a values_slot that is not class-ranged",
+                "{via_slot: via, narrowed_by: {values_slot: via, slot_slot: slot, value_slot: \
+                 value}}",
+                &["`via`", "`uri`"][..],
+            ),
+            (
+                "an entry class lacking value_slot",
+                "{via_slot: via, narrowed_by: {values_slot: connecting_values, slot_slot: slot, \
+                 value_slot: amount}}",
+                &["`amount`", "`ConnectingValue`"][..],
+            ),
+        ] {
+            let found = defects(narrowed_by);
+            assert_eq!(
+                found
+                    .iter()
+                    .filter(|d| names.iter().all(|name| d.contains(name)))
+                    .count(),
+                1,
+                "{case}: one defect naming {names:?}; got: {found:?}"
+            );
+        }
+        assert_eq!(
+            defects(NARROWED_BY),
+            Vec::<String>::new(),
+            "a well-formed narrowing raises no defect"
+        );
+    }
+
+    #[test]
+    fn a_narrowing_that_cannot_be_parsed_binds_malformed() {
+        for (case, narrowed_by) in [
+            (
+                "no via_slot",
+                "{narrowed_by: {values_slot: connecting_values, slot_slot: slot, value_slot: \
+                 value}}",
+            ),
+            ("not a mapping", "{via_slot: via, narrowed_by: 3}"),
+            (
+                "a missing field",
+                "{via_slot: via, narrowed_by: {values_slot: connecting_values, slot_slot: slot}}",
+            ),
+            (
+                "a non-string field",
+                "{via_slot: via, narrowed_by: {values_slot: connecting_values, slot_slot: [s], \
+                 value_slot: value}}",
+            ),
+        ] {
+            assert_eq!(
+                absence_bindings(&narrowing_bench(narrowed_by))
+                    .governing(&["Bench".to_string()], "unconnected"),
+                Some(&AbsenceVia::Malformed),
+                "{case}: the declaration binds, with its claims uncheckable, never unnarrowed"
+            );
+        }
+    }
+
+    /// A mixin declaring the narrowed slot carries no `values_slot` of
+    /// its own; the class using it does. `loose` has no range at all,
+    /// since the schema names no default.
+    fn mixin_narrowing_schema(values_slot: &str) -> SchemaDefinition {
+        parse(&format!(
+            "id: https://example.org/bench\nname: bench\nclasses:\n  Claimant:\n    mixin: \
+             true\n    attributes:\n      unconnected:\n        range: uri\n        \
+             multivalued: true\n        annotations:\n          asserts_absence:\n            \
+             value: {{via_slot: via, narrowed_by: {{values_slot: {values_slot}, slot_slot: slot, \
+             value_slot: value}}}}\n  Bench:\n    mixins: [Claimant]\n    attributes:\n      \
+             via: {{range: uri}}\n      loose: {{}}\n      connecting_values: {{range: \
+             ConnectingValue, multivalued: true}}\n  ConnectingValue:\n    attributes:\n      \
+             slot: {{range: string}}\n      value: {{range: string}}\n"
+        ))
+    }
+
+    #[test]
+    fn a_mixin_declaring_a_narrowing_is_judged_through_the_class_using_it() {
+        assert_eq!(
+            absence_declaration_issues(&mixin_narrowing_schema("connecting_values")),
+            vec![],
+            "the mixin carries no values_slot, and the class mixing it in does"
+        );
+    }
+
+    #[test]
+    fn a_values_slot_with_no_range_is_a_defect() {
+        let issues = absence_declaration_issues(&mixin_narrowing_schema("loose"));
+        assert_eq!(
+            issues
+                .iter()
+                .filter(|i| i.detail.contains("`loose`") && i.detail.contains("no class range"))
+                .count(),
+            1,
+            "its entries cannot be records; got: {issues:?}"
         );
     }
 
@@ -8968,7 +10042,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("unconnected", None),
-            &[sibling_graph(&sibling_schema, &uncovered_pair_joined)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &uncovered_pair_joined)]),
         );
         assert_eq!(holds.claims, 1);
         assert_eq!(
@@ -8986,7 +10060,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("unconnected", None),
-            &[sibling_graph(&sibling_schema, &claimed_pair_joined)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &claimed_pair_joined)]),
         );
         assert_eq!(
             contradicted.unverified.len(),
@@ -9011,7 +10085,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("anchors", Some("via")),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(
             found.unverified.len(),
@@ -9034,7 +10108,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("anchors", Some("via")),
-            &[sibling_graph(&renamed_sibling, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&renamed_sibling, &sibling)]),
         );
         assert_eq!(
             found.unverified.len(),
@@ -9101,7 +10175,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("anchors", Some("via")),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(found.claims, 0);
         assert_eq!(
@@ -9133,7 +10207,7 @@ classes:
                 "id: b1\nanchors:\n  - cellar:f1\nvia: ['cellar:Link', 'cellar:Item']\n",
             ),
             &AbsenceBindings::schema_wide("anchors", Some("via")),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert!(
             found.uncheckable.len() == 1
@@ -9149,7 +10223,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("anchors", Some("via")),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(found.claims, 0);
         assert_eq!(found.uncheckable.len(), 1, "got: {found:?}");
@@ -9168,7 +10242,7 @@ classes:
             &schema,
             &bad_via,
             &AbsenceBindings::schema_wide("anchors", Some("via")),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(found.claims, 0);
         assert_eq!(
@@ -9202,7 +10276,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("anchors", None),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(found.unverified, vec![], "no false contradiction");
         assert_eq!(found.uncheckable.len(), 1, "got: {found:?}");
@@ -9222,7 +10296,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("anchors", None),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(found.claims, 0);
         assert_eq!(
@@ -9240,7 +10314,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("anchors", None),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(found.claims, 0);
         assert_eq!(found.uncheckable.len(), 1, "got: {found:?}");
@@ -9261,7 +10335,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("anchors", None),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(found.claims, 0);
         assert_eq!(
@@ -9284,7 +10358,7 @@ classes:
             &schema,
             &bad_anchor,
             &AbsenceBindings::schema_wide("anchors", None),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(found.claims, 0);
         assert_eq!(found.unverified, vec![], "no claim to contradict");
@@ -9313,7 +10387,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("unconnected_iris", None),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(found.claims, 1);
         assert_eq!(found.unverified.len(), 1, "l1 joins them; got: {found:?}");
@@ -9345,7 +10419,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("anchors", None),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(
             found.unverified.len(),
@@ -9368,10 +10442,10 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("anchors", None),
-            &[
+            &SiblingRecords::index(&[
                 sibling_graph(&sibling_schema, &first),
                 sibling_graph(&sibling_schema, &second),
-            ],
+            ]),
         );
         assert_eq!(found.claims, 1);
         assert_eq!(found.contradicted_claims, 1);
@@ -9389,7 +10463,7 @@ classes:
             &schema,
             &contradicted,
             &AbsenceBindings::schema_wide("anchors", None),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(found.claims, 1, "one anchor is a checkable claim");
         assert_eq!(
@@ -9408,7 +10482,7 @@ classes:
             &schema,
             &holds,
             &AbsenceBindings::schema_wide("anchors", None),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(found.claims, 1);
         assert_eq!(
@@ -9425,7 +10499,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("anchors", Some("via")),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(found.claims, 1);
         assert_eq!(
@@ -9482,7 +10556,7 @@ classes:
             &schema,
             &held_only,
             &AbsenceBindings::schema_wide("anchors", None),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(found.claims, 1);
         assert_eq!(
@@ -9496,7 +10570,7 @@ classes:
             &schema,
             &referenced,
             &AbsenceBindings::schema_wide("anchors", None),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(
             found.unverified.len(),
@@ -9514,7 +10588,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("anchors", None),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(
             found.unverified.len(),
@@ -9544,7 +10618,7 @@ classes:
             &schema,
             &set,
             &AbsenceBindings::schema_wide("anchors", None),
-            &[sibling_graph(&sibling_schema, &sibling)],
+            &SiblingRecords::index(&[sibling_graph(&sibling_schema, &sibling)]),
         );
         assert_eq!(
             found.unverified.len(),

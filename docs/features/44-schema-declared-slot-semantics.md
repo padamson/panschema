@@ -55,6 +55,30 @@ verified against, exactly as it already scopes reference resolution.
 The `verify_absences` manifest key (unreleased) is removed; several
 slots may carry the annotation, and each is checked.
 
+An absence can also be narrowed by the joining record's own values:
+
+```yaml
+unconnected_anchors:
+  annotations:
+    asserts_absence:
+      value:
+        via_slot: connecting_class
+        narrowed_by:
+          values_slot: connecting_values
+          slot_slot: slot
+          value_slot: value
+```
+
+Each entry at `values_slot` on the claiming record names a slot of the
+connecting class (at `slot_slot`) and a value (at `value_slot`), and a
+sibling record joins the anchors only if it carries every one of those
+values. A value is read the way the sibling slot's range reads it, as a
+value claim's is, and a record that leaves the slot unset carries no
+value there. `narrowed_by` needs `via_slot`: the slots it names are
+slots of the connecting class. A slot that class does not carry fails
+the claim, since no record could carry the value and the claim would
+hold vacuously.
+
 Note this deliberately drops the issue example's `joint_referent: true`
 field: presence of the annotation is the assertion, and the joint
 reading is anchor-count-derived, so the field would be a knob with no
@@ -445,6 +469,64 @@ RDF must carry them (see Open Questions for the vocabulary).
   class carrying the same slot.
 - Values are compared after load, so an anchor expanded through
   `expand_against` counts once whether written bare or as its IRI.
+
+### Slice 9: an absence narrowed by the joining record's values — Complete
+
+**Acceptance criteria:**
+
+- [x] A narrowed claim holds when every sibling record of the connecting
+      class that references the anchors lacks at least one of the
+      listed values: a different enum value, a different string, a
+      number that differs by numeric equality, or the slot left unset.
+- [x] A narrowed claim is contradicted, as `absence-claim/contradicted`,
+      by a record of the connecting class (or a subclass) that
+      references the anchors and carries every listed value, at a
+      multivalued slot among its values; the finding names the values.
+- [x] A listed slot the connecting class does not carry fails the claim
+      as `absence-claim/slot-not-carried`, naming the slot, the class,
+      and the sibling; it counts as a claim that does not hold, so
+      `--strict` fails on it.
+- [x] A claim is uncheckable, never holding, when a listed value cannot
+      be read by its slot's range (an enum's non-member, a non-number at
+      a numeric slot), when an entry carries no single slot or value or
+      is not a record, or when the record lists values but names no
+      connecting class.
+- [x] A claiming record that lists no values is checked as an
+      unnarrowed claim of its connecting class, as before.
+- [x] Declaration defects are `absence-claim/invalid-declaration` load
+      warnings that `--strict` refuses, and a `narrowed_by` that cannot
+      be read leaves its claims uncheckable: `narrowed_by` without
+      `via_slot`, a value that is not a mapping, a missing, non-string,
+      or unknown field, a
+      `values_slot` the carrying class does not carry or whose range is
+      not a class, and a `slot_slot` or `value_slot` its entry class
+      does not carry.
+- [x] The shipped skill documents `narrowed_by` and the new kind (a
+      test holds the skill to the kind).
+
+**Notes:**
+- The value reading is the one value claims use, shared rather than
+  copied, so a claimed `"0.80"` and a stored `0.8` agree in both
+  families.
+- The listed slots are judged on the classes whose records can join:
+  the connecting class and its `is_a` descendants in each sibling that
+  declares it, so a slot only a subclass carries counts, and one only a
+  class mixing the connecting class in carries does not. A sibling
+  where the class names nothing is skipped, as an unnarrowed `via`
+  already skips it. A slot that no joinable class carries in some
+  sibling fails the claim there, and the joins in other siblings are
+  not evaluated: the claim already does not hold. A value is unreadable
+  for the claim only when no joinable class carrying the slot reads it.
+- A joining record's value is read by its own class's range, so a
+  subclass that narrows the slot's range through `slot_usage` reads it
+  by the narrower one. Every listed value is judged before the record
+  is: one the record plainly does not carry rules it out, whatever
+  order the values are listed in, and only otherwise does a value it
+  cannot read leave the claim uncheckable, unless another record
+  contradicts it.
+- A record whose own class does not carry `values_slot` (one inheriting
+  the declaration from a mixin, say) has its claim reported
+  uncheckable, never evaluated unnarrowed.
 
 ---
 

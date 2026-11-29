@@ -125,6 +125,9 @@ pub mod kind {
 
         /// A stated absence a sibling record contradicts.
         ABSENCE_CLAIM_CONTRADICTED = "absence-claim/contradicted";
+        /// A stated absence narrowed by a slot its connecting class does
+        /// not carry.
+        ABSENCE_CLAIM_SLOT_NOT_CARRIED = "absence-claim/slot-not-carried";
         /// A stated absence that could not be evaluated.
         ABSENCE_CLAIM_UNCHECKABLE = "absence-claim/uncheckable";
         /// Stated absences no sibling graph was loaded to check.

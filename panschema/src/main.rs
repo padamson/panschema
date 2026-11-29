@@ -616,8 +616,8 @@ fn check_resolve_against(
         )
         .collect();
     // Indexed once here, read for every referring file below.
-    let sibling_records = (!value_claims.is_empty())
-        .then(|| panschema::diagnostics::SiblingRecords::index(&siblings));
+    let sibling_records =
+        keep_sibling_graphs.then(|| panschema::diagnostics::SiblingRecords::index(&siblings));
 
     let sibling_names = check_cfg.resolve_against.join("`, `");
     let mut total = panschema::diagnostics::SiblingResolution::default();
@@ -646,15 +646,23 @@ fn check_resolve_against(
             reporter.findings(Effect::FailsUnderStrict, file, &resolution.uncovered)?;
             uncovered += resolution.uncovered.len();
         }
-        if !bindings.is_empty() {
-            let verification =
-                panschema::diagnostics::unverified_absences(schema, &set, &bindings, &siblings);
+        if let Some(sibling_records) = &sibling_records
+            && !bindings.is_empty()
+        {
+            let verification = panschema::diagnostics::unverified_absences(
+                schema,
+                &set,
+                &bindings,
+                sibling_records,
+            );
             reporter.findings(Effect::FailsUnderStrict, file, &verification.uncheckable)?;
             reporter.findings(Effect::FailsUnderStrict, file, &verification.unverified)?;
+            reporter.findings(Effect::FailsUnderStrict, file, &verification.uncarried)?;
             absences.claims += verification.claims;
             absences.contradicted_claims += verification.contradicted_claims;
             absences.uncheckable.extend(verification.uncheckable);
             absences.unverified.extend(verification.unverified);
+            absences.uncarried.extend(verification.uncarried);
         }
         if !pins.is_empty() {
             let checked = panschema::diagnostics::version_pins(&set, &pins, &sibling_versions);
@@ -664,7 +672,9 @@ fn check_resolve_against(
             versions.mismatched.extend(checked.mismatched);
             versions.uncheckable.extend(checked.uncheckable);
         }
-        if let Some(sibling_records) = &sibling_records {
+        if let Some(sibling_records) = &sibling_records
+            && !value_claims.is_empty()
+        {
             let checked =
                 panschema::diagnostics::value_claims(schema, &set, &value_claims, sibling_records);
             reporter.findings(Effect::FailsUnderStrict, file, &checked.uncheckable)?;

@@ -3616,6 +3616,76 @@ resolve_against = ["catalog"]
     );
 }
 
+#[test]
+fn bare_verify_checks_an_absence_narrowed_by_the_joining_records_values() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let consumer = tmp.path();
+    write_pkg(
+        &consumer.join("catalog-pkg"),
+        "catalog",
+        "1.0.0",
+        "catalog.yaml",
+        "id: https://example.org/catalog\nname: catalog\ndefault_prefix: cat\nprefixes:\n  cat: https://example.org/catalog/\ndefault_range: string\nenums:\n  Verdict:\n    permissible_values: {good: {}, average: {}}\nslots:\n  id: {identifier: true}\nclasses:\n  Estate:\n    tree_root: true\n    slots: [id]\n    attributes:\n      wines: {range: Wine, multivalued: true, inlined_as_list: true}\n      assessments: {range: Assessment, multivalued: true, inlined_as_list: true}\n  Wine:\n    slots: [id]\n  Assessment:\n    slots: [id]\n    attributes:\n      wine: {range: Wine}\n      verdict: {range: Verdict}\n",
+    );
+    write_pkg(
+        &consumer.join("bench-pkg"),
+        "bench",
+        "1.0.0",
+        "bench.yaml",
+        "id: https://example.org/bench\nname: bench\ndefault_prefix: bench\nprefixes:\n  bench: https://example.org/bench/\n  cat: https://example.org/catalog/\ndefault_range: string\nslots:\n  id: {identifier: true}\nclasses:\n  Bench:\n    tree_root: true\n    slots: [id]\n    attributes:\n      questions: {range: Question, multivalued: true, inlined_as_list: true}\n  Question:\n    slots: [id]\n    attributes:\n      unconnected:\n        range: uri\n        multivalued: true\n        annotations:\n          asserts_absence:\n            value:\n              via_slot: via\n              narrowed_by: {values_slot: connecting_values, slot_slot: slot, value_slot: value}\n      via: {range: uri}\n      connecting_values: {range: ConnectingValue, multivalued: true, inlined_as_list: true}\n  ConnectingValue:\n    attributes:\n      slot: {}\n      value: {}\n",
+    );
+    fs::write(
+        consumer.join("catalog-data.yaml"),
+        "id: est1\nwines:\n  - {id: zin}\nassessments:\n  - {id: va1, wine: zin, verdict: good}\n",
+    )
+    .unwrap();
+    // q1 holds only because of its narrowing (va1 says good, not average);
+    // q2 narrows by a slot no Assessment carries.
+    fs::write(
+        consumer.join("bench-data.yaml"),
+        "id: b1\nquestions:\n  - id: q1\n    unconnected: ['cat:zin']\n    via: Assessment\n    \
+         connecting_values: [{slot: verdict, value: average}]\n  - id: q2\n    \
+         unconnected: ['cat:zin']\n    via: Assessment\n    \
+         connecting_values: [{slot: color, value: red}]\n",
+    )
+    .unwrap();
+    fs::write(
+        consumer.join("panschema.toml"),
+        "[schemas]\ncatalog = { path = \"./catalog-pkg\" }\nbench = { path = \"./bench-pkg\" }\n\n\
+         [generate.catalog]\ninstances = [\"catalog-data.yaml\"]\n\n\
+         [check.bench]\ninstances = [\"bench-data.yaml\"]\nresolve_against = [\"catalog\"]\n",
+    )
+    .unwrap();
+
+    let strict = run_in(
+        consumer,
+        &["verify", "--strict", "--message-format", "json"],
+    );
+    let lines = json_lines(&strict);
+    let absence_counts: Vec<_> = lines
+        .iter()
+        .filter(|line| line["reason"] == "summary" && line["family"] == "absence-claim")
+        .map(|line| [&line["checked"], &line["failed"], &line["uncheckable"]].map(|n| n.as_u64()))
+        .collect();
+    assert_eq!(
+        (
+            strict.status.code(),
+            absence_counts,
+            kinds_and_levels(&lines)
+                .into_iter()
+                .map(|(kind, _)| kind)
+                .collect::<Vec<_>>()
+        ),
+        (
+            FOUND,
+            vec![[Some(2), Some(1), Some(0)]],
+            vec!["absence-claim/slot-not-carried".to_string()]
+        ),
+        "q1 holds by its narrowing, q2 fails on the slot no Assessment carries, and --strict \
+         fails on it; got:\n{lines:#?}"
+    );
+}
+
 /// `require_namespace_coverage` closes the typo'd-namespace hole: an
 /// external reference landing in no covered namespace warns instead of
 /// passing as an outside vocabulary, and `--strict` fails on it.
