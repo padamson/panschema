@@ -3,7 +3,7 @@ name: panschema-usage
 description: Use when working with LinkML or OWL schemas — generating schema documentation or a schema graph, converting a schema to RDF/Turtle, JSON Schema, OpenAPI, SHACL shapes, Rust types or Postgres DDL, verifying instance data against a schema, wiring a `panschema.toml` manifest, or publishing versioned schema docs. Also use when a repo contains `panschema.toml`, `panschema-publish.toml`, or `panschema.lock`.
 license: Apache-2.0
 metadata:
-  version: "0.5.28"
+  version: "0.5.29"
 ---
 
 # panschema
@@ -124,6 +124,12 @@ dataset metadata. So a bare vessel that exists because a file needs a root
 stays silent, while a domain root (an enterprise, a study, a tenant) becomes
 the anchor another graph can reference. Adding an identifier later changes
 the output; that is the intended signal, not a side effect.
+
+**Declare every top-level field a data file carries on its `tree_root`
+class**, including a `title:` or `description:` that only describes the
+dataset. The root's fields are checked like a record's whether or not it has
+an identifier, so an undeclared one is `conformance/undeclared-field` and
+fails `verify --strict`, as LinkML's validator refuses it.
 
 ## Keeping this skill honest
 

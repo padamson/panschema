@@ -272,8 +272,9 @@ description line carries the reading.
   active dataset the graph canvas and its toolbar render *above* the
   individuals, under `Graph` and `Individuals` subheadings.
 - [x] Each dataset gets a metadata block above its graph: the container's
-  own scalar values (a data file's top-level `title:`, `description:`, …)
-  followed by the source line, which moved into the block. Node/edge
+  own scalar values (a data file's top-level `title:`, `description:`, …,
+  each a slot its `tree_root` class declares, since `verify` reports an
+  undeclared one as LinkML does) followed by the source line, which moved into the block. Node/edge
   counts stay in the graph badge beside the `Graph` subheading, so the
   block plus badge together say what the dataset is and how big it is.
 - [x] The loader stops dropping the `tree_root` container's scalar slots:
