@@ -3686,6 +3686,72 @@ fn bare_verify_checks_an_absence_narrowed_by_the_joining_records_values() {
     );
 }
 
+#[test]
+fn bare_verify_checks_an_empty_slot_claim() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let consumer = tmp.path();
+    write_pkg(
+        &consumer.join("catalog-pkg"),
+        "catalog",
+        "1.0.0",
+        "catalog.yaml",
+        "id: https://example.org/catalog\nname: catalog\ndefault_prefix: cat\nprefixes:\n  cat: https://example.org/catalog/\ndefault_range: string\nslots:\n  id: {identifier: true}\nclasses:\n  Estate:\n    tree_root: true\n    slots: [id]\n    attributes:\n      wines: {range: Wine, multivalued: true, inlined_as_list: true}\n  Wine:\n    slots: [id]\n    attributes:\n      maker: {}\n",
+    );
+    write_pkg(
+        &consumer.join("bench-pkg"),
+        "bench",
+        "1.0.0",
+        "bench.yaml",
+        "id: https://example.org/bench\nname: bench\ndefault_prefix: bench\nprefixes:\n  bench: https://example.org/bench/\n  cat: https://example.org/catalog/\ndefault_range: string\nslots:\n  id: {identifier: true}\nclasses:\n  Bench:\n    tree_root: true\n    slots: [id]\n    attributes:\n      questions: {range: Question, multivalued: true, inlined_as_list: true}\n  Question:\n    slots: [id]\n    attributes:\n      expected_anchors: {range: uri, multivalued: true}\n      empty_slots:\n        range: EmptySlot\n        multivalued: true\n        inlined_as_list: true\n        annotations:\n          asserts_empty:\n            value: {record_slot: record, slot_slot: slot, among: expected_anchors}\n  EmptySlot:\n    attributes:\n      record: {range: uri}\n      slot: {}\n",
+    );
+    fs::write(
+        consumer.join("catalog-data.yaml"),
+        "id: est1\nwines:\n  - {id: zin}\n  - {id: merlot, maker: sterling}\n",
+    )
+    .unwrap();
+    fs::write(
+        consumer.join("bench-data.yaml"),
+        "id: b1\nquestions:\n  - id: q1\n    expected_anchors: ['cat:zin', 'cat:merlot']\n    \
+         empty_slots:\n      - {record: 'cat:zin', slot: maker}\n      - {record: 'cat:merlot', \
+         slot: maker}\n",
+    )
+    .unwrap();
+    fs::write(
+        consumer.join("panschema.toml"),
+        "[schemas]\ncatalog = { path = \"./catalog-pkg\" }\nbench = { path = \"./bench-pkg\" }\n\n\
+         [generate.catalog]\ninstances = [\"catalog-data.yaml\"]\n\n\
+         [check.bench]\ninstances = [\"bench-data.yaml\"]\nresolve_against = [\"catalog\"]\n",
+    )
+    .unwrap();
+
+    let strict = run_in(
+        consumer,
+        &["verify", "--strict", "--message-format", "json"],
+    );
+    let lines = json_lines(&strict);
+    let empty_counts: Vec<_> = lines
+        .iter()
+        .filter(|line| line["reason"] == "summary" && line["family"] == "empty-claim")
+        .map(|line| [&line["checked"], &line["failed"], &line["uncheckable"]].map(|n| n.as_u64()))
+        .collect();
+    assert_eq!(
+        (
+            strict.status.code(),
+            empty_counts,
+            kinds_and_levels(&lines)
+                .into_iter()
+                .map(|(kind, _)| kind)
+                .collect::<Vec<_>>()
+        ),
+        (
+            FOUND,
+            vec![[Some(2), Some(1), Some(0)]],
+            vec!["empty-claim/has-value".to_string()]
+        ),
+        "zin has no maker, merlot's is sterling, and --strict fails on it; got:\n{lines:#?}"
+    );
+}
+
 /// `require_namespace_coverage` closes the typo'd-namespace hole: an
 /// external reference landing in no covered namespace warns instead of
 /// passing as an outside vocabulary, and `--strict` fails on it.

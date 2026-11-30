@@ -90,6 +90,7 @@ fn every_slot_semantics_family_is_readable_as_data() {
         names,
         [
             "asserts_absence",
+            "asserts_empty",
             "asserts_value",
             "bounds_count_of",
             "expand_against",

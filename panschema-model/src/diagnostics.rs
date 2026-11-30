@@ -2110,6 +2110,30 @@ pub const SLOT_SEMANTICS_FAMILIES: &[SlotSemanticsFamily] = &[
         }),
     },
     SlotSemanticsFamily {
+        noun: "empty-claim",
+        annotation: "asserts_empty",
+        issues: |schema| {
+            empty_claim_declaration_issues(schema)
+                .iter()
+                .map(|i| i.message())
+                .collect()
+        },
+        invalid_declaration_kind: kind::EMPTY_CLAIM_INVALID_DECLARATION,
+        sibling_check: Some(SiblingCheck {
+            declared: |schema| empty_claim_bindings(schema).len(),
+            stated: |schema, set| {
+                empty_claims(
+                    schema,
+                    set,
+                    &empty_claim_bindings(schema),
+                    &SiblingRecords::index(&[]),
+                )
+                .read()
+            },
+            unchecked_kind: kind::EMPTY_CLAIM_UNCHECKED,
+        }),
+    },
+    SlotSemanticsFamily {
         noun: "count-bound",
         annotation: "bounds_count_of",
         issues: |schema| {
@@ -2430,9 +2454,76 @@ impl ValueClaimDeclarationIssue {
 /// The fields an `asserts_value` declaration takes.
 pub const VALUE_CLAIM_FIELDS: [&str; 4] = ["record_slot", "slot_slot", "value_slot", "among"];
 
-/// The one parse of an `asserts_value` annotation value: a mapping with
-/// string `record_slot`, `slot_slot`, and `value_slot`, an optional
-/// string `among`, and nothing else.
+/// `names` as an English list of code spans: "`a` and `b`", or "`a`,
+/// `b`, and `c`".
+fn spelled_list(names: &[&str]) -> String {
+    let spans: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+    match spans.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [init @ .., last] => format!("{}, and {last}", init.join(", ")),
+    }
+}
+
+/// The one parse of an entry-claim annotation value (`asserts_value`,
+/// `asserts_empty`): a mapping with a string for each of `fields`, every
+/// one required but `among`, and nothing else. The strings come back in
+/// the order of `fields`, or `None` when a defect leaves the declaration
+/// unreadable.
+fn parse_entry_claim_fields(
+    value: &serde_norway::Value,
+    fields: &[&str],
+    issue: &mut impl FnMut(String),
+) -> Option<Vec<Option<String>>> {
+    let required: Vec<&str> = fields.iter().copied().filter(|f| *f != "among").collect();
+    let serde_norway::Value::Mapping(m) = value else {
+        issue(format!(
+            "the value must be a mapping under `value:` with {} (and optionally `among`); its \
+             claims are uncheckable until it is",
+            spelled_list(&required)
+        ));
+        return None;
+    };
+    for key in m
+        .keys()
+        .filter(|k| !k.as_str().is_some_and(|k| fields.contains(&k)))
+    {
+        issue(format!(
+            "unrecognized field `{}` — the declaration takes only {}",
+            key.as_str().unwrap_or("<non-string key>"),
+            spelled_list(fields)
+        ));
+    }
+    let mut readable = true;
+    let mut values = Vec::new();
+    for name in fields {
+        values.push(match m.get(*name).map(|v| v.as_str()) {
+            None => {
+                if required.contains(name) {
+                    issue(format!(
+                        "the declaration needs `{name}`; its claims are uncheckable until it \
+                         has it"
+                    ));
+                    readable = false;
+                }
+                None
+            }
+            Some(None) => {
+                issue(format!(
+                    "`{name}` must be a string naming a slot; its claims are uncheckable until \
+                     it is"
+                ));
+                readable = false;
+                None
+            }
+            Some(Some(named)) => Some(named.to_string()),
+        });
+    }
+    readable.then_some(values)
+}
+
+/// The one parse of an `asserts_value` annotation value.
 fn parse_value_claim_declaration(
     slot: &str,
     value: &serde_norway::Value,
@@ -2444,54 +2535,13 @@ fn parse_value_claim_declaration(
             detail,
         })
     };
-    let serde_norway::Value::Mapping(m) = value else {
-        issue(
-            "the value must be a mapping under `value:` with `record_slot`, `slot_slot`, and \
-             `value_slot` (and optionally `among`); its claims are uncheckable until it is"
-                .to_string(),
-        );
-        return ValueClaim::Malformed;
-    };
-    for key in m
-        .keys()
-        .filter(|k| !k.as_str().is_some_and(|k| VALUE_CLAIM_FIELDS.contains(&k)))
-    {
-        issue(format!(
-            "unrecognized field `{}` — the declaration takes only `record_slot`, `slot_slot`, \
-             `value_slot`, and `among`",
-            key.as_str().unwrap_or("<non-string key>")
-        ));
-    }
-    let mut field = |name: &str, required: bool| match m.get(name).map(|v| v.as_str()) {
-        None if required => {
-            issue(format!(
-                "the declaration needs `{name}`; its claims are uncheckable until it has it"
-            ));
-            Err(())
-        }
-        None => Ok(None),
-        Some(None) => {
-            issue(format!(
-                "`{name}` must be a string naming a slot; its claims are uncheckable until it is"
-            ));
-            Err(())
-        }
-        Some(Some(named)) => Ok(Some(named.to_string())),
-    };
-    match (
-        field("record_slot", true),
-        field("slot_slot", true),
-        field("value_slot", true),
-        field("among", false),
-    ) {
-        (Ok(Some(record_slot)), Ok(Some(slot_slot)), Ok(Some(value_slot)), Ok(among)) => {
-            ValueClaim::Of {
-                record_slot,
-                slot_slot,
-                value_slot,
-                among,
-            }
-        }
+    match parse_entry_claim_fields(value, &VALUE_CLAIM_FIELDS, &mut issue).as_deref() {
+        Some([Some(record_slot), Some(slot_slot), Some(value_slot), among]) => ValueClaim::Of {
+            record_slot: record_slot.clone(),
+            slot_slot: slot_slot.clone(),
+            value_slot: value_slot.clone(),
+            among: among.clone(),
+        },
         _ => ValueClaim::Malformed,
     }
 }
@@ -2566,11 +2616,27 @@ pub fn value_claim_declarations(
     schema: &SchemaDefinition,
 ) -> (ValueClaimBindings, Vec<ValueClaimDeclarationIssue>) {
     let (bindings, mut issues) = parsed_value_claims(schema);
+    issues.extend(
+        entry_claim_defects(schema, &bindings)
+            .into_iter()
+            .map(|(slot, detail)| ValueClaimDeclarationIssue { slot, detail }),
+    );
+    (bindings, issues)
+}
+
+/// The defects of entry-claim declarations that only the schema's
+/// classes reveal, each once per slot: a slot no class carries, an entry
+/// range that is not a class whose records carry the named fields, and an
+/// `among` the carrying class does not carry.
+fn entry_claim_defects<C: EntryClaim>(
+    schema: &SchemaDefinition,
+    bindings: &ScopedBindings<C>,
+) -> std::collections::BTreeSet<(String, String)> {
+    let mut post: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
     if bindings.is_empty() {
-        return (bindings, issues);
+        return post;
     }
     let resolved = resolved_classes(schema);
-    let mut post: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
     let mut defect = |slot: &str, detail: String| post.insert((slot.to_string(), detail));
     for slot in bindings
         .by_slot
@@ -2583,7 +2649,7 @@ pub fn value_claim_declarations(
         );
     }
     // Judged per carrying class, from its resolved view: the slot's range
-    // must be a class whose records carry the three named slots, and the
+    // must be a class whose records carry the named slots, and the
     // carrying class must carry `among` or a slot specializing it.
     for (class_name, class) in &schema.classes {
         if class.r#abstract || class.mixin {
@@ -2591,27 +2657,17 @@ pub fn value_claim_declarations(
         }
         let slots = &resolved[class_name.as_str()];
         for (slot, def) in slots {
-            let Some(ValueClaim::Of {
-                record_slot,
-                slot_slot,
-                value_slot,
-                among,
-            }) = bindings.governing(std::slice::from_ref(class_name), slot)
-            else {
+            let Some(claim) = bindings.governing(std::slice::from_ref(class_name), slot) else {
+                continue;
+            };
+            let Some((_, _, among)) = claim.shape() else {
                 continue;
             };
             match def.range.as_deref() {
                 Some(range) if schema.classes.contains_key(range) => {
-                    for detail in uncarried_entry_fields(
-                        schema,
-                        &resolved,
-                        range,
-                        &[
-                            ("record_slot", record_slot),
-                            ("slot_slot", slot_slot),
-                            ("value_slot", value_slot),
-                        ],
-                    ) {
+                    for detail in
+                        uncarried_entry_fields(schema, &resolved, range, &claim.entry_fields())
+                    {
                         defect(slot, detail);
                     }
                 }
@@ -2641,11 +2697,7 @@ pub fn value_claim_declarations(
             }
         }
     }
-    issues.extend(
-        post.into_iter()
-            .map(|(slot, detail)| ValueClaimDeclarationIssue { slot, detail }),
-    );
-    (bindings, issues)
+    post
 }
 
 /// The declarations alone — the checker's half of
@@ -2659,6 +2711,107 @@ pub fn value_claim_declaration_issues(
     schema: &SchemaDefinition,
 ) -> Vec<ValueClaimDeclarationIssue> {
     value_claim_declarations(schema).1
+}
+
+/// An `asserts_empty` declaration: each entry at the annotated slot
+/// names a record (at `record_slot`) and one of its slots (at
+/// `slot_slot`), and claims the record carries no value there. With
+/// `among`, the record must also be among the containing record's values
+/// at that slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmptyClaim {
+    Of {
+        record_slot: String,
+        slot_slot: String,
+        among: Option<String>,
+    },
+    /// A defective declaration still binds: its claims are reported
+    /// uncheckable, never as holding.
+    Malformed,
+}
+
+pub type EmptyClaimBindings = ScopedBindings<EmptyClaim>;
+
+/// A defect in an `asserts_empty` declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmptyClaimDeclarationIssue {
+    pub slot: String,
+    pub detail: String,
+}
+
+impl EmptyClaimDeclarationIssue {
+    pub fn message(&self) -> String {
+        format!("`asserts_empty` on slot `{}`: {}", self.slot, self.detail)
+    }
+}
+
+/// The fields an `asserts_empty` declaration takes.
+pub const EMPTY_CLAIM_FIELDS: [&str; 3] = ["record_slot", "slot_slot", "among"];
+
+/// The parse alone: every `asserts_empty` declaration from the shared
+/// walk, beside the defects in how each is written.
+fn parsed_empty_claims(
+    schema: &SchemaDefinition,
+) -> (EmptyClaimBindings, Vec<EmptyClaimDeclarationIssue>) {
+    let mut issues = Vec::new();
+    let bindings = scoped_declarations(schema, "asserts_empty", |slot, value| {
+        let mut issue = |detail: String| {
+            issues.push(EmptyClaimDeclarationIssue {
+                slot: slot.to_string(),
+                detail,
+            })
+        };
+        match parse_entry_claim_fields(value, &EMPTY_CLAIM_FIELDS, &mut issue).as_deref() {
+            Some([Some(record_slot), Some(slot_slot), among]) => EmptyClaim::Of {
+                record_slot: record_slot.clone(),
+                slot_slot: slot_slot.clone(),
+                among: among.clone(),
+            },
+            _ => EmptyClaim::Malformed,
+        }
+    });
+    (bindings, issues)
+}
+
+/// Every `asserts_empty` declaration and every defect in one, judged as
+/// [`value_claim_declarations`] judges its own.
+pub fn empty_claim_declarations(
+    schema: &SchemaDefinition,
+) -> (EmptyClaimBindings, Vec<EmptyClaimDeclarationIssue>) {
+    let (bindings, mut issues) = parsed_empty_claims(schema);
+    let mut defects = entry_claim_defects(schema, &bindings);
+    let values = value_claim_bindings(schema);
+    for class in schema.classes.keys().map(std::slice::from_ref) {
+        for slot in bindings.by_slot.keys().filter(|slot| {
+            bindings.governing(class, slot).is_some() && values.governing(class, slot).is_some()
+        }) {
+            defects.insert((
+                slot.clone(),
+                "it also carries `asserts_value`, and an entry cannot claim both a value and no \
+                 value"
+                    .to_string(),
+            ));
+        }
+    }
+    issues.extend(
+        defects
+            .into_iter()
+            .map(|(slot, detail)| EmptyClaimDeclarationIssue { slot, detail }),
+    );
+    (bindings, issues)
+}
+
+/// The declarations alone — the checker's half of
+/// [`empty_claim_declarations`], without its defect analysis.
+pub fn empty_claim_bindings(schema: &SchemaDefinition) -> EmptyClaimBindings {
+    parsed_empty_claims(schema).0
+}
+
+/// The defects alone — the load diagnostics' half of [`empty_claim_declarations`].
+pub fn empty_claim_declaration_issues(
+    schema: &SchemaDefinition,
+) -> Vec<EmptyClaimDeclarationIssue> {
+    empty_claim_declarations(schema).1
 }
 
 /// A `bounds_count_of` declaration: a record's integer value at the
@@ -3087,24 +3240,129 @@ impl UncheckableValueClaim {
 
 finding!(UncheckableValueClaim, kind::VALUE_CLAIM_UNCHECKABLE, entry);
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ValueClaimVerification {
+/// What a check of entry claims (value claims or empty claims) found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryClaimVerification<F, U> {
     /// Claims that could be evaluated; `failed_claims` counts among them.
     pub claims: usize,
     pub failed_claims: usize,
     /// Every failure found, an entry failing for more than one reason
     /// once per reason.
-    pub failures: Vec<FailedValueClaim>,
-    pub uncheckable: Vec<UncheckableValueClaim>,
+    pub failures: Vec<F>,
+    pub uncheckable: Vec<U>,
 }
 
-impl ValueClaimVerification {
+impl<F, U> Default for EntryClaimVerification<F, U> {
+    fn default() -> Self {
+        EntryClaimVerification {
+            claims: 0,
+            failed_claims: 0,
+            failures: Vec::new(),
+            uncheckable: Vec::new(),
+        }
+    }
+}
+
+impl<F, U> EntryClaimVerification<F, U> {
     /// Every claim the check read: the ones it evaluated and the ones it
     /// could not.
     pub fn read(&self) -> usize {
         self.claims + self.uncheckable.len()
     }
+
+    /// Fold another dataset's verification into this one.
+    pub fn absorb(&mut self, other: Self) {
+        self.claims += other.claims;
+        self.failed_claims += other.failed_claims;
+        self.failures.extend(other.failures);
+        self.uncheckable.extend(other.uncheckable);
+    }
 }
+
+pub type ValueClaimVerification = EntryClaimVerification<FailedValueClaim, UncheckableValueClaim>;
+
+/// How an evaluated empty claim fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmptyClaimFailureKind {
+    /// The record carries values at the slot, as authored there.
+    HasValue {
+        sibling: String,
+        actual: Vec<String>,
+    },
+    /// The record's class does not carry the slot at all.
+    SlotNotCarried { sibling: String, class: String },
+    /// The record is not among the containing record's `among` values.
+    NotAmong { container: String, among: String },
+}
+
+/// An empty claim the graph contradicts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedEmptyClaim {
+    /// The claiming entry, named by its place in the data.
+    pub entry: String,
+    /// The IRI of the record the entry makes its claim about.
+    pub record: String,
+    pub slot: String,
+    pub kind: EmptyClaimFailureKind,
+}
+
+impl FailedEmptyClaim {
+    pub fn message(&self) -> String {
+        let claim = format!("claims {} carries no value at `{}`", self.record, self.slot);
+        let detail = match &self.kind {
+            EmptyClaimFailureKind::HasValue { sibling, actual } => {
+                format!(
+                    "{claim}, but in `{sibling}` it carries `{}`",
+                    actual.join("`, `")
+                )
+            }
+            EmptyClaimFailureKind::SlotNotCarried { sibling, class } => format!(
+                "{claim}, but `{}` is not a slot of its class `{class}` in `{sibling}`",
+                self.slot
+            ),
+            EmptyClaimFailureKind::NotAmong { container, among } => {
+                format!("{} is not among `{container}`'s `{among}`", self.record)
+            }
+        };
+        format!("empty claim `{}`: {detail}", self.entry)
+    }
+}
+
+impl Finding for FailedEmptyClaim {
+    fn kind(&self) -> &'static str {
+        match self.kind {
+            EmptyClaimFailureKind::HasValue { .. } => kind::EMPTY_CLAIM_HAS_VALUE,
+            EmptyClaimFailureKind::SlotNotCarried { .. } => kind::EMPTY_CLAIM_SLOT_NOT_CARRIED,
+            EmptyClaimFailureKind::NotAmong { .. } => kind::EMPTY_CLAIM_NOT_AMONG,
+        }
+    }
+    fn place(&self) -> Option<&str> {
+        Some(&self.entry)
+    }
+    fn message(&self) -> String {
+        FailedEmptyClaim::message(self)
+    }
+}
+
+/// An empty claim that could not be evaluated, with the reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UncheckableEmptyClaim {
+    pub entry: String,
+    pub detail: String,
+}
+
+impl UncheckableEmptyClaim {
+    pub fn message(&self) -> String {
+        format!(
+            "empty claim `{}` could not be checked: {}",
+            self.entry, self.detail
+        )
+    }
+}
+
+finding!(UncheckableEmptyClaim, kind::EMPTY_CLAIM_UNCHECKABLE, entry);
+
+pub type EmptyClaimVerification = EntryClaimVerification<FailedEmptyClaim, UncheckableEmptyClaim>;
 
 /// One sibling's records as the value-claim check looks them up.
 struct IndexedSibling<'a> {
@@ -3325,41 +3583,106 @@ fn carries(
     }
 }
 
-/// Every value claim a dataset's records state, evaluated against the
-/// sibling graphs. A claim holds when each sibling record minting the
-/// claimed IRI carries the value at the named slot (read by that slot's
-/// range) and, when the declaration states `among`, the record is among
-/// the containing record's values there or at a slot specializing it. A
-/// claim that cannot be evaluated — no single record, slot, or value, a
-/// value written as a number, a record no sibling mints, a value the
-/// range cannot read, a prefix this schema does not declare, a union
-/// range, a container that carries neither `among` nor a slot
-/// specializing it, a defective declaration — is reported uncheckable,
-/// never as holding; one that fails outright fails even when another
+/// The one value at `slot` an entry carries.
+fn single<'a>(
+    inst: &'a crate::instances::Instance,
+    slot: &'a str,
+) -> Result<&'a crate::instances::InstanceValue, String> {
+    let mut found = inst.values_at(slot);
+    match (found.next(), found.next()) {
+        (None, _) => Err(format!("the entry carries no `{slot}`")),
+        (Some(one), None) => Ok(one),
+        _ => Err(format!(
+            "the entry carries several `{slot}` values where one is expected"
+        )),
+    }
+}
+
+/// The one string at `slot` an entry carries.
+fn single_string<'a>(inst: &'a crate::instances::Instance, slot: &str) -> Result<&'a str, String> {
+    single_string_at(inst, slot)?.ok_or_else(|| format!("the entry carries no `{slot}`"))
+}
+
+/// A family of claims in which each entry names one record and one of its
+/// slots and states something of the record's values there: value claims
+/// and empty claims. The shared check resolves the record, the slot, and
+/// `among`; the family says what the entry states and judges it.
+trait EntryClaim {
+    /// What an entry states beyond its record and slot.
+    type Stated: Clone;
+    type Failure: Clone + PartialEq;
+    /// The entry's record and slot fields and `among`, or `None` for a
+    /// defective declaration.
+    fn shape(&self) -> Option<(&str, &str, Option<&str>)>;
+    /// The declaration's fields naming slots each entry's class must
+    /// carry, with the slots they name; empty for a defective one.
+    fn entry_fields(&self) -> Vec<(&'static str, &String)>;
+    /// Read what the entry states.
+    fn stated(&self, entry: &crate::instances::Instance) -> Result<Self::Stated, String>;
+    /// Judge one sibling record's values at the slot: `Ok(None)` when they
+    /// agree with what the entry states.
+    fn judge(
+        stated: &Self::Stated,
+        schema: &SchemaDefinition,
+        at: &SiblingSlot,
+        sibling: String,
+    ) -> Result<Option<Self::Failure>, String>;
+    fn slot_not_carried(sibling: String, class: String) -> Self::Failure;
+    fn not_among(container: String, among: String) -> Self::Failure;
+}
+
+/// A sibling record's slot as an entry claim judges it: the sibling and
+/// dataset holding the record, the slot and its definition on the
+/// record's class, and the values the record carries there.
+struct SiblingSlot<'s> {
+    index: &'s IndexedSibling<'s>,
+    set: usize,
+    slot: &'s str,
+    def: &'s crate::linkml::SlotDefinition,
+    stored: Vec<&'s crate::instances::InstanceValue>,
+}
+
+impl SiblingSlot<'_> {
+    /// The stored values as the data authored them.
+    fn actual(&self) -> Vec<String> {
+        self.stored
+            .iter()
+            .map(|s| crate::instances::value_display(s))
+            .collect()
+    }
+}
+
+/// One entry's claim, evaluated: the record and slot it names, what it
+/// states of them, and every way the siblings contradict it.
+struct JudgedEntry<S, F> {
+    record: String,
+    slot: String,
+    stated: S,
+    failures: Vec<F>,
+}
+
+/// Each entry claim a dataset states, by its entry: judged, or the reason
+/// it could not be.
+type EntryVerdicts<C> = Vec<(
+    String,
+    Result<JudgedEntry<<C as EntryClaim>::Stated, <C as EntryClaim>::Failure>, String>,
+)>;
+
+/// Every entry claim of family `C` a dataset's records state, each named
+/// by its entry and evaluated against the sibling graphs, or with the
+/// reason it could not be. A claim holds when each sibling record minting
+/// the named IRI agrees at the named slot and, when the declaration states
+/// `among`, the record is among the containing record's values there or at
+/// a slot specializing it. One that fails outright fails even when another
 /// part of it cannot be evaluated.
-pub fn value_claims(
+fn entry_claims<C: EntryClaim>(
     schema: &SchemaDefinition,
     set: &crate::instances::InstanceSet,
-    declarations: &ValueClaimBindings,
+    declarations: &ScopedBindings<C>,
     siblings: &SiblingRecords,
-) -> ValueClaimVerification {
+) -> EntryVerdicts<C> {
     use crate::instances::{Instance, InstanceValue, ScalarValue};
     use std::collections::BTreeSet;
-
-    fn single<'a>(inst: &'a Instance, slot: &'a str) -> Result<&'a InstanceValue, String> {
-        let mut found = inst.values_at(slot);
-        match (found.next(), found.next()) {
-            (None, _) => Err(format!("the entry carries no `{slot}`")),
-            (Some(one), None) => Ok(one),
-            _ => Err(format!(
-                "the entry carries several `{slot}` values where one is expected"
-            )),
-        }
-    }
-
-    fn single_string<'a>(inst: &'a Instance, slot: &str) -> Result<&'a str, String> {
-        single_string_at(inst, slot)?.ok_or_else(|| format!("the entry carries no `{slot}`"))
-    }
 
     let records: BTreeMap<&str, &Instance> = set
         .instances
@@ -3372,16 +3695,10 @@ pub fn value_claims(
     type AmongSet<'s> = (&'s str, Option<BTreeSet<String>>);
     let evaluate = |container: &Instance,
                     entry: &Instance,
-                    claim: &ValueClaim,
+                    claim: &C,
                     among: Option<&AmongSet>|
-     -> Result<Vec<FailedValueClaim>, String> {
-        let ValueClaim::Of {
-            record_slot,
-            slot_slot,
-            value_slot,
-            ..
-        } = claim
-        else {
+     -> Result<JudgedEntry<C::Stated, C::Failure>, String> {
+        let Some((record_slot, slot_slot, _)) = claim.shape() else {
             return Err(
                 "the declaration is defective (see the schema's load warnings)".to_string(),
             );
@@ -3398,19 +3715,12 @@ pub fn value_claims(
         };
         let record = crate::linkml_resolve::resolve_reference_iri(schema, record);
         let slot = single_string(entry, slot_slot)?;
-        let value = single_string(entry, value_slot)?;
-        let mut failures: Vec<FailedValueClaim> = Vec::new();
+        let stated = claim.stated(entry)?;
+        let mut failures: Vec<C::Failure> = Vec::new();
         // The first part that could not be evaluated; it decides the
         // outcome only when no part fails outright.
         let mut unknown: Option<String> = None;
-        let mut fail = |kind: ValueClaimFailureKind| {
-            let failure = FailedValueClaim {
-                entry: entry.id.clone(),
-                record: record.clone(),
-                slot: slot.to_string(),
-                value: value.to_string(),
-                kind,
-            };
+        let mut fail = |failure: C::Failure| {
             if !failures.contains(&failure) {
                 failures.push(failure);
             }
@@ -3427,10 +3737,7 @@ pub fn value_claims(
                     });
                 }
                 Some(iris) if !iris.contains(&record) => {
-                    fail(ValueClaimFailureKind::NotAmong {
-                        container: container.id.clone(),
-                        among: among.to_string(),
-                    });
+                    fail(C::not_among(container.id.clone(), among.to_string()));
                 }
                 Some(_) => {}
             }
@@ -3452,6 +3759,19 @@ pub fn value_claims(
         }
         for (index, set, inst) in matches {
             let sibling = index.graph.entry.to_string();
+            // The loader keeps the first definition of a duplicated id and
+            // drops the rest, so the record read here may lack values
+            // another definition states.
+            if index.graph.sets[set].duplicate_ids.contains(&inst.id) {
+                unknown.get_or_insert_with(|| {
+                    format!(
+                        "`{}` is defined more than once in `{sibling}`, and only its first \
+                         definition is read",
+                        inst.id
+                    )
+                });
+                continue;
+            }
             let Some((class_name, resolved)) = inst
                 .types
                 .iter()
@@ -3463,30 +3783,22 @@ pub fn value_claims(
                 continue;
             };
             let Some(def) = resolved.get(slot) else {
-                fail(ValueClaimFailureKind::SlotNotCarried {
-                    sibling,
-                    class: class_name.to_string(),
-                });
+                fail(C::slot_not_carried(sibling, class_name.to_string()));
                 continue;
             };
-            let claimed = match read_claimed(schema, index, set, slot, def, value) {
-                Ok(claimed) => claimed,
+            let at = SiblingSlot {
+                index,
+                set,
+                slot,
+                def,
+                stored: inst.values_at(slot).collect(),
+            };
+            match C::judge(&stated, schema, &at, sibling) {
+                Ok(Some(failure)) => fail(failure),
+                Ok(None) => {}
                 Err(detail) => {
                     unknown.get_or_insert(detail);
-                    continue;
                 }
-            };
-            let stored: Vec<&InstanceValue> = inst.values_at(slot).collect();
-            if stored.is_empty() {
-                fail(ValueClaimFailureKind::Unset { sibling });
-            } else if !stored.iter().any(|s| carries(index, set, &claimed, s)) {
-                fail(ValueClaimFailureKind::Differs {
-                    sibling,
-                    actual: stored
-                        .iter()
-                        .map(|s| crate::instances::value_display(s))
-                        .collect(),
-                });
             }
         }
         if let Some(detail) = unknown
@@ -3494,10 +3806,15 @@ pub fn value_claims(
         {
             return Err(detail);
         }
-        Ok(failures)
+        Ok(JudgedEntry {
+            record,
+            slot: slot.to_string(),
+            stated,
+            failures,
+        })
     };
 
-    let mut out = ValueClaimVerification::default();
+    let mut out = Vec::new();
     // The slots that count as `among` for a class, resolved once per
     // class and `among` however many containers share them.
     let mut families: BTreeMap<(&str, &str), BTreeSet<String>> = BTreeMap::new();
@@ -3510,10 +3827,8 @@ pub fn value_claims(
             if entries.peek().is_none() {
                 continue;
             }
-            let among: Option<AmongSet> = match claim {
-                ValueClaim::Of {
-                    among: Some(among), ..
-                } => {
+            let among: Option<AmongSet> = match claim.shape() {
+                Some((_, _, Some(among))) => {
                     let mut family: BTreeSet<String> = BTreeSet::new();
                     for (name, class) in container
                         .types
@@ -3546,36 +3861,237 @@ pub fn value_claims(
                 _ => None,
             };
             for (position, value) in entries {
-                let outcome = match value {
-                    InstanceValue::Reference { target, .. } => match records.get(target.as_str()) {
-                        Some(entry) => evaluate(container, entry, claim, among.as_ref())
-                            .map_err(|detail| (target.clone(), detail)),
-                        None => Err((
-                            target.clone(),
-                            "the entry names no record of this dataset".to_string(),
-                        )),
-                    },
-                    _ => Err((
+                out.push(match value {
+                    InstanceValue::Reference { target, .. } => (
+                        target.clone(),
+                        match records.get(target.as_str()) {
+                            Some(entry) => evaluate(container, entry, claim, among.as_ref()),
+                            None => Err("the entry names no record of this dataset".to_string()),
+                        },
+                    ),
+                    _ => (
                         format!("{}.{slot_name}[{position}]", container.id),
-                        "the entry is not a record".to_string(),
-                    )),
-                };
-                match outcome {
-                    Ok(failures) => {
-                        out.claims += 1;
-                        if !failures.is_empty() {
-                            out.failed_claims += 1;
-                            out.failures.extend(failures);
-                        }
-                    }
-                    Err((entry, detail)) => out
-                        .uncheckable
-                        .push(UncheckableValueClaim { entry, detail }),
-                }
+                        Err("the entry is not a record".to_string()),
+                    ),
+                });
             }
         }
     }
     out
+}
+
+/// Count each judged entry as one claim, failed when any of its failures
+/// stand, and build each finding with the family's constructors.
+fn tally<C: EntryClaim, F, U>(
+    judged: EntryVerdicts<C>,
+    failed: impl Fn(&str, &JudgedEntry<C::Stated, C::Failure>, C::Failure) -> F,
+    uncheckable: impl Fn(String, String) -> U,
+) -> EntryClaimVerification<F, U> {
+    let mut out = EntryClaimVerification::default();
+    for (entry, verdict) in judged {
+        match verdict {
+            Ok(mut judged) => {
+                out.claims += 1;
+                if !judged.failures.is_empty() {
+                    out.failed_claims += 1;
+                }
+                for failure in std::mem::take(&mut judged.failures) {
+                    out.failures.push(failed(&entry, &judged, failure));
+                }
+            }
+            Err(detail) => out.uncheckable.push(uncheckable(entry, detail)),
+        }
+    }
+    out
+}
+
+impl EntryClaim for ValueClaim {
+    type Stated = String;
+    type Failure = ValueClaimFailureKind;
+
+    fn shape(&self) -> Option<(&str, &str, Option<&str>)> {
+        match self {
+            ValueClaim::Of {
+                record_slot,
+                slot_slot,
+                among,
+                ..
+            } => Some((record_slot, slot_slot, among.as_deref())),
+            ValueClaim::Malformed => None,
+        }
+    }
+
+    fn entry_fields(&self) -> Vec<(&'static str, &String)> {
+        match self {
+            ValueClaim::Of {
+                record_slot,
+                slot_slot,
+                value_slot,
+                ..
+            } => vec![
+                ("record_slot", record_slot),
+                ("slot_slot", slot_slot),
+                ("value_slot", value_slot),
+            ],
+            ValueClaim::Malformed => Vec::new(),
+        }
+    }
+
+    fn stated(&self, entry: &crate::instances::Instance) -> Result<String, String> {
+        match self {
+            ValueClaim::Of { value_slot, .. } => single_string(entry, value_slot).map(String::from),
+            ValueClaim::Malformed => Err("the declaration is defective".to_string()),
+        }
+    }
+
+    fn judge(
+        value: &String,
+        schema: &SchemaDefinition,
+        at: &SiblingSlot,
+        sibling: String,
+    ) -> Result<Option<ValueClaimFailureKind>, String> {
+        let claimed = read_claimed(schema, at.index, at.set, at.slot, at.def, value)?;
+        Ok(if at.stored.is_empty() {
+            Some(ValueClaimFailureKind::Unset { sibling })
+        } else if !at
+            .stored
+            .iter()
+            .any(|s| carries(at.index, at.set, &claimed, s))
+        {
+            Some(ValueClaimFailureKind::Differs {
+                sibling,
+                actual: at.actual(),
+            })
+        } else {
+            None
+        })
+    }
+
+    fn slot_not_carried(sibling: String, class: String) -> ValueClaimFailureKind {
+        ValueClaimFailureKind::SlotNotCarried { sibling, class }
+    }
+
+    fn not_among(container: String, among: String) -> ValueClaimFailureKind {
+        ValueClaimFailureKind::NotAmong { container, among }
+    }
+}
+
+/// Every value claim a dataset's records state, evaluated against the
+/// sibling graphs. A claim holds when each sibling record minting the
+/// claimed IRI carries the value at the named slot (read by that slot's
+/// range) and, when the declaration states `among`, the record is among
+/// the containing record's values there or at a slot specializing it. A
+/// claim that cannot be evaluated — no single record, slot, or value, a
+/// value written as a number, a record no sibling mints, a value the
+/// range cannot read, a prefix this schema does not declare, a union
+/// range, a container that carries neither `among` nor a slot
+/// specializing it, a defective declaration — is reported uncheckable,
+/// never as holding; one that fails outright fails even when another
+/// part of it cannot be evaluated.
+pub fn value_claims(
+    schema: &SchemaDefinition,
+    set: &crate::instances::InstanceSet,
+    declarations: &ValueClaimBindings,
+    siblings: &SiblingRecords,
+) -> ValueClaimVerification {
+    tally::<ValueClaim, _, _>(
+        entry_claims(schema, set, declarations, siblings),
+        |entry, judged, kind| FailedValueClaim {
+            entry: entry.to_string(),
+            record: judged.record.clone(),
+            slot: judged.slot.clone(),
+            value: judged.stated.clone(),
+            kind,
+        },
+        |entry, detail| UncheckableValueClaim { entry, detail },
+    )
+}
+
+impl EntryClaim for EmptyClaim {
+    type Stated = ();
+    type Failure = EmptyClaimFailureKind;
+
+    fn shape(&self) -> Option<(&str, &str, Option<&str>)> {
+        match self {
+            EmptyClaim::Of {
+                record_slot,
+                slot_slot,
+                among,
+            } => Some((record_slot, slot_slot, among.as_deref())),
+            EmptyClaim::Malformed => None,
+        }
+    }
+
+    fn entry_fields(&self) -> Vec<(&'static str, &String)> {
+        match self {
+            EmptyClaim::Of {
+                record_slot,
+                slot_slot,
+                ..
+            } => vec![("record_slot", record_slot), ("slot_slot", slot_slot)],
+            EmptyClaim::Malformed => Vec::new(),
+        }
+    }
+
+    fn stated(&self, _entry: &crate::instances::Instance) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn judge(
+        _: &(),
+        _schema: &SchemaDefinition,
+        at: &SiblingSlot,
+        sibling: String,
+    ) -> Result<Option<EmptyClaimFailureKind>, String> {
+        if let Some(crate::instances::InstanceValue::Unexpected(shape)) = at
+            .stored
+            .iter()
+            .find(|v| matches!(v, crate::instances::InstanceValue::Unexpected(_)))
+        {
+            return Err(format!(
+                "`{}` holds {shape} in `{sibling}`, which is neither a value nor empty",
+                at.slot
+            ));
+        }
+        Ok(
+            (!at.stored.is_empty()).then(|| EmptyClaimFailureKind::HasValue {
+                sibling,
+                actual: at.actual(),
+            }),
+        )
+    }
+
+    fn slot_not_carried(sibling: String, class: String) -> EmptyClaimFailureKind {
+        EmptyClaimFailureKind::SlotNotCarried { sibling, class }
+    }
+
+    fn not_among(container: String, among: String) -> EmptyClaimFailureKind {
+        EmptyClaimFailureKind::NotAmong { container, among }
+    }
+}
+
+/// Every empty claim a dataset's records state, evaluated against the
+/// sibling graphs. A claim holds when each sibling record minting the
+/// named IRI carries no value at the named slot and, when the declaration
+/// states `among`, the record is among the containing record's values
+/// there or at a slot specializing it. A claim that cannot be evaluated is
+/// reported uncheckable, never as holding.
+pub fn empty_claims(
+    schema: &SchemaDefinition,
+    set: &crate::instances::InstanceSet,
+    declarations: &EmptyClaimBindings,
+    siblings: &SiblingRecords,
+) -> EmptyClaimVerification {
+    tally::<EmptyClaim, _, _>(
+        entry_claims(schema, set, declarations, siblings),
+        |entry, judged, kind| FailedEmptyClaim {
+            entry: entry.to_string(),
+            record: judged.record.clone(),
+            slot: judged.slot.clone(),
+            kind,
+        },
+        |entry, detail| UncheckableEmptyClaim { entry, detail },
+    )
 }
 
 /// Every `expand_against` declaration in the schema: the annotated
@@ -7153,9 +7669,10 @@ classes:
         let schema = parse(
             "id: https://example.org/b\nname: b\nclasses:\n  Bench:\n    tree_root: true\n    \
              slots: [id, target, target_version, questions, probes]\n  Question:\n    slots: [id, \
-             unconnected, unreferenced, scoped, expected_values]\n    slot_usage:\n      scoped:\n        \
+             unconnected, unreferenced, scoped, expected_values, empty_slots]\n    slot_usage:\n      scoped:\n        \
              annotations:\n          asserts_absence:\n            value: null\n  Probe:\n    \
-             slots: [id, scoped]\n  ExpectedValue:\n    slots: [record, slot, value]\n\
+             slots: [id, scoped]\n  ExpectedValue:\n    slots: [record, slot, value]\n  \
+             EmptySlot:\n    slots: [record, slot]\n\
              slots:\n  id: {identifier: true}\n  target: {range: string}\n  target_version:\n    \
              range: string\n    annotations:\n      records_version_of:\n        value:\n          \
              sibling_slot: target\n  questions: {range: Question, multivalued: true, \
@@ -7167,7 +7684,9 @@ classes:
              uriorcurie}\n  slot: {range: string}\n  value: {range: string}\n  expected_values:\n    \
              range: ExpectedValue\n    multivalued: true\n    inlined_as_list: true\n    \
              annotations:\n      asserts_value:\n        value:\n          record_slot: record\n          \
-             slot_slot: slot\n          value_slot: value\n",
+             slot_slot: slot\n          value_slot: value\n  empty_slots:\n    range: EmptySlot\n    \
+             multivalued: true\n    inlined_as_list: true\n    annotations:\n      asserts_empty:\n        \
+             value:\n          record_slot: record\n          slot_slot: slot\n",
         );
         let data: serde_norway::Value = serde_norway::from_str(
             "id: b1\ntarget: cat\ntarget_version: [1.0.0, 2.0.0]\nprobes:\n  - {id: p1, scoped: \
@@ -7175,7 +7694,7 @@ classes:
              unreferenced: ['ex:c']\n    scoped: ['ex:c']\n    expected_values:\n      - {record: \
              'ex:a', slot: s, value: v}\n      - {record: 'ex:b', slot: s, value: w}\n  - id: q2\n    \
              expected_values:\n      - {record: 'ex:a', slot: s, value: v}\n      - orphan\n  \
-             - id: q3\n",
+             - id: q3\n    empty_slots:\n      - {record: 'ex:a', slot: s}\n  - id: q5\n",
         )
         .expect("yaml");
         let set = crate::instances::InstanceSet::from_linkml_data(&schema, &data);
@@ -7189,6 +7708,7 @@ classes:
                 ("asserts_absence", 3, "absence-claim/unchecked", None),
                 ("records_version_of", 1, "version-pin/unchecked", None),
                 ("asserts_value", 4, "value-claim/unchecked", None),
+                ("asserts_empty", 1, "empty-claim/unchecked", None),
             ],
             "an absence claim and a pin count once per record and slot however many values \
              they list, and a class-scoped claim only on the class it governs; a value claim \
@@ -7223,6 +7743,12 @@ classes:
             record: "https://example.org/catalog/aws".to_string(),
             slot: "tier".to_string(),
             value: "silver".to_string(),
+            kind,
+        };
+        let empty_claim = |kind| FailedEmptyClaim {
+            entry: "q1.empty_slots[0]".to_string(),
+            record: "https://example.org/catalog/aws".to_string(),
+            slot: "tier".to_string(),
             kind,
         };
         let sibling = || "catalog".to_string();
@@ -7333,6 +7859,38 @@ classes:
                 }),
                 "value-claim/uncheckable",
                 "q5.expected_values[2]",
+            ),
+            (
+                Box::new(empty_claim(EmptyClaimFailureKind::HasValue {
+                    sibling: sibling(),
+                    actual: vec!["gold".to_string()],
+                })),
+                "empty-claim/has-value",
+                "q1.empty_slots[0]",
+            ),
+            (
+                Box::new(empty_claim(EmptyClaimFailureKind::SlotNotCarried {
+                    sibling: sibling(),
+                    class: "Provider".to_string(),
+                })),
+                "empty-claim/slot-not-carried",
+                "q1.empty_slots[0]",
+            ),
+            (
+                Box::new(empty_claim(EmptyClaimFailureKind::NotAmong {
+                    container: "q1".to_string(),
+                    among: "expected_anchors".to_string(),
+                })),
+                "empty-claim/not-among",
+                "q1.empty_slots[0]",
+            ),
+            (
+                Box::new(UncheckableEmptyClaim {
+                    entry: "q5.empty_slots[1]".to_string(),
+                    detail: "names no record".to_string(),
+                }),
+                "empty-claim/uncheckable",
+                "q5.empty_slots[1]",
             ),
             (
                 Box::new(CountBoundExceeded {
@@ -8636,7 +9194,8 @@ classes:
     #[test]
     fn every_listed_schema_load_kind_is_raised_by_some_schema() {
         let families = "id: https://example.org/t\nname: t\nclasses:\n  Bench:\n    slots: [anchor, \
-             pinned, claims, capped]\nslots:\n  capped:\n    range: integer\n    annotations:\n      \
+             pinned, claims, empties, capped]\nslots:\n  empties:\n    range: string\n    \
+             annotations:\n      asserts_empty:\n        value: null\n  capped:\n    range: integer\n    annotations:\n      \
              bounds_count_of:\n        value: null\n  anchor:\n    range: uri\n    annotations:\n      \
              expand_against: anchor\n  pinned:\n    range: string\n    annotations:\n      \
              records_version_of:\n        value:\n          sibling_slot: pinned\n  claims:\n    \
@@ -8701,6 +9260,7 @@ classes:
             (kind::ANCHOR_EXPANSION_INVALID_DECLARATION, families),
             (kind::VERSION_PIN_INVALID_DECLARATION, families),
             (kind::VALUE_CLAIM_INVALID_DECLARATION, families),
+            (kind::EMPTY_CLAIM_INVALID_DECLARATION, families),
             (kind::COUNT_BOUND_INVALID_DECLARATION, families),
         ];
         for (expected, yaml) in raising {
@@ -8761,6 +9321,7 @@ classes:
                 kind::ANCHOR_EXPANSION_INVALID_DECLARATION,
                 kind::VERSION_PIN_INVALID_DECLARATION,
                 kind::VALUE_CLAIM_INVALID_DECLARATION,
+                kind::EMPTY_CLAIM_INVALID_DECLARATION,
                 kind::COUNT_BOUND_INVALID_DECLARATION,
             ])
         );
@@ -8793,11 +9354,12 @@ classes:
         assert_eq!(blocking.total(), 63, "each family counts once, added");
 
         // One defect per family (an uncarried absence slot, a
-        // self-referencing expansion and pin, a null value claim): the
-        // shared category counts each.
+        // self-referencing expansion and pin, a null value and empty
+        // claim): the shared category counts each.
         let schema = parse(
             "id: https://example.org/t\nname: t\nclasses:\n  Bench:\n    slots: [anchor, pinned, \
-             claims, capped]\nslots:\n  \
+             claims, empties, capped]\nslots:\n  \
+             empties:\n    range: string\n    annotations:\n      asserts_empty:\n        value: null\n  \
              capped:\n    range: integer\n    annotations:\n      bounds_count_of:\n        value: null\n  \
              anchor:\n    range: uri\n    annotations:\n      expand_against: anchor\n  \
              pinned:\n    range: string\n    annotations:\n      records_version_of:\n        value:\n          \
@@ -8817,6 +9379,7 @@ classes:
             ("expand_against", "anchor-expansion/invalid-declaration"),
             ("records_version_of", "version-pin/invalid-declaration"),
             ("asserts_value", "value-claim/invalid-declaration"),
+            ("asserts_empty", "empty-claim/invalid-declaration"),
             ("bounds_count_of", "count-bound/invalid-declaration"),
         ] {
             assert!(
@@ -10019,6 +10582,521 @@ classes:
                 .count(),
             1,
             "its entries cannot be records; got: {issues:?}"
+        );
+    }
+
+    /// The claiming side of an empty claim: `expected_anchors` is the
+    /// `among` list and `empty_slots` holds the entries, each naming a
+    /// `record` and a `slot`.
+    fn empty_bench(declaration: &str) -> SchemaDefinition {
+        parse(&empty_bench_text(declaration))
+    }
+
+    /// [`empty_bench`] as text, for a test that edits it before parsing.
+    fn empty_bench_text(declaration: &str) -> String {
+        format!(
+            "id: https://example.org/bench\nname: bench\ndefault_prefix: bench\nprefixes:\n  \
+             bench: https://example.org/bench/\n  cellar: https://example.org/cellar/\n\
+             default_range: string\nslots:\n  id: {{identifier: true}}\nclasses:\n  Bench:\n    \
+             tree_root: true\n    slots: [id]\n    attributes:\n      expected_anchors: {{range: \
+             uri, multivalued: true}}\n      empty_slots:\n        range: EmptySlot\n        \
+             multivalued: true\n        inlined_as_list: true\n        annotations:\n          \
+             asserts_empty:\n            value: {declaration}\n  EmptySlot:\n    attributes:\n      \
+             record: {{range: uri}}\n      slot: {{}}\n"
+        )
+    }
+
+    const EMPTY_DECLARATION: &str =
+        "{record_slot: record, slot_slot: slot, among: expected_anchors}";
+
+    /// The empty claims of one claiming record, `id: b1` followed by
+    /// `claim`, against `sibling`.
+    fn empty_claims_against(
+        sibling: (&SchemaDefinition, &crate::instances::InstanceSet),
+        declaration: &str,
+        claim: &str,
+    ) -> EmptyClaimVerification {
+        let schema = empty_bench(declaration);
+        empty_claims(
+            &schema,
+            &scoped_set(&schema, &format!("id: b1\n{claim}")),
+            &empty_claim_bindings(&schema),
+            &SiblingRecords::index(&[sibling_graph(sibling.0, sibling.1)]),
+        )
+    }
+
+    /// [`empty_claims_against`] the assessed cellar, under the usual
+    /// declaration.
+    fn empty_claim(claim: &str) -> EmptyClaimVerification {
+        let (sibling_schema, sibling) = assessed_cellar();
+        empty_claims_against((&sibling_schema, &sibling), EMPTY_DECLARATION, claim)
+    }
+
+    #[test]
+    fn an_empty_claim_holds_when_the_record_carries_no_value_at_the_slot() {
+        let (cellar, assessed) = assessed_cellar();
+        let blank = scoped_set(
+            &cellar,
+            "id: cat\nwines: [{id: zin}]\nassessments:\n  - {id: va-blank, wine: zin, source: \
+             null, tags: []}\n",
+        );
+        for (case, sibling, record, slot) in [
+            ("an unset slot", &assessed, "va-merlot", "source"),
+            ("an unset multivalued slot", &assessed, "va-syrah", "tags"),
+            ("a slot set to null", &blank, "va-blank", "source"),
+            ("a slot set to an empty list", &blank, "va-blank", "tags"),
+        ] {
+            let found = empty_claims_against(
+                (&cellar, sibling),
+                EMPTY_DECLARATION,
+                &format!(
+                    "expected_anchors: ['cellar:{record}']\nempty_slots: [{{record: \
+                     'cellar:{record}', slot: {slot}}}]\n"
+                ),
+            );
+            assert_eq!(
+                (found.claims, found.failed_claims, found.uncheckable.len()),
+                (1, 0, 0),
+                "{case}: the claim is evaluated and holds; got: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_claim_fails_on_a_record_carrying_a_value_at_the_slot() {
+        for (record, slot, actual) in [
+            ("va-zin", "source", &["Pairing guide"][..]),
+            ("va-zin", "tags", &["cellar", "bold"][..]),
+        ] {
+            let found = empty_claim(&format!(
+                "expected_anchors: ['cellar:{record}']\nempty_slots: [{{record: \
+                 'cellar:{record}', slot: {slot}}}]\n"
+            ));
+            assert_eq!(
+                (
+                    found.claims,
+                    found.failed_claims,
+                    found
+                        .failures
+                        .iter()
+                        .map(|f| f.kind.clone())
+                        .collect::<Vec<_>>()
+                ),
+                (
+                    1,
+                    1,
+                    vec![EmptyClaimFailureKind::HasValue {
+                        sibling: "sibling".to_string(),
+                        actual: actual.iter().map(|a| a.to_string()).collect(),
+                    }]
+                ),
+                "{record}'s {slot} names every value it carries; got: {found:?}"
+            );
+        }
+        assert_eq!(
+            empty_claim(
+                "expected_anchors: ['cellar:va-zin']\nempty_slots: [{record: 'cellar:va-zin', \
+                 slot: source}]\n"
+            )
+            .failures,
+            vec![FailedEmptyClaim {
+                entry: "b1.empty_slots[0]".to_string(),
+                record: "https://example.org/cellar/va-zin".to_string(),
+                slot: "source".to_string(),
+                kind: EmptyClaimFailureKind::HasValue {
+                    sibling: "sibling".to_string(),
+                    actual: vec!["Pairing guide".to_string()],
+                },
+            }],
+            "the failure names its entry, the record's IRI, and the slot"
+        );
+    }
+
+    #[test]
+    fn an_empty_claim_on_a_slot_the_records_class_does_not_carry_fails() {
+        let found = empty_claim(
+            "expected_anchors: ['cellar:zin']\nempty_slots: [{record: 'cellar:zin', slot: \
+             verdict}]\n",
+        );
+        assert_eq!(
+            found
+                .failures
+                .iter()
+                .map(|f| f.kind.clone())
+                .collect::<Vec<_>>(),
+            vec![EmptyClaimFailureKind::SlotNotCarried {
+                sibling: "sibling".to_string(),
+                class: "Wine".to_string(),
+            }],
+            "a misspelled slot is always empty, so it fails rather than holds; got: {found:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_claim_about_a_record_outside_among_fails() {
+        let found = empty_claim(
+            "expected_anchors: ['cellar:zin']\nempty_slots: [{record: 'cellar:va-merlot', slot: \
+             source}]\n",
+        );
+        assert_eq!(
+            found
+                .failures
+                .iter()
+                .map(|f| f.kind.clone())
+                .collect::<Vec<_>>(),
+            vec![EmptyClaimFailureKind::NotAmong {
+                container: "b1".to_string(),
+                among: "expected_anchors".to_string(),
+            }],
+            "the record's slot is empty, but the record is not among the anchors; got: \
+             {found:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_claim_that_cannot_be_read_is_uncheckable() {
+        for (case, entry, named) in [
+            (
+                "a record no sibling mints",
+                "{record: 'cellar:ghost', slot: maker}",
+                "https://example.org/cellar/ghost",
+            ),
+            (
+                "an entry with no slot",
+                "{record: 'cellar:va-zin'}",
+                "`slot`",
+            ),
+            ("an entry with no record", "{slot: source}", "`record`"),
+            (
+                "an entry naming several slots",
+                "{record: 'cellar:va-zin', slot: [source, tags]}",
+                "`slot`",
+            ),
+        ] {
+            let found = empty_claim(&format!(
+                "expected_anchors: ['cellar:ghost', 'cellar:va-zin']\nempty_slots: [{entry}]\n"
+            ));
+            assert_eq!(
+                (
+                    found.claims,
+                    found
+                        .uncheckable
+                        .iter()
+                        .filter(|u| u.detail.contains(named))
+                        .count()
+                ),
+                (0, 1),
+                "{case}: uncheckable, never holding, naming {named}; got: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_claim_about_a_record_defined_twice_in_its_sibling_is_uncheckable() {
+        let cellar = parse(
+            "id: https://example.org/cellar\nname: cellar\ndefault_prefix: cellar\nprefixes:\n  \
+             cellar: https://example.org/cellar/\ndefault_range: string\nslots:\n  id: \
+             {identifier: true}\nclasses:\n  Catalog:\n    tree_root: true\n    slots: [id]\n    \
+             attributes:\n      assessments: {range: Assessment, multivalued: true, \
+             inlined_as_list: true}\n      wines: {range: Wine, multivalued: true, \
+             inlined_as_list: true}\n  Assessment:\n    slots: [id]\n    attributes:\n      \
+             wine: {range: Wine, inlined: true}\n  Wine:\n    slots: [id]\n    attributes:\n      \
+             maker: {}\n",
+        );
+        let twice = scoped_set(
+            &cellar,
+            "id: cat\nassessments:\n  - {id: va1, wine: {id: merlot}}\nwines:\n  - {id: merlot, \
+             maker: sterling}\n",
+        );
+        assert_eq!(
+            twice.duplicate_ids,
+            vec!["merlot"],
+            "the fixture defines merlot twice"
+        );
+        let found = empty_claims_against(
+            (&cellar, &twice),
+            EMPTY_DECLARATION,
+            "expected_anchors: ['cellar:merlot']\nempty_slots: [{record: 'cellar:merlot', slot: \
+             maker}]\n",
+        );
+        assert_eq!(
+            (
+                found.claims,
+                found
+                    .uncheckable
+                    .iter()
+                    .filter(|u| u.detail.contains("`merlot`"))
+                    .count()
+            ),
+            (0, 1),
+            "only one definition is read, so the claim is never counted as holding; got: \
+             {found:?}"
+        );
+    }
+
+    #[test]
+    fn a_defective_empty_declaration_leaves_its_claims_uncheckable() {
+        let (sibling_schema, sibling) = assessed_cellar();
+        let found = empty_claims_against(
+            (&sibling_schema, &sibling),
+            "{record_slot: record}",
+            "expected_anchors: ['cellar:va-merlot']\nempty_slots: [{record: 'cellar:va-merlot', \
+             slot: source}]\n",
+        );
+        assert_eq!(
+            (found.claims, found.uncheckable.len()),
+            (0, 1),
+            "a claim that would hold is not counted as holding; got: {found:?}"
+        );
+    }
+
+    #[test]
+    fn each_empty_declaration_defect_is_reported_once() {
+        for (case, declaration, names) in [
+            ("not a mapping", "3", &["`record_slot`", "`slot_slot`"][..]),
+            (
+                "a value_slot, which only a value claim takes",
+                "{record_slot: record, slot_slot: slot, value_slot: value}",
+                &["`value_slot`", "`among`"][..],
+            ),
+            (
+                "a missing field",
+                "{record_slot: record}",
+                &["`slot_slot`"][..],
+            ),
+            (
+                "a non-string field",
+                "{record_slot: record, slot_slot: [slot]}",
+                &["`slot_slot`"][..],
+            ),
+            (
+                "a field the entry class does not carry",
+                "{record_slot: target, slot_slot: slot}",
+                &["`target`", "`EmptySlot`"][..],
+            ),
+            (
+                "an among the container does not carry",
+                "{record_slot: record, slot_slot: slot, among: anchors}",
+                &["`anchors`", "`Bench`"][..],
+            ),
+        ] {
+            let found = empty_claim_declaration_issues(&empty_bench(declaration));
+            assert_eq!(
+                found
+                    .iter()
+                    .filter(|i| i.slot == "empty_slots"
+                        && names.iter().all(|name| i.detail.contains(name)))
+                    .count(),
+                1,
+                "{case}: one defect naming {names:?}; got: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_slot_claiming_both_a_value_and_no_value_is_a_defect() {
+        let schema = parse(&empty_bench_text(EMPTY_DECLARATION).replace(
+            "asserts_empty:",
+            "asserts_value:\n            value: {record_slot: record, slot_slot: slot, \
+             value_slot: slot}\n          asserts_empty:",
+        ));
+        let empty = empty_claim_declaration_issues(&schema);
+        assert_eq!(
+            (
+                empty
+                    .iter()
+                    .filter(|i| i.slot == "empty_slots" && i.detail.contains("`asserts_value`"))
+                    .count(),
+                value_claim_declaration_issues(&schema)
+                    .iter()
+                    .filter(|i| i.detail.contains("`asserts_empty`"))
+                    .count()
+            ),
+            (1, 0),
+            "reported once, under the empty-claim family; got: {empty:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_claim_on_a_misshapen_value_is_uncheckable() {
+        let (cellar, _) = assessed_cellar();
+        let misshapen = scoped_set(
+            &cellar,
+            "id: cat\nwines: [{id: zin}]\nassessments:\n  - {id: va-list, wine: zin, source: []}\n",
+        );
+        let found = empty_claims_against(
+            (&cellar, &misshapen),
+            EMPTY_DECLARATION,
+            "expected_anchors: ['cellar:va-list']\nempty_slots: [{record: 'cellar:va-list', \
+             slot: source}]\n",
+        );
+        assert_eq!(
+            (
+                found.claims,
+                found
+                    .uncheckable
+                    .iter()
+                    .filter(|u| u.detail.contains("`source`") && u.detail.contains("a list"))
+                    .count()
+            ),
+            (0, 1),
+            "a list at a single-valued slot is the sibling's own error, neither empty nor a \
+             value; got: {found:?}"
+        );
+    }
+
+    #[test]
+    fn a_well_formed_empty_declaration_raises_no_defect() {
+        assert_eq!(
+            empty_claim_declaration_issues(&empty_bench(EMPTY_DECLARATION)),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn an_empty_declaration_binds_malformed_only_when_it_cannot_be_read() {
+        let bound = |declaration: &str| {
+            empty_claim_bindings(&empty_bench(declaration))
+                .governing(&["Bench".to_string()], "empty_slots")
+                .cloned()
+        };
+        assert_eq!(
+            bound("{record_slot: record}"),
+            Some(EmptyClaim::Malformed),
+            "a missing field leaves the claims uncheckable"
+        );
+        assert_eq!(
+            bound("{record_slot: record, slot_slot: slot, value_slot: value}"),
+            Some(EmptyClaim::Of {
+                record_slot: "record".to_string(),
+                slot_slot: "slot".to_string(),
+                among: None,
+            }),
+            "an unknown field is reported but the fields it names are still read"
+        );
+    }
+
+    #[test]
+    fn an_empty_declaration_issue_names_the_annotation_and_the_slot() {
+        let message = EmptyClaimDeclarationIssue {
+            slot: "empty_slots".to_string(),
+            detail: "a defect".to_string(),
+        }
+        .message();
+        assert!(
+            message.contains("`asserts_empty`") && message.contains("`empty_slots`"),
+            "got: {message}"
+        );
+    }
+
+    fn failed_empty_claim(kind: EmptyClaimFailureKind) -> String {
+        FailedEmptyClaim {
+            entry: "b1.empty_slots[0]".to_string(),
+            record: "https://example.org/cellar/va-zin".to_string(),
+            slot: "tags".to_string(),
+            kind,
+        }
+        .message()
+    }
+
+    #[test]
+    fn a_has_value_failure_names_the_entry_record_slot_sibling_and_each_value() {
+        let message = failed_empty_claim(EmptyClaimFailureKind::HasValue {
+            sibling: "catalog".to_string(),
+            actual: vec!["cellar".to_string(), "bold".to_string()],
+        });
+        for token in [
+            "`b1.empty_slots[0]`",
+            "https://example.org/cellar/va-zin",
+            "`tags`",
+            "`catalog`",
+            "`cellar`",
+            "`bold`",
+        ] {
+            assert!(message.contains(token), "names {token}; got: {message}");
+        }
+    }
+
+    #[test]
+    fn a_slot_not_carried_failure_names_the_slot_class_and_sibling() {
+        let message = failed_empty_claim(EmptyClaimFailureKind::SlotNotCarried {
+            sibling: "catalog".to_string(),
+            class: "Assessment".to_string(),
+        });
+        for token in [
+            "`b1.empty_slots[0]`",
+            "https://example.org/cellar/va-zin",
+            "`tags`",
+            "`Assessment`",
+            "`catalog`",
+        ] {
+            assert!(message.contains(token), "names {token}; got: {message}");
+        }
+    }
+
+    #[test]
+    fn a_not_among_failure_names_the_record_container_and_list() {
+        let message = failed_empty_claim(EmptyClaimFailureKind::NotAmong {
+            container: "q1".to_string(),
+            among: "expected_anchors".to_string(),
+        });
+        for token in [
+            "`b1.empty_slots[0]`",
+            "https://example.org/cellar/va-zin",
+            "`q1`",
+            "`expected_anchors`",
+        ] {
+            assert!(message.contains(token), "names {token}; got: {message}");
+        }
+    }
+
+    #[test]
+    fn spelled_list_reads_as_an_english_list() {
+        for (names, spelled) in [
+            (&[][..], ""),
+            (&["a"][..], "`a`"),
+            (&["a", "b"][..], "`a` and `b`"),
+            (&["a", "b", "c"][..], "`a`, `b`, and `c`"),
+        ] {
+            assert_eq!(spelled_list(names), spelled, "{names:?}");
+        }
+    }
+
+    #[test]
+    fn absorbing_a_verification_adds_its_counts_and_appends_its_findings() {
+        let failure = |entry: &str| FailedEmptyClaim {
+            entry: entry.to_string(),
+            record: "r".to_string(),
+            slot: "s".to_string(),
+            kind: EmptyClaimFailureKind::HasValue {
+                sibling: "x".to_string(),
+                actual: vec![],
+            },
+        };
+        let uncheckable = |entry: &str| UncheckableEmptyClaim {
+            entry: entry.to_string(),
+            detail: "d".to_string(),
+        };
+        let mut total = EmptyClaimVerification {
+            claims: 2,
+            failed_claims: 1,
+            failures: vec![failure("f1")],
+            uncheckable: vec![uncheckable("u1")],
+        };
+        total.absorb(EmptyClaimVerification {
+            claims: 3,
+            failed_claims: 2,
+            failures: vec![failure("f2")],
+            uncheckable: vec![uncheckable("u2")],
+        });
+        assert_eq!(
+            total,
+            EmptyClaimVerification {
+                claims: 5,
+                failed_claims: 3,
+                failures: vec![failure("f1"), failure("f2")],
+                uncheckable: vec![uncheckable("u1"), uncheckable("u2")],
+            }
         );
     }
 

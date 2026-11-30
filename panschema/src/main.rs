@@ -438,8 +438,9 @@ fn dep_paths(
 /// (`records_version_of` slot annotations) are checked the same way
 /// against the version each sibling resolved to, which resolution
 /// already recorded, so no sibling is resolved twice, and value claims
-/// (`asserts_value` slot annotations) against the sibling records they
-/// name, read from the same sibling graphs the absence pass loads. Findings warn as
+/// and empty claims (`asserts_value` and `asserts_empty` slot
+/// annotations) against the sibling records they name, read from the
+/// same sibling graphs the absence pass loads. Findings warn as
 /// they stream; the returned problem summaries are what a caller's
 /// `--strict` promotes, so one entry's findings never hide another's. A
 /// sibling naming no `[schemas]` entry, or the entry itself, is a
@@ -471,8 +472,11 @@ fn check_resolve_against(
     let bindings = panschema::diagnostics::absence_bindings(schema);
     let pins = panschema::diagnostics::version_bindings(schema);
     let value_claims = panschema::diagnostics::value_claim_bindings(schema);
-    // Only the absence and value-claim passes read the sibling records.
-    let keep_sibling_graphs = !bindings.is_empty() || !value_claims.is_empty();
+    let empty_claims = panschema::diagnostics::empty_claim_bindings(schema);
+    // Only the absence, value-claim, and empty-claim passes read the
+    // sibling records.
+    let keep_sibling_graphs =
+        !bindings.is_empty() || !value_claims.is_empty() || !empty_claims.is_empty();
     let unverified_note = |reporter: &mut Reporter| -> std::io::Result<()> {
         for family in panschema::diagnostics::SLOT_SEMANTICS_FAMILIES {
             let Some(check) = &family.sibling_check else {
@@ -624,6 +628,7 @@ fn check_resolve_against(
     let mut absences = panschema::diagnostics::AbsenceVerification::default();
     let mut versions = panschema::diagnostics::VersionVerification::default();
     let mut claims = panschema::diagnostics::ValueClaimVerification::default();
+    let mut empties = panschema::diagnostics::EmptyClaimVerification::default();
     // The references in no covered namespace, which nothing could check:
     // counted, and reported, only where the entry requires coverage.
     let mut uncovered = 0usize;
@@ -679,10 +684,16 @@ fn check_resolve_against(
                 panschema::diagnostics::value_claims(schema, &set, &value_claims, sibling_records);
             reporter.findings(Effect::FailsUnderStrict, file, &checked.uncheckable)?;
             reporter.findings(Effect::FailsUnderStrict, file, &checked.failures)?;
-            claims.claims += checked.claims;
-            claims.failed_claims += checked.failed_claims;
-            claims.failures.extend(checked.failures);
-            claims.uncheckable.extend(checked.uncheckable);
+            claims.absorb(checked);
+        }
+        if let Some(sibling_records) = &sibling_records
+            && !empty_claims.is_empty()
+        {
+            let checked =
+                panschema::diagnostics::empty_claims(schema, &set, &empty_claims, sibling_records);
+            reporter.findings(Effect::FailsUnderStrict, file, &checked.uncheckable)?;
+            reporter.findings(Effect::FailsUnderStrict, file, &checked.failures)?;
+            empties.absorb(checked);
         }
     }
 
@@ -748,6 +759,17 @@ fn check_resolve_against(
             claims.uncheckable.len(),
         )?;
     }
+    if !empty_claims.is_empty() {
+        family_summary(
+            kind::family(kind::EMPTY_CLAIM_HAS_VALUE),
+            "empty claim(s)",
+            "claim(s)",
+            "hold against",
+            empties.claims,
+            empties.failed_claims,
+            empties.uncheckable.len(),
+        )?;
+    }
 
     let mut problems = Vec::new();
     if !total.unresolved.is_empty() {
@@ -784,6 +806,12 @@ fn check_resolve_against(
         "do not hold",
         claims.failed_claims,
         claims.uncheckable.len(),
+    );
+    family_problems(
+        "empty claim(s)",
+        "do not hold",
+        empties.failed_claims,
+        empties.uncheckable.len(),
     );
     if uncovered > 0 {
         problems.push(format!(

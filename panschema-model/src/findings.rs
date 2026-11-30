@@ -162,6 +162,19 @@ pub mod kind {
         /// A slot's `asserts_value` declaration the schema cannot honor.
         VALUE_CLAIM_INVALID_DECLARATION = "value-claim/invalid-declaration";
 
+        /// An empty claim whose record carries a value at the slot.
+        EMPTY_CLAIM_HAS_VALUE = "empty-claim/has-value";
+        /// An empty claim naming a slot the record's class does not carry.
+        EMPTY_CLAIM_SLOT_NOT_CARRIED = "empty-claim/slot-not-carried";
+        /// An empty claim about a record outside the `among` values.
+        EMPTY_CLAIM_NOT_AMONG = "empty-claim/not-among";
+        /// An empty claim that could not be evaluated.
+        EMPTY_CLAIM_UNCHECKABLE = "empty-claim/uncheckable";
+        /// Empty claims no sibling graph was loaded to check.
+        EMPTY_CLAIM_UNCHECKED = "empty-claim/unchecked";
+        /// A slot's `asserts_empty` declaration the schema cannot honor.
+        EMPTY_CLAIM_INVALID_DECLARATION = "empty-claim/invalid-declaration";
+
         /// A record holding more distinct values at the counted slot than
         /// the nearest bound above it allows.
         COUNT_BOUND_EXCEEDED = "count-bound/exceeded";

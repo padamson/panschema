@@ -214,6 +214,17 @@ fn every_generate_manifest_key_is_documented() {
             "the `asserts_value` row no longer states the verdict `{verdict}`"
         );
     }
+    let empty_claims = doc
+        .lines()
+        .find(|line| line.starts_with("| *(empty claims)* |"))
+        .expect("the manifest reference has a row for `asserts_empty`");
+    for field in panschema::diagnostics::EMPTY_CLAIM_FIELDS {
+        assert!(
+            empty_claims.contains(&format!("{field}: <slot>")),
+            "`asserts_empty` takes `{field}`, which its row in the manifest reference does \
+             not show in the value's shape"
+        );
+    }
 }
 
 /// The CLI reference and the binary agree on the subcommand roster in both

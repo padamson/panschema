@@ -1,9 +1,10 @@
 # Feature 44: Schema-Declared Slot Semantics
 
-**Feature:** Read five slot-level meanings from the schema that declares
+**Feature:** Read six slot-level meanings from the schema that declares
 the slot — absence claims (`asserts_absence`), anchor-IRI expansion
 (`expand_against`), version pins (`records_version_of`), value claims
-(`asserts_value`), and count bounds (`bounds_count_of`) — instead of from
+(`asserts_value`), empty claims (`asserts_empty`), and count bounds
+(`bounds_count_of`) — instead of from
 each consumer's manifest, and bind cross-graph checks to the dataset a
 record itself names.
 
@@ -162,6 +163,31 @@ warns per entry and fails under `--strict`; a claim that cannot be
 evaluated is reported uncheckable, never as holding. A slot the record's
 class carries but the record leaves unset is a failing claim: absence
 is not a match.
+
+**Empty claims.** The converse is its own family. A class-ranged slot
+annotated
+
+```yaml
+empty_slots:
+  range: EmptySlot
+  multivalued: true
+  inlined_as_list: true
+  annotations:
+    asserts_empty:
+      value:
+        record_slot: record
+        slot_slot: slot
+        among: expected_anchors
+```
+
+declares: each entry at this slot claims that the sibling record named
+at `record_slot` carries no value at the slot named at `slot_slot`
+(unset, null, or an empty list). The record and `among` are read as a
+value claim reads them. A slot the record's class does not carry fails
+the claim rather than holding it, since a misspelled slot is always
+empty. An absence claim cannot say this: a record's own outbound edge
+never counts as a join, so adding the value would leave the absence
+green.
 
 **Count bounds.** An integer slot annotated
 
@@ -527,6 +553,55 @@ RDF must carry them (see Open Questions for the vocabulary).
 - A record whose own class does not carry `values_slot` (one inheriting
   the declaration from a mixin, say) has its claim reported
   uncheckable, never evaluated unnarrowed.
+
+### Slice 10: an empty slot stated as a claim — Complete
+
+**Acceptance criteria:**
+
+- [x] An entry whose sibling record carries no value at the named slot
+      (left unset or set to null, or set to an empty list at a
+      multivalued slot) counts as a holding claim, and the check's
+      summary says how many empty claims hold.
+- [x] An entry fails, as `empty-claim/has-value` and warning by its
+      place in the data, when the sibling record carries a value at the
+      slot; the finding names every value it carries, and the
+      manifest-wide check fails under `--strict`.
+- [x] An entry naming a slot the record's class does not carry fails as
+      `empty-claim/slot-not-carried`, naming the class.
+- [x] An entry whose record is not among the containing record's
+      `among` values fails as `empty-claim/not-among`, even when the
+      slot is empty.
+- [x] A claim that cannot be evaluated is reported uncheckable, never
+      holding: no single record or slot, a record no sibling mints, a
+      record its sibling defines more than once (only the first
+      definition is loaded), a value the slot cannot hold (a list at a
+      single-valued slot), a defective declaration.
+- [x] Declaration defects are `empty-claim/invalid-declaration` load
+      warnings that `--strict` refuses, judged as a value claim's are
+      (`value_slot` is an unknown field here) plus a slot that also
+      carries `asserts_value`, and a schema declaring
+      empty claims with no `resolve_against` gets the note that nothing
+      verifies them; per-file `verify` reports them as
+      `empty-claim/unchecked`.
+- [x] The shipped skill documents the annotation's value shape and its
+      kinds (a test holds the skill to the kinds).
+
+**Notes:**
+- Value claims and empty claims share one check: resolving the record,
+  the slot, and `among`, and reading the sibling records. Each family
+  says only what an entry states and how a sibling record's values at
+  the slot are judged, so the two cannot drift apart on the shared
+  parts.
+- A record its sibling defines more than once leaves a claim of either
+  family uncheckable: the loader keeps the first definition and drops
+  the others' values, so a value another definition states would go
+  unseen, and an empty claim would hold on it.
+- Only the named slot is read on the sibling record, not the slots
+  specializing it through `is_a`. A slot-level `is_a` states a subset:
+  `verify` requires each value at a specializing slot to appear at the
+  parent slot too (`conformance/outside-specialized-slot`). So in a
+  sibling that verifies, the named slot holds every value, and a value
+  only at a specializing slot is that sibling's own conformance error.
 
 ---
 
