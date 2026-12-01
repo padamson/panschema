@@ -10,6 +10,9 @@ no-default-features = false
 feature-depth = 1
 
 [advisories]
+# Transitive unmaintained crates are reported too, not only the workspace's
+# own (cargo-deny 0.22 changed the default to "workspace").
+unmaintained = "all"
 # cargo-lockpatrol runs the advisory check and fails on an entry no tracked
 # Cargo.lock uses, so a stale ignore cannot outlive its crate.
 unused-ignored-advisory = "deny"
