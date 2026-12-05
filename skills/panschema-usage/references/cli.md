@@ -122,7 +122,10 @@ and stdout carries one JSON object per line and nothing else:
   `{"reason":"summary","entry":"bench","family":"value-claim","checked":4,"failed":1,"uncheckable":0}`.
   For `reference`, `checked` counts the references into a sibling's
   namespace, and `uncheckable` those in no covered namespace, counted only
-  where the entry sets `require_namespace_coverage`.
+  where the entry sets `require_namespace_coverage`. A claim family has a
+  summary only where the entry names `resolve_against` siblings; a claim
+  an entry without them fails (a record outside `among`) is a finding
+  line alone.
 - last, `{"reason":"verify-finished","success":false,"findings":5}`. A run
   that cannot finish (exit 2) writes none, so a stream without it is a run
   that did not finish.

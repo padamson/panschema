@@ -491,8 +491,8 @@ fn check_resolve_against(
                         kind: kind::CHECK_NO_RESOLVE_AGAINST,
                         message: format!(
                             "schema `{name}` declares {count} {} slot(s) (`{}`), but \
-                             [check.{name}] names no resolve_against siblings, so they are \
-                             not checked",
+                             [check.{name}] names no resolve_against siblings, so what they \
+                             claim of sibling records is not checked",
                             family.noun, family.annotation
                         ),
                     },
@@ -2344,12 +2344,15 @@ fn fetch_from_manifest() -> anyhow::Result<()> {
 /// `--strict` refuses (the shared load path already printed them), the
 /// instance-data violations across every dataset the entry declares, and
 /// its `[check.<name>]` policy problems. `verify` and `generate` both run
-/// this, so the build verb refuses what the check verb would.
+/// this, so the build verb refuses what the check verb would. `unchecked`
+/// is each dataset's claims that nothing checked because the entry names
+/// no `resolve_against` sibling, by file and family.
 struct EntryFindings {
     schema: panschema::diagnostics::StrictBlocking,
     violations: usize,
     problems: Vec<String>,
     datasets: Vec<(String, panschema::instances::InstanceSet)>,
+    unchecked: Vec<(String, panschema::diagnostics::UncheckedClaims)>,
 }
 
 /// Check one manifest entry, printing each finding as it goes. The
@@ -2380,13 +2383,25 @@ fn verify_entry(
         verbose,
     )
     .with_context(|| format!("schema `{name}`, check"))?;
-    let problems = check_resolve_against(name, data, resolved_manifest, schema, registry, reporter)
-        .with_context(|| format!("schema `{name}`, check"))?;
+    let mut problems =
+        check_resolve_against(name, data, resolved_manifest, schema, registry, reporter)
+            .with_context(|| format!("schema `{name}`, check"))?;
+    let (failed, unchecked) = entry_claims_without_siblings(
+        name,
+        resolved_manifest.manifest,
+        schema,
+        &datasets,
+        reporter,
+    )?;
+    if failed > 0 {
+        problems.push(format!("{failed} stated claim(s) do not hold"));
+    }
     Ok(EntryFindings {
         schema: panschema::diagnostics::strict_blocking(schema),
         violations,
         problems,
         datasets,
+        unchecked,
     })
 }
 
@@ -2473,18 +2488,15 @@ fn verify_manifest(
             reporter,
         )?;
         findings += entry.violations;
-        if named.is_some() {
-            problems.extend(claims_without_siblings(
-                name,
-                &manifest,
-                &schema,
-                &entry.datasets,
-                reporter,
-            )?);
-        } else {
+        if named.is_none() {
             findings += entry.schema.total();
         }
         problems.extend(entry.problems);
+        // Bare `verify` notes a schema's unchecked families once; a named
+        // file's claims never pass unread.
+        if named.is_some() {
+            problems.extend(warn_unchecked_claims(name, &entry.unchecked, reporter)?);
+        }
     }
     reporter.set_entry(None);
     let fails = strict && (findings > 0 || !problems.is_empty());
@@ -2542,12 +2554,7 @@ fn verify_datasets(
             }
             Err(v) => vec![*v],
         };
-        let file = if label_lines {
-            File::Named(&label)
-        } else {
-            File::Unnamed(&label)
-        };
-        reporter.findings(effect, file, &violations)?;
+        reporter.findings(effect, File::labeled(&label, label_lines), &violations)?;
         violation_count += violations.len();
     }
 
@@ -2569,21 +2576,29 @@ fn verify_datasets(
     Ok((violation_count, sets))
 }
 
-/// Note, per file and claim family, the claims the data states that the
-/// per-file form leaves unchecked: it reads no sibling graph, so a false
-/// claim would otherwise pass as conforming.
-fn report_unchecked_claims(
+/// Check the claims the data states as far as the per-file form can: it
+/// reads no sibling graph, so it fails a claim the file alone decides (a
+/// record outside `among`) and notes, per file and claim family, the
+/// claims it leaves unchecked, which would otherwise pass as conforming.
+/// Returns the number of failures.
+fn report_claims_without_siblings(
     schema: &panschema::linkml::SchemaDefinition,
     sets: &[(String, panschema::instances::InstanceSet)],
+    label_lines: bool,
     reporter: &mut Reporter,
-) -> std::io::Result<()> {
+) -> std::io::Result<usize> {
+    let mut failed = 0usize;
     let mut stating: Vec<&str> = Vec::new();
     for (label, set) in sets {
-        let unchecked = panschema::diagnostics::unchecked_claims(schema, set);
-        for family in &unchecked {
+        let found = panschema::diagnostics::claims_without_siblings(schema, set);
+        // Labeled as the file's conformance violations are.
+        let file = File::labeled(label, label_lines);
+        reporter.findings(Effect::Fails, file, &found.failures)?;
+        failed += found.failures.len();
+        for family in &found.unchecked {
             reporter.finding(Effect::Informs, File::Named(label), family)?;
         }
-        if !unchecked.is_empty() {
+        if !found.unchecked.is_empty() {
             stating.push(label);
         }
     }
@@ -2594,43 +2609,74 @@ fn report_unchecked_claims(
             stating.join(" --data ")
         );
     }
-    Ok(())
+    Ok(failed)
 }
 
-/// Under `--entry`, the claims the named files state that nothing checks
-/// because the entry names no `resolve_against` siblings. Each family
-/// warns per file, and the returned summary is what `--strict` refuses, so
-/// a file's claims never pass unread.
-fn claims_without_siblings(
+/// The claims an entry's datasets state when the entry names no
+/// `resolve_against` siblings, as far as a dataset alone decides them. A
+/// claim it fails (a record outside `among`) warns and is counted in the
+/// first return, which `--strict` refuses; the rest are returned by file
+/// and family, unreported. An entry with siblings returns nothing: its
+/// claims are checked whole against them.
+fn entry_claims_without_siblings(
     name: &str,
     manifest: &panschema::manifest::Manifest,
     schema: &panschema::linkml::SchemaDefinition,
     datasets: &[(String, panschema::instances::InstanceSet)],
     reporter: &mut Reporter,
-) -> std::io::Result<Option<String>> {
+) -> std::io::Result<(
+    usize,
+    Vec<(String, panschema::diagnostics::UncheckedClaims)>,
+)> {
     let has_siblings = manifest
         .check
         .get(name)
         .is_some_and(|check| !check.resolve_against.is_empty());
+    let mut failed = 0usize;
+    let mut unchecked = Vec::new();
     if has_siblings {
-        return Ok(None);
+        return Ok((failed, unchecked));
     }
-    let mut unread = 0usize;
     for (label, set) in datasets {
-        for family in panschema::diagnostics::unchecked_claims(schema, set) {
-            reporter.finding(
-                Effect::FailsUnderStrict,
-                File::Named(label),
-                &Text {
-                    kind: family.kind,
-                    message: format!(
-                        "{}: [check.{name}] names no resolve_against siblings",
-                        family.message()
-                    ),
-                },
-            )?;
-            unread += family.count;
-        }
+        let found = panschema::diagnostics::claims_without_siblings(schema, set);
+        reporter.findings(
+            Effect::FailsUnderStrict,
+            File::Named(label),
+            &found.failures,
+        )?;
+        failed += found.failures.len();
+        unchecked.extend(
+            found
+                .unchecked
+                .into_iter()
+                .map(|family| (label.clone(), family)),
+        );
+    }
+    Ok((failed, unchecked))
+}
+
+/// Warn, per file and family, of the claims `--entry` data states that
+/// nothing checked for want of a sibling, and return the summary `--strict`
+/// refuses.
+fn warn_unchecked_claims(
+    name: &str,
+    unchecked: &[(String, panschema::diagnostics::UncheckedClaims)],
+    reporter: &mut Reporter,
+) -> std::io::Result<Option<String>> {
+    let mut unread = 0usize;
+    for (label, family) in unchecked {
+        reporter.finding(
+            Effect::FailsUnderStrict,
+            File::Named(label),
+            &Text {
+                kind: family.kind,
+                message: format!(
+                    "{}: [check.{name}] names no resolve_against siblings",
+                    family.message()
+                ),
+            },
+        )?;
+        unread += family.count;
     }
     Ok((unread > 0).then(|| format!("{unread} claim(s) not checked for want of sibling graphs")))
 }
@@ -2667,7 +2713,8 @@ fn verify_data(
         reporter,
         verbose,
     )?;
-    report_unchecked_claims(&schema, &sets, reporter)?;
+    let violation_count =
+        violation_count + report_claims_without_siblings(&schema, &sets, label_lines, reporter)?;
     reporter.finish(violation_count == 0)?;
 
     if violation_count == 0 {

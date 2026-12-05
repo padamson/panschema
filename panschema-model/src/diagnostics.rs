@@ -2020,14 +2020,14 @@ pub struct SlotSemanticsFamily {
     pub sibling_check: Option<SiblingCheck>,
 }
 
-/// What a family checked against `resolve_against` siblings states: its
-/// two counts, and the kind it reports for claims left unchecked.
+/// What a family checked against `resolve_against` siblings states: how
+/// many slots declare it, what its check makes of a dataset with no
+/// sibling loaded, and the kind it reports for claims left unchecked.
 pub struct SiblingCheck {
     /// Slots declaring the family.
     pub declared: fn(&SchemaDefinition) -> usize,
-    /// Claims a dataset states: what the family's check reads when no
-    /// sibling is loaded, every claim then being uncheckable.
-    pub stated: fn(&SchemaDefinition, &crate::instances::InstanceSet) -> usize,
+    /// The family's check of a dataset with no sibling loaded.
+    pub without_siblings: fn(&SchemaDefinition, &crate::instances::InstanceSet) -> WithoutSiblings,
     /// The kind of the finding that reports stated claims left unchecked.
     pub unchecked_kind: &'static str,
 }
@@ -2045,14 +2045,16 @@ pub const SLOT_SEMANTICS_FAMILIES: &[SlotSemanticsFamily] = &[
         invalid_declaration_kind: kind::ABSENCE_CLAIM_INVALID_DECLARATION,
         sibling_check: Some(SiblingCheck {
             declared: |schema| absence_bindings(schema).len(),
-            stated: |schema, set| {
-                unverified_absences(
-                    schema,
-                    set,
-                    &absence_bindings(schema),
-                    &SiblingRecords::index(&[]),
+            without_siblings: |schema, set| {
+                WithoutSiblings::unchecked(
+                    unverified_absences(
+                        schema,
+                        set,
+                        &absence_bindings(schema),
+                        &SiblingRecords::index(&[]),
+                    )
+                    .read(),
                 )
-                .read()
             },
             unchecked_kind: kind::ABSENCE_CLAIM_UNCHECKED,
         }),
@@ -2081,7 +2083,9 @@ pub const SLOT_SEMANTICS_FAMILIES: &[SlotSemanticsFamily] = &[
         invalid_declaration_kind: kind::VERSION_PIN_INVALID_DECLARATION,
         sibling_check: Some(SiblingCheck {
             declared: |schema| version_bindings(schema).len(),
-            stated: |schema, set| version_pins(set, &version_bindings(schema), &[]).read(),
+            without_siblings: |schema, set| {
+                WithoutSiblings::unchecked(version_pins(set, &version_bindings(schema), &[]).read())
+            },
             unchecked_kind: kind::VERSION_PIN_UNCHECKED,
         }),
     },
@@ -2097,14 +2101,13 @@ pub const SLOT_SEMANTICS_FAMILIES: &[SlotSemanticsFamily] = &[
         invalid_declaration_kind: kind::VALUE_CLAIM_INVALID_DECLARATION,
         sibling_check: Some(SiblingCheck {
             declared: |schema| value_claim_bindings(schema).len(),
-            stated: |schema, set| {
-                value_claims(
+            without_siblings: |schema, set| {
+                WithoutSiblings::entry_claims(value_claims(
                     schema,
                     set,
                     &value_claim_bindings(schema),
                     &SiblingRecords::index(&[]),
-                )
-                .read()
+                ))
             },
             unchecked_kind: kind::VALUE_CLAIM_UNCHECKED,
         }),
@@ -2121,14 +2124,13 @@ pub const SLOT_SEMANTICS_FAMILIES: &[SlotSemanticsFamily] = &[
         invalid_declaration_kind: kind::EMPTY_CLAIM_INVALID_DECLARATION,
         sibling_check: Some(SiblingCheck {
             declared: |schema| empty_claim_bindings(schema).len(),
-            stated: |schema, set| {
-                empty_claims(
+            without_siblings: |schema, set| {
+                WithoutSiblings::entry_claims(empty_claims(
                     schema,
                     set,
                     &empty_claim_bindings(schema),
                     &SiblingRecords::index(&[]),
-                )
-                .read()
+                ))
             },
             unchecked_kind: kind::EMPTY_CLAIM_UNCHECKED,
         }),
@@ -2146,6 +2148,66 @@ pub const SLOT_SEMANTICS_FAMILIES: &[SlotSemanticsFamily] = &[
         sibling_check: None,
     },
 ];
+
+/// A claim a dataset alone fails, whichever family states it: the
+/// finding's kind, place, and sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimFailure {
+    pub kind: &'static str,
+    pub place: Option<String>,
+    pub message: String,
+}
+
+impl ClaimFailure {
+    fn of(finding: &impl Finding) -> Self {
+        ClaimFailure {
+            kind: finding.kind(),
+            place: finding.place().map(str::to_string),
+            message: finding.message(),
+        }
+    }
+}
+
+impl Finding for ClaimFailure {
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
+    fn place(&self) -> Option<&str> {
+        self.place.as_deref()
+    }
+    fn message(&self) -> String {
+        self.message.clone()
+    }
+}
+
+/// What one family's check makes of a dataset with no sibling loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithoutSiblings {
+    /// The claims the dataset alone fails: a record outside the claim's
+    /// `among` values.
+    pub failures: Vec<ClaimFailure>,
+    /// The claims the check could not decide.
+    pub unchecked: usize,
+}
+
+impl WithoutSiblings {
+    /// A family whose every claim needs a sibling graph.
+    fn unchecked(unchecked: usize) -> Self {
+        WithoutSiblings {
+            failures: Vec::new(),
+            unchecked,
+        }
+    }
+
+    /// An entry claim family, whose `among` part needs no sibling: a claim
+    /// failing it fails, and the rest are undecided.
+    fn entry_claims<F: Finding, U>(checked: EntryClaimVerification<F, U>) -> Self {
+        WithoutSiblings {
+            failures: checked.failures.iter().map(ClaimFailure::of).collect(),
+            unchecked: checked.uncheckable.len(),
+        }
+    }
+}
 
 /// Claims of one family a dataset states that a check reading no sibling
 /// graph leaves unchecked.
@@ -2176,24 +2238,37 @@ impl Finding for UncheckedClaims {
     }
 }
 
-/// Each sibling-checked family whose claims `set` states, with how many —
-/// what per-file `verify`, which loads no sibling, reads without checking.
-pub fn unchecked_claims(
+/// The claims `set` states, as a check that loads no sibling graph finds
+/// them: the ones the dataset alone fails, and each family's count of the
+/// rest, which it could not decide.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClaimsWithoutSiblings {
+    pub failures: Vec<ClaimFailure>,
+    pub unchecked: Vec<UncheckedClaims>,
+}
+
+/// Check the claims `set` states with no sibling loaded, as per-file
+/// `verify` does and a manifest entry naming no `resolve_against` sibling.
+pub fn claims_without_siblings(
     schema: &SchemaDefinition,
     set: &crate::instances::InstanceSet,
-) -> Vec<UncheckedClaims> {
-    SLOT_SEMANTICS_FAMILIES
-        .iter()
-        .filter_map(|family| {
-            let check = family.sibling_check.as_ref()?;
-            let count = (check.stated)(schema, set);
-            (count > 0).then_some(UncheckedClaims {
+) -> ClaimsWithoutSiblings {
+    let mut out = ClaimsWithoutSiblings::default();
+    for family in SLOT_SEMANTICS_FAMILIES {
+        let Some(check) = &family.sibling_check else {
+            continue;
+        };
+        let found = (check.without_siblings)(schema, set);
+        out.failures.extend(found.failures);
+        if found.unchecked > 0 {
+            out.unchecked.push(UncheckedClaims {
                 annotation: family.annotation,
-                count,
+                count: found.unchecked,
                 kind: check.unchecked_kind,
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    out
 }
 
 /// The declarations alone — the checker's half of [`version_declarations`].
@@ -3684,6 +3759,9 @@ fn entry_claims<C: EntryClaim>(
     use crate::instances::{Instance, InstanceValue, ScalarValue};
     use std::collections::BTreeSet;
 
+    if declarations.by_slot.is_empty() {
+        return Vec::new();
+    }
     let records: BTreeMap<&str, &Instance> = set
         .instances
         .iter()
@@ -7665,7 +7743,7 @@ classes:
     }
 
     #[test]
-    fn unchecked_claims_count_what_each_familys_check_reads() {
+    fn claims_without_siblings_fail_outside_among_and_count_the_rest() {
         let schema = parse(
             "id: https://example.org/b\nname: b\nclasses:\n  Bench:\n    tree_root: true\n    \
              slots: [id, target, target_version, questions, probes]\n  Question:\n    slots: [id, \
@@ -7684,21 +7762,44 @@ classes:
              uriorcurie}\n  slot: {range: string}\n  value: {range: string}\n  expected_values:\n    \
              range: ExpectedValue\n    multivalued: true\n    inlined_as_list: true\n    \
              annotations:\n      asserts_value:\n        value:\n          record_slot: record\n          \
-             slot_slot: slot\n          value_slot: value\n  empty_slots:\n    range: EmptySlot\n    \
+             slot_slot: slot\n          value_slot: value\n          among: unconnected\n  empty_slots:\n    range: EmptySlot\n    \
              multivalued: true\n    inlined_as_list: true\n    annotations:\n      asserts_empty:\n        \
-             value:\n          record_slot: record\n          slot_slot: slot\n",
+             value:\n          record_slot: record\n          slot_slot: slot\n          among: unconnected\n",
         );
         let data: serde_norway::Value = serde_norway::from_str(
             "id: b1\ntarget: cat\ntarget_version: [1.0.0, 2.0.0]\nprobes:\n  - {id: p1, scoped: \
              ['ex:d']}\nquestions:\n  - id: q1\n    unconnected: ['ex:a', 'ex:b']\n    \
-             unreferenced: ['ex:c']\n    scoped: ['ex:c']\n    expected_values:\n      - {record: \
+             unreferenced: ['ex:c']\n    scoped: ['ex:c']\n    empty_slots: [{record: 'ex:a', slot: s}]\n    \
+             expected_values:\n      - {record: \
              'ex:a', slot: s, value: v}\n      - {record: 'ex:b', slot: s, value: w}\n  - id: q2\n    \
              expected_values:\n      - {record: 'ex:a', slot: s, value: v}\n      - orphan\n  \
              - id: q3\n    empty_slots:\n      - {record: 'ex:a', slot: s}\n  - id: q5\n",
         )
         .expect("yaml");
         let set = crate::instances::InstanceSet::from_linkml_data(&schema, &data);
-        let unchecked = unchecked_claims(&schema, &set);
+        let found = claims_without_siblings(&schema, &set);
+        assert_eq!(
+            found
+                .failures
+                .iter()
+                .map(|f| (f.kind(), f.place()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("value-claim/not-among", Some("q2.expected_values[0]")),
+                ("empty-claim/not-among", Some("q3.empty_slots[0]")),
+            ],
+            "a claimed record outside the container's own `among` values fails with no \
+             sibling, in either family that declares one"
+        );
+        assert!(
+            found
+                .failures
+                .iter()
+                .all(|f| f.message().contains("`unconnected`")),
+            "a failure keeps the sentence naming the `among` slot; got: {:?}",
+            found.failures
+        );
+        let unchecked = found.unchecked;
         assert_eq!(
             unchecked
                 .iter()
@@ -7707,13 +7808,13 @@ classes:
             vec![
                 ("asserts_absence", 3, "absence-claim/unchecked", None),
                 ("records_version_of", 1, "version-pin/unchecked", None),
-                ("asserts_value", 4, "value-claim/unchecked", None),
+                ("asserts_value", 3, "value-claim/unchecked", None),
                 ("asserts_empty", 1, "empty-claim/unchecked", None),
             ],
             "an absence claim and a pin count once per record and slot however many values \
              they list, and a class-scoped claim only on the class it governs; a value claim \
              counts each entry, one that names no record included; a record stating nothing \
-             counts nothing"
+             counts nothing, and a claim already failed is not counted"
         );
 
         let sentence = unchecked[0].message();
@@ -7726,13 +7827,14 @@ classes:
 
         let silent: serde_norway::Value =
             serde_norway::from_str("id: b2\nquestions:\n  - id: q4\n").expect("yaml");
+        let silent = claims_without_siblings(
+            &schema,
+            &crate::instances::InstanceSet::from_linkml_data(&schema, &silent),
+        );
         assert_eq!(
-            unchecked_claims(
-                &schema,
-                &crate::instances::InstanceSet::from_linkml_data(&schema, &silent)
-            ),
-            vec![],
-            "a dataset stating no claim has nothing unchecked"
+            (silent.failures.len(), silent.unchecked),
+            (0, vec![]),
+            "a dataset stating no claim has nothing failed or unchecked"
         );
     }
 

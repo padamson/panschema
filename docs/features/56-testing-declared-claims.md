@@ -30,7 +30,7 @@ The fixture script then decides pass or fail by matching message text, so reword
 
 **Acceptance Criteria:**
 - [x] `verify --schema S --data F` on data that states claims of a family the schema declares (`asserts_value`, `asserts_absence`, `records_version_of`) prints one note per family and file giving how many claims the file states, then one hint naming the manifest form that checks them (`verify --entry`), with the files to pass it.
-- [x] The count is every claim bare `verify` reads in the file, the ones it evaluates and the ones it reports uncheckable together: value claims count entries, absence claims and version pins count records.
+- [x] The count is every claim bare `verify` reads in the file, the ones it evaluates and the ones it reports uncheckable together, less the ones the file alone fails (Slice 5): value claims count entries, absence claims and version pins count records.
 - [x] Data that declares a claim slot but states no claim, and a schema that declares none, print no such note.
 - [x] The note does not change the outcome: data that conforms still prints "conforms" and exits 0.
 
@@ -56,7 +56,8 @@ The fixture script then decides pass or fail by matching message text, so reword
 
 **Notes:**
 - Other entries are not checked, so a fixture's result holds only its own findings.
-- Every `[schemas]` entry is still resolved, as in each manifest-driven command, and each run loads the siblings again. A suite that runs one process per fixture pays that per fixture; Slice 3's per-file findings let it name every fixture in one run.
+- Every `[schemas]` entry is still resolved, as in each manifest-driven command, and each run loads the siblings again. A suite that runs one process per fixture pays that per fixture.
+- One run can name several fixtures, and each finding names its file (Slice 3), but the files are read as one entry's datasets: fixtures that reuse an id raise a `dataset/iri-collision` note for each shared IRI, which names no file. A suite whose fixtures reuse ids, as must-fail fixtures copied from one must-pass file do, runs one process per fixture or ignores those notes.
 
 ---
 
@@ -106,6 +107,23 @@ The fixture script then decides pass or fail by matching message text, so reword
 
 ---
 
+### Slice 5: A claim's `among` is checked without a sibling
+
+**Status:** Completed
+
+**User Value:** A consumer who validates a file without the graph its claims name still learns that a claim is about a record outside the containing record's own values, as they do for the same rule written through a slot's `is_a`.
+
+**Acceptance Criteria:**
+- [x] Per-file `verify` reports an `asserts_value` or `asserts_empty` claim whose record is not among the containing record's `among` values (or a slot specializing it) as an error of the kind the manifest form gives it (`value-claim/not-among`, `empty-claim/not-among`), and exits 1.
+- [x] A claim that fails so is not also counted in the family's unchecked note; the note counts only the claims the check could not decide.
+- [x] A manifest entry naming no `resolve_against` sibling reports the same failure, in bare `verify` and under `--entry`, warning and failing `--strict` as its other findings do, and `generate --strict` refuses the entry as `verify --strict` does.
+- [x] An entry that names siblings reports it once, from the cross-graph check, as before.
+
+**Notes:**
+- The per-file check is the cross-graph check run with no sibling loaded: `among` is the one part it can decide, and a claim failing it fails whatever the rest would find, as the manifest form already rules.
+
+---
+
 ## Slice Priority and Dependencies
 
 | Slice | Priority | Depends On | Status |
@@ -114,6 +132,7 @@ The fixture script then decides pass or fail by matching message text, so reword
 | Slice 2 | Must Have | None | Completed |
 | Slice 3 | Must Have | None | Completed |
 | Slice 4 | Must Have | Slice 3 | Completed |
+| Slice 5 | Should Have | Slice 1 | Completed |
 
 ---
 

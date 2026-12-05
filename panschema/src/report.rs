@@ -81,6 +81,15 @@ pub enum File<'a> {
 }
 
 impl<'a> File<'a> {
+    /// `path`, named on the human line when `named`.
+    pub fn labeled(path: &'a str, named: bool) -> Self {
+        if named {
+            File::Named(path)
+        } else {
+            File::Unnamed(path)
+        }
+    }
+
     fn path(self) -> Option<&'a str> {
         match self {
             File::Named(path) | File::Unnamed(path) => Some(path),

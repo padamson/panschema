@@ -4124,6 +4124,44 @@ resolve_against = ["catalog"]
         "the human lines on stderr are the same in either format"
     );
 
+    // `among` names the containing record's own values, which the file
+    // holds, so a claimed record outside them fails without a sibling.
+    let outside = bench_data("gold").replace("record: cat:aws", "record: cat:silent");
+    fs::write(consumer.join("bench-outside.yaml"), &outside).unwrap();
+    let outside_json = run_in(
+        consumer,
+        &[
+            "verify",
+            "--schema",
+            "bench-pkg/bench.yaml",
+            "--data",
+            "bench-outside.yaml",
+            "--message-format",
+            "json",
+        ],
+    );
+    let lines = json_lines(&outside_json);
+    assert_eq!(
+        (
+            outside_json.status.code(),
+            kinds_and_levels(&lines),
+            lines.last()
+        ),
+        (
+            FOUND,
+            vec![
+                ("value-claim/not-among".to_string(), "error".to_string()),
+                ("absence-claim/unchecked".to_string(), "note".to_string()),
+                ("version-pin/unchecked".to_string(), "note".to_string()),
+            ],
+            Some(
+                &serde_json::json!({"reason": "verify-finished", "success": false, "findings": 3})
+            )
+        ),
+        "the claim outside `among` fails per-file, and is not also counted unchecked; \
+         got:\n{lines:#?}"
+    );
+
     // `--entry` checks named files as one entry's data against the
     // manifest's siblings. The entry's generated and check-only data and
     // the catalog all carry a finding here, so a pass means none was read
@@ -4603,11 +4641,117 @@ resolve_against = ["catalog"]
             "a named file stating no claim has nothing unread; got:\n{}",
             String::from_utf8_lossy(&states_nothing.stderr)
         );
+        let outside = fs::read_to_string(consumer.join("bench-outside.yaml")).unwrap();
+        fs::write(fixtures.join("outside.yaml"), &outside).unwrap();
+        let named_outside = verify(
+            consumer,
+            &[
+                "--entry",
+                "bench",
+                "--data",
+                "fixtures/outside.yaml",
+                "--message-format",
+                "json",
+            ],
+        );
+        let found = kinds_and_levels(&json_lines(&named_outside));
+        assert_eq!(
+            (
+                named_outside.status.code(),
+                found
+                    .iter()
+                    .filter(|(kind, level)| kind == "value-claim/not-among" && level == "warning")
+                    .count(),
+                found
+                    .iter()
+                    .any(|(kind, _)| kind == "value-claim/unchecked"),
+            ),
+            (Some(0), 1, false),
+            "with no sibling, a claim outside `among` warns once and is not unread; \
+             got:\n{found:#?}"
+        );
+        let strict_outside = verify(
+            consumer,
+            &[
+                "--entry",
+                "bench",
+                "--data",
+                "fixtures/outside.yaml",
+                "--strict",
+            ],
+        );
+        let stderr = String::from_utf8_lossy(&strict_outside.stderr);
+        assert_eq!(
+            (
+                strict_outside.status.code(),
+                stderr.contains("1 stated claim(s) do not hold; 3 claim(s) not checked"),
+                stderr.contains("conformance finding(s)"),
+            ),
+            (FOUND, true, false),
+            "and --strict fails on it as a claim, not as a conformance finding; got:\n{stderr}"
+        );
+        fs::write(consumer.join("bench-data.yaml"), &outside).unwrap();
+        let bare_outside = verify(consumer, &["--strict", "--message-format", "json"]);
+        let bench_kinds: Vec<(String, String)> = json_lines(&bare_outside)
+            .into_iter()
+            .filter(|line| {
+                line["reason"] == "finding"
+                    && line["entry"] == "bench"
+                    && line["file"]
+                        .as_str()
+                        .is_some_and(|file| file.ends_with("bench-data.yaml"))
+            })
+            .map(|line| {
+                (
+                    line["kind"].as_str().unwrap_or_default().to_string(),
+                    line["level"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            (bare_outside.status.code(), bench_kinds),
+            (
+                FOUND,
+                vec![("value-claim/not-among".to_string(), "error".to_string())]
+            ),
+            "bare verify with no sibling fails a declared dataset's claim outside `among`"
+        );
+        let generated = run(&["--strict"]);
+        let stderr = String::from_utf8_lossy(&generated.stderr);
+        assert_eq!(
+            (
+                generated.status.code(),
+                stderr.contains("value claim `q1.expected_values[0]`"),
+                stderr.contains("schema `bench`, check: 1 stated claim(s) do not hold"),
+            ),
+            (FOUND, true, true),
+            "generate --strict refuses the claim verify --strict refuses; got:\n{stderr}"
+        );
+        fs::write(consumer.join("bench-data.yaml"), bench_data("silver")).unwrap();
         fs::write(
             consumer.join("panschema.toml"),
             format!("{manifest}instances = [\"bench-extra.yaml\"]\n"),
         )
         .unwrap();
+        let with_siblings = kinds_and_levels(&json_lines(&verify(
+            consumer,
+            &[
+                "--entry",
+                "bench",
+                "--data",
+                "fixtures/outside.yaml",
+                "--message-format",
+                "json",
+            ],
+        )));
+        assert_eq!(
+            with_siblings
+                .iter()
+                .filter(|(kind, _)| kind == "value-claim/not-among")
+                .count(),
+            1,
+            "with siblings the cross-graph check alone reports it; got:\n{with_siblings:#?}"
+        );
 
         for (args, refused, named) in [
             (
