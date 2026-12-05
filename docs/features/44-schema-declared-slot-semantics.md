@@ -468,6 +468,10 @@ RDF must carry them (see Open Questions for the vocabulary).
       neither bounds nor hides the outer bound.
 - [x] No record setting the bounding slot above a held record means no
       finding for it, however many values it holds.
+- [x] A bound outside the `minimum_value` or `maximum_value` its
+      record's class gives the bounding slot draws the conformance
+      finding for that value and no `count-bound/exceeded` finding, from
+      it or from an outer bound in its place.
 - [x] Declaration defects are load warnings of kind
       `count-bound/invalid-declaration` that `--strict` refuses: a value
       that is not a mapping, a missing, non-string, or unknown field, a
@@ -486,10 +490,14 @@ RDF must carry them (see Open Questions for the vocabulary).
 - A bound whose value is not an integer is a conformance finding at
   the bounding slot already (`conformance/scalar-kind-outside-range`)
   and bounds nothing; it is still the nearest, so no outer bound reaches
-  past it.
+  past it. A bound outside the slot's value range
+  (`conformance/below-minimum`, `conformance/above-maximum`) is treated
+  the same way. Only the slot's own range, as the record's class induces
+  it, is read: a bound a class rule's `slot_conditions` rejects still
+  bounds, since a rule's range holds only where its preconditions do.
 - Only records whose class carries the counted slot (or a slot
-  specializing it) are counted, so a negative bound is exceeded by each
-  of those and by nothing else.
+  specializing it) are counted, so a negative bound the slot's range
+  admits is exceeded by each of those and by nothing else.
 - Defects in a declaration are judged only on the classes it governs: a
   declaration in one class's `slot_usage` says nothing about another
   class carrying the same slot.

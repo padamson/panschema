@@ -3146,7 +3146,11 @@ pub fn count_bounds_exceeded(
             }
         }
     }
+    // Each class's effective slots, resolved once.
+    let mut resolved: BTreeMap<&str, BTreeMap<String, crate::linkml::SlotDefinition>> =
+        BTreeMap::new();
     let mut families: BTreeMap<(&str, &str), BTreeSet<String>> = BTreeMap::new();
+    let records = set.checked_records().count();
     let mut out = Vec::new();
     for record in set.checked_records() {
         let Some(class_name) = record.types.first() else {
@@ -3163,7 +3167,7 @@ pub fn count_bounds_exceeded(
                 .get(r.id.as_str())
                 .and_then(|id| by_id.get(id).copied())
         })
-        .take(set.checked_records().count())
+        .take(records)
         .collect();
         for bounding_slot in bindings.by_slot.keys() {
             let mut setters = chain.iter().filter_map(|r| {
@@ -3182,11 +3186,34 @@ pub fn count_bounds_exceeded(
                 [InstanceValue::Scalar(ScalarValue::Integer(n))] => *n,
                 _ => continue,
             };
+            // A bound outside its slot's value range is conformance's
+            // finding, and like a bound that is no integer, bounds nothing.
+            let Some(setter_class) = setter.types.first() else {
+                continue;
+            };
+            let setter_slots = resolved.entry(setter_class.as_str()).or_insert_with(|| {
+                schema
+                    .classes
+                    .get(setter_class)
+                    .map(|class| crate::linkml_resolve::resolve_effective_slots(class, schema))
+                    .unwrap_or_default()
+            });
+            if let Some(def) = setter_slots.get(bounding_slot)
+                && crate::validate::outside_value_range(
+                    def.minimum_value,
+                    def.maximum_value,
+                    bound as f64,
+                ) != (None, None)
+            {
+                continue;
+            }
             let family = families
                 .entry((class_name.as_str(), counted_slot.as_str()))
                 .or_insert_with(|| {
-                    let resolved = crate::linkml_resolve::resolve_effective_slots(class, schema);
-                    among_family(schema, &resolved, counted_slot)
+                    let slots = resolved.entry(class_name.as_str()).or_insert_with(|| {
+                        crate::linkml_resolve::resolve_effective_slots(class, schema)
+                    });
+                    among_family(schema, slots, counted_slot)
                 });
             if family.is_empty() {
                 continue;
@@ -8374,6 +8401,63 @@ classes:
             ),
             vec![],
             "a bin's own unusable bound is the nearest, so the shelf's does not reach it"
+        );
+    }
+
+    // Conformance already reports such a value; counting by it too made
+    // one fault two findings.
+    #[test]
+    fn a_bound_outside_its_slots_value_range_is_unusable() {
+        let schema = parse(
+            &SHELF
+                .replace(
+                    "    range: integer\n    annotations:",
+                    "    range: integer\n    minimum_value: 1\n    annotations:",
+                )
+                .replace(
+                    "  Drawer:\n",
+                    "    slot_usage:\n      capacity: {maximum_value: 3}\n  Drawer:\n",
+                ),
+        );
+        let out_of_range = "id: s1\ncapacity: 0\nbins:\n  - {id: b1, items: [a]}\n  - {id: b2, \
+                            capacity: 4, items: [a, b, c, d, e]}\n  - {id: b3, capacity: 3, \
+                            items: [a, b, c, d]}\n";
+        assert_eq!(
+            exceeded_in(&schema, out_of_range),
+            vec![exceeded("b3", "Bin", 4, 3, "b3")],
+            "a bound below the minimum or above the maximum bounds nothing; one at the \
+             maximum still counts"
+        );
+        let data: serde_norway::Value = serde_norway::from_str(out_of_range).expect("yaml");
+        let set = crate::instances::InstanceSet::from_linkml_data(&schema, &data);
+        let mut reported: Vec<(String, &str)> = crate::validate::validate_instances(&schema, &set)
+            .iter()
+            .map(|v| (v.place().unwrap_or_default().to_string(), v.kind()))
+            .collect();
+        reported.sort();
+        assert_eq!(
+            reported,
+            vec![
+                ("b2".to_string(), "conformance/above-maximum"),
+                ("b3".to_string(), "count-bound/exceeded"),
+                ("s1".to_string(), "conformance/below-minimum"),
+            ],
+            "each unusable bound is reported once, as a value outside its range"
+        );
+        assert_eq!(
+            exceeded_in(
+                &schema,
+                "id: s1\ncapacity: 4\nbins:\n  - {id: b1, items: [a, b, c, d, e]}\n  - {id: \
+                 b2, capacity: 5, items: [a, b, c, d, e, f]}\n  - {id: b4, capacity: 1, items: \
+                 [a, b]}\n"
+            ),
+            vec![
+                exceeded("b1", "Bin", 5, 4, "s1"),
+                exceeded("b4", "Bin", 2, 1, "b4")
+            ],
+            "the value range is the bounding record's: a shelf's 4 is usable though a bin's \
+             would not be; a bin's unusable 5 shadows the shelf's 4; a bound at the minimum \
+             counts"
         );
     }
 

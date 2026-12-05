@@ -880,9 +880,9 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
                 if has_bound {
                     match numeric(scalar) {
                         Some(n) => {
-                            if let Some(minimum) = slot.minimum_value
-                                && n < minimum
-                            {
+                            let (below, above) =
+                                outside_value_range(slot.minimum_value, slot.maximum_value, n);
+                            if let Some(minimum) = below {
                                 let (class, slot) = here();
                                 push(ViolationKind::BelowMinimum {
                                     class,
@@ -891,9 +891,7 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
                                     minimum,
                                 });
                             }
-                            if let Some(maximum) = slot.maximum_value
-                                && n > maximum
-                            {
+                            if let Some(maximum) = above {
                                 let (class, slot) = here();
                                 push(ViolationKind::AboveMaximum {
                                     class,
@@ -1321,17 +1319,14 @@ fn slot_condition_failure(
                     value: scalar.clone(),
                 });
             };
-            if let Some(min) = cond.minimum_value
-                && n < min
-            {
+            let (below, above) = outside_value_range(cond.minimum_value, cond.maximum_value, n);
+            if let Some(min) = below {
                 return Some(SlotConditionFailure::BelowMinimum {
                     value: n,
                     minimum: min,
                 });
             }
-            if let Some(max) = cond.maximum_value
-                && n > max
-            {
+            if let Some(max) = above {
                 return Some(SlotConditionFailure::AboveMaximum {
                     value: n,
                     maximum: max,
@@ -1416,6 +1411,16 @@ fn scalar_display_eq(scalar: &ScalarValue, want: &str) -> bool {
         ScalarValue::String(text) => text == want,
         other => scalar_to_display(other) == want,
     }
+}
+
+/// The bounds `n` breaks: the `minimum` it falls below and the `maximum`
+/// it rises above, each inclusive.
+pub(crate) fn outside_value_range(
+    minimum: Option<f64>,
+    maximum: Option<f64>,
+    n: f64,
+) -> (Option<f64>, Option<f64>) {
+    (minimum.filter(|&m| n < m), maximum.filter(|&m| n > m))
 }
 
 /// The numeric value of a scalar for bound-checking, or `None` for a
