@@ -25,7 +25,16 @@
 //! CI's lint job stubs the pkg/ files with empty placeholders, which
 //! satisfy `include_bytes!` for type-checking without needing
 //! wasm-pack on the lint runner.
+//!
+//! It also stamps the build id `--version` prints; see
+//! `emit_build_version`.
 
+#[path = "build/build_id.rs"]
+mod build_id;
+#[path = "src/git_location.rs"]
+mod git_location;
+
+use build_id::Source;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -109,70 +118,172 @@ fn wasm_pack_available() -> bool {
 }
 
 /// Emit `PANSCHEMA_VERSION`: the crate version, plus the commit for builds
-/// that aren't a tagged release.
+/// that aren't the release.
 ///
 /// Without this, a binary built from `main` and a binary from the last
 /// release both report the crate version, so `--version` can't tell a
-/// consumer which code they have — and "build from `main` to get the fix" is
-/// unverifiable advice. Three cases:
-///
-/// - **No git** (a crates.io or tarball install): the crate version alone.
-///   Released artifacts must not carry a commit they can't reproduce.
-/// - **HEAD is exactly `v<version>`**: also the crate version alone — that
-///   *is* the release, however it was built.
-/// - **Anything else**: `<version> (<short sha>)`.
-///
-/// The commit is baked at compile time, so the rerun triggers below decide
-/// how fresh it is: `.git/HEAD` covers checkouts and branch switches, the
-/// resolved ref file covers commits on the current branch. A dirty-tree
-/// marker is deliberately omitted — nothing here re-runs on an uncommitted
-/// edit, so it would be wrong as often as right, and a confidently wrong
-/// build id is worse than none.
+/// consumer which code they have, and "build from `main` to get the fix" is
+/// unverifiable advice. `build_id::build_id` decides the string; this reads
+/// git for it.
 fn emit_build_version() {
-    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
-    let build_id = match git_short_sha() {
-        Some(sha) if !at_release_tag(&version) => format!("{version} ({sha})"),
-        _ => version,
-    };
-    println!("cargo:rustc-env=PANSCHEMA_VERSION={build_id}");
+    let version = env!("CARGO_PKG_VERSION");
 
-    let git_dir = Path::new("../.git");
-    if !git_dir.exists() {
+    // A packaged copy (crates.io, an unpacked tarball) carries cargo's
+    // `.cargo_vcs_info.json`. Other than that, only this crate's own
+    // checkout, whose root is the workspace above the member (`.git` is a
+    // file in a worktree): git run from anywhere else would walk up to
+    // whatever repository is around it, a home directory under git or a
+    // project that vendors it, and report that one's HEAD.
+    if Path::new(".cargo_vcs_info.json").exists() {
+        emit_version(version, &Source::Packaged);
         return;
     }
-    println!("cargo:rerun-if-changed=../.git/HEAD");
-    // `.git/HEAD` only changes when the checkout moves; the branch's ref file
-    // is what changes on commit. Absent when refs are packed, which just
-    // means the sha can lag until the next checkout.
-    if let Ok(head) = std::fs::read_to_string(git_dir.join("HEAD"))
-        && let Some(reference) = head.strip_prefix("ref: ")
-        && git_dir.join(reference.trim()).exists()
+    if !Path::new("../.git").exists() {
+        emit_version(version, &Source::Unknown);
+        return;
+    }
+
+    // Ahead of everything that can fail: a build that could not read git
+    // has to run again once it can, to name its commit.
+    watch_refs(version);
+    for source in build_id::SOURCES
+        .iter()
+        .filter(|path| Path::new(path).exists())
     {
-        println!("cargo:rerun-if-changed=../.git/{}", reference.trim());
+        println!("cargo:rerun-if-changed={source}");
+    }
+
+    let (Some(head), Some(sha)) = (
+        git(&["rev-parse", "HEAD"]),
+        git(&["rev-parse", "--short", "HEAD"]),
+    ) else {
+        println!(
+            "cargo:warning=git could not read HEAD in this checkout; --version says the commit is unknown"
+        );
+        emit_version(version, &Source::Unknown);
+        return;
+    };
+
+    // `--no-optional-locks`: a build must not take the index lock from a
+    // git command the user is running. Untracked files count, so staging a
+    // new one, which changes no watched path, does not change the answer.
+    let mut status = vec![
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+        "--",
+    ];
+    status.extend(build_id::SOURCES);
+    let dirty = match git(&status) {
+        Some(changes) => !changes.is_empty(),
+        // Not knowing is not clean: a clean mark could pass for the release.
+        None => {
+            println!(
+                "cargo:warning=git could not compare the sources with HEAD; --version marks the build -dirty"
+            );
+            true
+        }
+    };
+
+    // `for-each-ref`, not `git tag`: with `column.ui=always`, `git tag`
+    // prints several tags to a line even into a pipe.
+    //
+    // A failed query is not "no tags": on the release commit it would print
+    // a sha. Keep the sha, which cannot pass for a release, and say so.
+    let tags = git(&[
+        "for-each-ref",
+        "--points-at",
+        "HEAD",
+        "--format=%(refname)",
+        "refs/tags",
+    ])
+    .unwrap_or_else(|| {
+        println!("cargo:warning=git could not list the tags at HEAD; --version names the commit");
+        String::new()
+    });
+    let origin = local_origin_refs();
+    let refs: Vec<&str> = tags
+        .lines()
+        .chain(build_id::refs_at(&origin, &head))
+        .collect();
+    emit_version(
+        version,
+        &Source::Commit {
+            sha: &sha,
+            dirty,
+            refs: &refs,
+        },
+    );
+}
+
+fn emit_version(version: &str, source: &Source) {
+    println!(
+        "cargo:rustc-env=PANSCHEMA_VERSION={}",
+        build_id::build_id(version, source)
+    );
+}
+
+/// The refs of `origin`, as `git ls-remote` lists them, in cargo's
+/// checkout of a git dependency (marked by `.cargo-ok`). cargo clones it
+/// from its own copy on this machine, which holds the tag it was asked for;
+/// the checkout does not. Empty anywhere else, where `origin` may be a
+/// network call away.
+fn local_origin_refs() -> String {
+    if !Path::new("../.cargo-ok").exists() {
+        return String::new();
+    }
+    git(&["remote", "get-url", "origin"])
+        .and_then(|url| git(&["ls-remote", &url]))
+        .unwrap_or_default()
+}
+
+/// Re-run when the answer can have changed: a checkout (HEAD), a commit on
+/// the checked-out branch, the release tag arriving or going, and a repack
+/// (`packed-refs`, or `reftable` in a repo that uses that format). Which
+/// paths stand for those is `build_id::ref_watches`'s decision.
+fn watch_refs(version: &str) {
+    // Empty on a detached HEAD, where a commit rewrites HEAD itself.
+    let branch = git(&["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
+    let query = build_id::ref_query(version, &branch);
+    let query: Vec<&str> = query.iter().map(String::as_str).collect();
+    let resolved = git(&query).unwrap_or_default();
+    let resolved: Vec<&str> = resolved.lines().collect();
+    match build_id::ref_watches(&resolved, |path| Path::new(path).exists()) {
+        Some(paths) => {
+            for path in paths {
+                println!("cargo:rerun-if-changed={path}");
+            }
+        }
+        // git cannot run here at all (not on PATH, or it refuses the
+        // checkout), so the build says the commit is unknown, which cannot
+        // pass for the release. Watching HEAD tries again at the next
+        // checkout without recompiling the crate on every build.
+        None => {
+            let head = if Path::new("../.git/HEAD").exists() {
+                "../.git/HEAD"
+            } else {
+                "../.git"
+            };
+            println!("cargo:rerun-if-changed={head}");
+        }
     }
 }
 
-fn git_short_sha() -> Option<String> {
-    let out = Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let sha = String::from_utf8(out.stdout).ok()?.trim().to_string();
-    (!sha.is_empty()).then_some(sha)
-}
-
-/// Whether HEAD carries the tag this crate version would be released as.
-fn at_release_tag(version: &str) -> bool {
-    Command::new("git")
-        .args(["describe", "--exact-match", "--tags", "HEAD"])
+/// Trimmed stdout of a git command that succeeded, empty when it printed
+/// nothing; `None` when it failed.
+///
+/// The variables that name a repository are cleared, so git reads this
+/// checkout even when cargo runs from a git hook in another one, which
+/// exports `GIT_DIR`.
+fn git(args: &[&str]) -> Option<String> {
+    let mut git = Command::new("git");
+    git_location::clear_git_location(&mut git);
+    let out = git
+        .args(args)
         .stderr(Stdio::null())
         .output()
         .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .is_some_and(|tag| tag.trim() == format!("v{version}"))
+        .filter(|o| o.status.success())?;
+    Some(String::from_utf8(out.stdout).ok()?.trim().to_string())
 }

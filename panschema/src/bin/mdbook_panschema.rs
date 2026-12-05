@@ -13,7 +13,7 @@ use panschema::mdbook::{InstallReport, run};
 #[derive(Parser)]
 #[command(
     name = "mdbook-panschema",
-    version,
+    version = env!("PANSCHEMA_VERSION"),
     about,
     after_help = "Exit status: 0 when the command did what it was asked, 2 when it could not run."
 )]

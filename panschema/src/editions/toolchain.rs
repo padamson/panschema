@@ -200,7 +200,7 @@ impl ProcessRunner {
     fn command(invocation: &Invocation) -> Result<Command, String> {
         let program = invocation.program.display();
         let mut command = Command::new(&invocation.program);
-        crate::publish::clear_git_location(&mut command);
+        crate::git_location::clear_git_location(&mut command);
         command.args(&invocation.args);
         if let Some(cwd) = &invocation.cwd {
             command.current_dir(cwd);

@@ -191,6 +191,27 @@ jobs:
       if: runner.os == 'Linux'
       run: scripts/smoke-test-binary.sh target/${{ matrix.target }}/release/panschema
 
+    # build.rs prints the bare version only when it sees the release tag at
+    # HEAD and no edits to the sources. The test job checks a debug build at
+    # the tag; this checks the release binaries this job ships, on each
+    # runner's own git and checkout settings. The x86_64 macOS binary is
+    # skipped: its arm64 runner could run it only through Rosetta, which the
+    # image need not have.
+    - name: Check the release binaries report the bare version
+      if: matrix.target != 'x86_64-apple-darwin'
+      shell: bash
+      run: |
+        version=${GITHUB_REF#refs/tags/v}
+        ext=""
+        if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
+        for bin in panschema mdbook-panschema; do
+          got=$("target/${{ matrix.target }}/release/$bin$ext" --version)
+          if [ "$got" != "$bin $version" ]; then
+            echo "::error::$bin --version printed '$got', expected '$bin $version'"
+            exit 1
+          fi
+        done
+
     - name: Create archive (Unix)
       if: matrix.os != 'windows-latest'
       shell: bash

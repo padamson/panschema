@@ -6,6 +6,7 @@
 pub mod cache;
 pub mod casing;
 pub mod editions;
+mod git_location;
 pub mod graph_writer;
 pub mod html_writer;
 pub mod io;
