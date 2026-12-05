@@ -71,6 +71,17 @@ precedence, which takes each field from the first ancestor in that order
 that sets it.
 
 ```bash
+uv run --project conformance conformance/probe_slot_usage_value_range.py
+```
+
+The slot-usage value-range probe narrows a shared integer slot's
+`minimum_value` and `maximum_value` in two classes' `slot_usage`, tries to
+widen them in two more, and prints the range `induced_slot` gives each
+class and the validator's verdicts; it is the evidence that a class's
+`slot_usage` can tighten the value range `verify` enforces on its records
+and cannot loosen it.
+
+```bash
 uv run --project conformance conformance/probe_mixin_flag.py
 ```
 

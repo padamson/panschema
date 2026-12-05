@@ -127,7 +127,8 @@ impl ResolvedSlot {
 /// [`class_ancestors`] order, else the top-level definition, and each
 /// field takes the value of the first ancestor in that order whose
 /// `slot_usage` sets it, so a mixin's refinement outranks the `is_a`
-/// parent's.
+/// parent's. A value range is the exception: `minimum_value` and
+/// `maximum_value` each take the tightest bound any of them states.
 pub fn resolve_effective_slots(
     class: &ClassDefinition,
     schema: &SchemaDefinition,
@@ -746,6 +747,16 @@ fn merge_slot_override(target: &mut SlotDefinition, source: &SlotDefinition) {
     merge_opt!(is_a);
     merge_opt_copy!(minimum_cardinality);
     merge_opt_copy!(maximum_cardinality);
+    // LinkML combines a value range across the layers, so a `slot_usage`
+    // can tighten a bound and never loosen it.
+    let tighter = |inherited: Option<f64>, stated: Option<f64>, pick: fn(f64, f64) -> f64| match (
+        inherited, stated,
+    ) {
+        (Some(inherited), Some(stated)) => Some(pick(inherited, stated)),
+        (inherited, stated) => inherited.or(stated),
+    };
+    target.minimum_value = tighter(target.minimum_value, source.minimum_value, f64::max);
+    target.maximum_value = tighter(target.maximum_value, source.maximum_value, f64::min);
     merge_opt_copy!(inlined);
     merge_opt_copy!(inlined_as_list);
 
@@ -2075,6 +2086,38 @@ mod tests {
         let other = resolve_effective_slots(&schema.classes["Other"], &schema);
         assert_eq!(other["things"].inlined, Some(false));
         assert_eq!(other["things"].inlined_as_list, None);
+    }
+
+    /// LinkML's `induced_slot` lets `slot_usage` tighten a value range and
+    /// never loosen it (`conformance/probe_slot_usage_value_range.py`).
+    #[test]
+    fn slot_usage_tightens_the_value_range_of_the_shared_slot() {
+        let schema: SchemaDefinition = serde_norway::from_str(
+            "id: https://example.org/v\nname: v\nclasses:\n  Shelf:\n    slots: [capacity]\n  \
+             Bin:\n    slots: [capacity]\n    slot_usage:\n      capacity: {maximum_value: 3}\n  \
+             Drawer:\n    slots: [capacity]\n    slot_usage:\n      capacity: {minimum_value: 2}\n  \
+             Crate:\n    slots: [capacity]\n    slot_usage:\n      capacity: {minimum_value: 0}\n  \
+             Tray:\n    is_a: Bin\n    slot_usage:\n      capacity: {maximum_value: 5}\n  \
+             Lid:\n    is_a: Bin\n    slot_usage:\n      capacity: {maximum_value: 2}\n\
+             slots:\n  capacity: {range: integer, minimum_value: 1}\n",
+        )
+        .expect("schema");
+        let range = |class: &str| {
+            let slot = &resolve_effective_slots(&schema.classes[class], &schema)["capacity"];
+            (slot.minimum_value, slot.maximum_value)
+        };
+        assert_eq!(
+            ["Shelf", "Bin", "Drawer", "Crate", "Tray", "Lid"].map(range),
+            [
+                (Some(1.0), None),
+                (Some(1.0), Some(3.0)),
+                (Some(2.0), None),
+                (Some(1.0), None),
+                (Some(1.0), Some(3.0)),
+                (Some(1.0), Some(2.0)),
+            ],
+            "a `slot_usage` bound applies only where it is tighter than the inherited one"
+        );
     }
 
     #[test]

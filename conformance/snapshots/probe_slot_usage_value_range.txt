@@ -1,0 +1,20 @@
+induced Shelf  minimum_value=1 maximum_value=None
+induced Bin    minimum_value=1 maximum_value=3
+induced Drawer minimum_value=2 maximum_value=None
+induced Crate  minimum_value=1 maximum_value=None
+induced Tray   minimum_value=1 maximum_value=3
+validate Shelf  capacity=4 -> valid
+validate Shelf  capacity=1 -> valid
+validate Shelf  capacity=0 -> ['0 is less than the minimum of 1 in /capacity']
+validate Bin    capacity=4 -> ["{'id': 'b', 'capacity': 4} is not valid under any of the given schemas in /bins/0"]
+validate Bin    capacity=1 -> valid
+validate Bin    capacity=0 -> ["{'id': 'b', 'capacity': 0} is not valid under any of the given schemas in /bins/0"]
+validate Drawer capacity=4 -> valid
+validate Drawer capacity=1 -> ['1 is less than the minimum of 2 in /drawers/0/capacity']
+validate Drawer capacity=0 -> ['0 is less than the minimum of 2 in /drawers/0/capacity']
+validate Crate  capacity=4 -> valid
+validate Crate  capacity=1 -> valid
+validate Crate  capacity=0 -> ['0 is less than the minimum of 1 in /crates/0/capacity']
+validate Tray   capacity=4 -> ['4 is greater than the maximum of 3 in /trays/0/capacity']
+validate Tray   capacity=1 -> valid
+validate Tray   capacity=0 -> ['0 is less than the minimum of 1 in /trays/0/capacity']
