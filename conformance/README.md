@@ -82,6 +82,20 @@ class and the validator's verdicts; it is the evidence that a class's
 and cannot loosen it.
 
 ```bash
+uv run --project conformance conformance/probe_structural_nodes.py
+```
+
+The structural-node probe puts an enum, a union-ranged slot, and a class
+rule through `gen-owl` and `gen-shacl` and prints which IRIs each output
+puts in the schema's namespace, whether each structural node (list cells,
+the union datatype, restrictions, property shapes, `sh:or` members) is a
+blank node or an IRI, and whether the output is the same on two runs. Both
+generators write every structural node as a blank node, mint no Skolem
+IRI, label blank nodes by RDFC-1.0 canonicalization (`_:c14n<N>`), and
+repeat byte for byte. It is the reference for how panschema's OWL and
+SHACL writers name those nodes.
+
+```bash
 uv run --project conformance conformance/probe_mixin_flag.py
 ```
 

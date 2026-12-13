@@ -125,6 +125,12 @@ mod tests {
     const SH: &str = "http://www.w3.org/ns/shacl#";
     const EX: &str = "http://example.org/test";
 
+    /// A SPARQL pattern binding `?pre` and `?post` to the condition shapes
+    /// of a rule on `{EX}#{shape}`: `sh:or ( [ sh:not ?pre ] ?post )`.
+    fn rule_on(shape: &str) -> String {
+        format!("<{EX}#{shape}> <{SH}or> ( [ <{SH}not> ?pre ] ?post ) .")
+    }
+
     /// A slot-level `is_a` has no SHACL Core form, so the writer reports
     /// the drop as a projection gap instead of leaving the shapes silently
     /// weaker than the native validator.
@@ -638,7 +644,11 @@ mod tests {
         assert!(
             ask(
                 &store,
-                &format!("ASK {{ <{EX}#ImageShape/rule0/pre/verdict> <{SH}minCount> 1 }}"),
+                &format!(
+                    "ASK {{ {} ?pre <{SH}property> [ <{SH}path> <{EX}#verdict> ; \
+                     <{SH}minCount> 1 ] }}",
+                    rule_on("ImageShape")
+                ),
             ),
             "PRESENT is `at least one value`: sh:minCount 1"
         );
@@ -666,7 +676,11 @@ mod tests {
         assert!(
             ask(
                 &store,
-                &format!("ASK {{ <{EX}#ImageShape/rule0/pre/verdict> <{SH}maxCount> 0 }}"),
+                &format!(
+                    "ASK {{ {} ?pre <{SH}property> [ <{SH}path> <{EX}#verdict> ; \
+                     <{SH}maxCount> 0 ] }}",
+                    rule_on("ImageShape")
+                ),
             ),
             "ABSENT is `no values`: sh:maxCount 0"
         );
@@ -711,9 +725,11 @@ mod tests {
                 &store,
                 &format!(
                     "PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\n\
-                     ASK {{ <{EX}#ImageShape/rule0/pre/verdict> <{SH}or> ?l .\n\
+                     ASK {{ {} ?pre <{SH}property> ?ps .\n\
+                           ?ps <{SH}path> <{EX}#verdict> ; <{SH}or> ?l .\n\
                            ?l rdf:rest*/rdf:first ?a . ?a <{SH}hasValue> \"approved\" .\n\
-                           ?l rdf:rest*/rdf:first ?b . ?b <{SH}hasValue> \"rejected\" }}"
+                           ?l rdf:rest*/rdf:first ?b . ?b <{SH}hasValue> \"rejected\" }}",
+                    rule_on("ImageShape")
                 ),
             ),
             "each alternative value becomes an sh:or member with sh:hasValue"
@@ -767,11 +783,12 @@ mod tests {
                 &store,
                 &format!(
                     "PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\n\
-                     ASK {{ <{EX}#ImageShape/rule0/pre> <{SH}or> ?l .\n\
+                     ASK {{ {} ?pre <{SH}or> ?l .\n\
                            ?l rdf:rest*/rdf:first ?alt0 .\n\
                            ?alt0 <{SH}property> ?p0 . ?p0 <{SH}hasValue> \"approved\" .\n\
                            ?l rdf:rest*/rdf:first ?alt1 .\n\
-                           ?alt1 <{SH}property> ?p1 . ?p1 <{SH}hasValue> \"rejected\" }}"
+                           ?alt1 <{SH}property> ?p1 . ?p1 <{SH}hasValue> \"rejected\" }}",
+                    rule_on("ImageShape")
                 ),
             ),
             "alternative condition sets become sh:or members with their own property shapes"
@@ -804,8 +821,9 @@ mod tests {
             ask(
                 &store,
                 &format!(
-                    "ASK {{ <{EX}#DeploymentShape/rule0/pre> <{SH}property> ?p . \
-                     ?p <{SH}path> <{EX}#status> ; <{SH}hasValue> \"actual\" }}"
+                    "ASK {{ {} ?pre <{SH}property> ?p . \
+                     ?p <{SH}path> <{EX}#status> ; <{SH}hasValue> \"actual\" }}",
+                    rule_on("DeploymentShape")
                 )
             ),
             "precondition should project equals_string → sh:hasValue"
@@ -815,8 +833,9 @@ mod tests {
             ask(
                 &store,
                 &format!(
-                    "ASK {{ <{EX}#DeploymentShape/rule0/post> <{SH}property> ?p . \
-                     ?p <{SH}path> <{EX}#region> ; <{SH}minCount> 1 }}"
+                    "ASK {{ {} ?post <{SH}property> ?p . \
+                     ?p <{SH}path> <{EX}#region> ; <{SH}minCount> 1 }}",
+                    rule_on("DeploymentShape")
                 )
             ),
             "postcondition should project required → sh:minCount 1"
@@ -836,8 +855,10 @@ mod tests {
                      <{EX}#Deployment> ^<{SH}targetClass> ?shape . \
                      ?shape <{SH}or> ?l0 . \
                      ?l0 <{RDF}first> ?notpre ; <{RDF}rest> ?l1 . \
-                     ?notpre <{SH}not> <{EX}#DeploymentShape/rule0/pre> . \
-                     ?l1 <{RDF}first> <{EX}#DeploymentShape/rule0/post> ; <{RDF}rest> <{RDF}nil> \
+                     ?notpre <{SH}not> ?pre . \
+                     ?l1 <{RDF}first> ?post ; <{RDF}rest> <{RDF}nil> . \
+                     ?pre <{SH}property> [ <{SH}path> <{EX}#status> ] . \
+                     ?post <{SH}property> [ <{SH}path> <{EX}#region> ] \
                      }}"
                 )
             ),
@@ -1040,7 +1061,8 @@ mod tests {
             ask(
                 &store,
                 &format!(
-                    "ASK {{ <{EX}#DeploymentShape/rule0/pre> <{SH}property> ?p . ?p <{SH}path> <{EX}#statusProp> }}"
+                    "ASK {{ {} ?pre <{SH}property> ?p . ?p <{SH}path> <{EX}#statusProp> }}",
+                    rule_on("DeploymentShape")
                 )
             ),
             "a rule condition must resolve the referenced slot's own slot_uri for sh:path"
@@ -1100,7 +1122,11 @@ mod tests {
         assert!(
             ask(
                 &store,
-                &format!("ASK {{ <{EX}#TaskShape/rule0/pre/priority> <{SH}hasValue> 1 }}")
+                &format!(
+                    "ASK {{ {} ?pre <{SH}property> [ <{SH}path> <{EX}#priority> ; \
+                     <{SH}hasValue> 1 ] }}",
+                    rule_on("TaskShape")
+                )
             ),
             "equals_number on an integer range must emit an xsd:integer hasValue"
         );
@@ -1157,8 +1183,9 @@ mod tests {
             ask(
                 &store,
                 &format!(
-                    "ASK {{ <{EX}#TaskShape/rule0/pre/score> <{SH}hasValue> \
-                     \"4.2\"^^<http://www.w3.org/2001/XMLSchema#float> }}"
+                    "ASK {{ {} ?pre <{SH}property> [ <{SH}path> <{EX}#score> ; <{SH}hasValue> \
+                     \"4.2\"^^<http://www.w3.org/2001/XMLSchema#float> ] }}",
+                    rule_on("TaskShape")
                 )
             ),
             "equals_number on a float range must emit an xsd:float hasValue, \
@@ -1218,7 +1245,11 @@ mod tests {
         assert!(
             ask(
                 &store,
-                &format!("ASK {{ <{EX}#GateShape/rule0/post/amount> <{SH}hasValue> 5 }}")
+                &format!(
+                    "ASK {{ {} ?post <{SH}property> [ <{SH}path> <{EX}#amount> ; \
+                     <{SH}hasValue> 5 ] }}",
+                    rule_on("GateShape")
+                )
             ),
             "postcondition equals_number on an integer slot must emit an xsd:integer hasValue"
         );

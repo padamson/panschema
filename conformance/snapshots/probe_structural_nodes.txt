@@ -1,0 +1,21 @@
+gen-owl
+  IRIs in https://example.org/t/: Shelf, Status, Status#done, Status#planned, id, kind, label, size, status
+  enum Status value list (owl:oneOf or owl:unionOf): blank node (2)
+  slot size range (the union datatype): blank node (1)
+  its owl:unionOf member list: blank node (2)
+  Shelf's rdfs:subClassOf restrictions: blank node (15)
+  rule (owl:intersectionOf nodes): blank node (1)
+  Skolem IRIs: 0
+  blank-node labels written: 33, all c14n<N>: True
+  two runs byte-identical: True
+gen-shacl
+  IRIs in https://example.org/t/: Shelf, id, kind, label, size, status
+  node shapes: IRI (1)
+  property shapes: blank node (5)
+  sh:in list cells: blank node (2)
+  sh:or list cells: blank node (2)
+  sh:or member shapes: blank node (2)
+  rule nodes on the node shape: absent (0)
+  Skolem IRIs: 0
+  blank-node labels written: 12, all c14n<N>: True
+  two runs byte-identical: True

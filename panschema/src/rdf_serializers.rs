@@ -310,8 +310,7 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
         .get("oneOf")
         .map_err(|e| IoError::Parse(e.to_string()))?;
     for (enum_name, enum_def) in &schema.enums {
-        let enum_iri_str = enum_iri_string(enum_name, schema);
-        let enum_iri = make_iri(&enum_iri_str)?;
+        let enum_iri = make_iri(&enum_iri_string(enum_name, schema))?;
         triple(&mut graph, &enum_iri, rdf::type_, owl_class)?;
         triple(&mut graph, &enum_iri, rdfs::label, enum_name.as_str())?;
         if let Some(description) = &enum_def.description {
@@ -338,16 +337,7 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
             }
             value_iris.push(value_iri);
         }
-        if !value_iris.is_empty() {
-            emit_rdf_list(
-                &mut graph,
-                &enum_iri,
-                owl_one_of,
-                &enum_iri_str,
-                "valuecell",
-                value_iris,
-            )?;
-        }
+        emit_rdf_list(&mut graph, &enum_iri, owl_one_of, value_iris)?;
     }
 
     // Properties (slots)
@@ -417,8 +407,7 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
         domain_class,
     } in &props
     {
-        let prop_iri_str = slot_iri_string(name, slot_def, schema);
-        let prop_iri = make_iri(&prop_iri_str)?;
+        let prop_iri = make_iri(&slot_iri_string(name, slot_def, schema))?;
 
         // An `any_of` union whose every member names a class. Such a slot has
         // no scalar `range:`, so without this it would fall through as a
@@ -519,17 +508,10 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
                 .iter()
                 .map(|member| make_iri(&class_iri_by_name(member, schema)))
                 .collect::<Result<Vec<_>, _>>()?;
-            let union_node = make_iri(&format!("{prop_iri_str}/range"))?;
+            let union_node = fresh_node();
             triple(&mut graph, &prop_iri, rdfs::range, &union_node)?;
             triple(&mut graph, &union_node, rdf::type_, owl_class)?;
-            emit_rdf_list(
-                &mut graph,
-                &union_node,
-                owl_union_of,
-                &prop_iri_str,
-                "unioncell",
-                members,
-            )?;
+            emit_rdf_list(&mut graph, &union_node, owl_union_of, members)?;
         }
 
         // owl:inverseOf — the inverse names another slot, so it derives the
@@ -616,7 +598,7 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
         }
     }
 
-    Ok(graph)
+    label_blank_nodes(&graph)
 }
 
 /// A typed literal carrying one of [`crate::primitives`]' static XSD
@@ -634,6 +616,157 @@ fn typed_literal<'a>(
 /// Helper to create an IRI
 fn make_iri(s: &str) -> IoResult<Iri<String>> {
     Iri::new(s.to_string()).map_err(|e| IoError::Parse(format!("Invalid IRI '{}': {}", s, e)))
+}
+
+/// A node of a schema graph: a term's IRI, or a blank node for structure
+/// (a list cell, a property shape, a rule's condition).
+type Node = sophia::api::term::SimpleTerm<'static>;
+
+/// A new blank node. Its label is unique in this process and lasts only
+/// until [`label_blank_nodes`] relabels it.
+fn fresh_node() -> Node {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    blank_term(format!("s{}", NEXT.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// `graph` with each blank node relabeled by where it hangs and what it
+/// holds: a digest of its parent (an IRI, or the parent's own label), the
+/// predicate it hangs from, and everything below it. The labels repeat
+/// whatever order the schema declares things in, an edit elsewhere in the
+/// schema moves none of them, and two schemas share a label only for the
+/// same node holding the same structure, so concatenated N-Triples keep
+/// them apart.
+///
+/// Every blank node a schema graph holds is structure (a list cell, a
+/// property shape, a rule's condition) and hangs from exactly one parent,
+/// so the graph's blank nodes form trees rooted at IRIs, which is what
+/// makes this labeling, unlike a general canonicalization such as
+/// RDFC-1.0, linear and free of recursion. A blank node that does not
+/// hang from exactly one parent, or that no IRI is above, is refused.
+fn label_blank_nodes(graph: &FastGraph) -> IoResult<FastGraph> {
+    use sophia::api::term::{SimpleTerm, Term};
+    use std::collections::HashMap;
+
+    /// A term written so that no two terms share it.
+    fn key(t: &Node) -> String {
+        match t {
+            SimpleTerm::Iri(iri) => format!("<{}>", iri.as_str()),
+            SimpleTerm::BlankNode(id) => format!("_:{}", id.as_str()),
+            SimpleTerm::LiteralDatatype(lexical, datatype) => {
+                format!("{lexical:?}^^<{}>", datatype.as_str())
+            }
+            SimpleTerm::LiteralLanguage(lexical, tag, _) => {
+                format!("{lexical:?}@{}", tag.as_str())
+            }
+            other => format!("{other:?}"),
+        }
+    }
+    let refused = |label: &str, parents: usize| {
+        IoError::Write(format!(
+            "blank node `{label}` hangs from {parents} parents in a schema graph, not one"
+        ))
+    };
+
+    let triples: Vec<[Node; 3]> = graph
+        .triples()
+        .map(|t| {
+            let Ok([s, p, o]) = t;
+            [s.into_term(), p.into_term(), o.into_term()]
+        })
+        .collect();
+    let bnode = |t: &Node| t.bnode_id().map(|id| id.as_str().to_string());
+    let mut children: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut parent: HashMap<String, usize> = HashMap::new();
+    for (i, [s, _, o]) in triples.iter().enumerate() {
+        if let Some(label) = bnode(s) {
+            children.entry(label).or_default().push(i);
+        }
+        if let Some(label) = bnode(o)
+            && parent.insert(label.clone(), i).is_some()
+        {
+            return Err(refused(&label, 2));
+        }
+    }
+    if let Some(orphan) = children.keys().find(|label| !parent.contains_key(*label)) {
+        return Err(refused(orphan, 0));
+    }
+
+    // Parents before children: the blank nodes hanging from an IRI, then
+    // each one's blank children, breadth first.
+    let mut order: Vec<String> = parent
+        .iter()
+        .filter(|&(_, &i)| bnode(&triples[i][0]).is_none())
+        .map(|(label, _)| label.clone())
+        .collect();
+    order.sort();
+    let mut next = 0;
+    while next < order.len() {
+        let here = &order[next];
+        let below: Vec<String> = children
+            .get(here)
+            .into_iter()
+            .flatten()
+            .filter_map(|&i| bnode(&triples[i][2]))
+            .collect();
+        order.extend(below);
+        next += 1;
+    }
+    if let Some(unreached) = parent.keys().find(|label| !order.contains(label)) {
+        return Err(IoError::Write(format!(
+            "blank node `{unreached}` hangs from no IRI in a schema graph"
+        )));
+    }
+
+    // What each node holds, children first: its outgoing triples, a blank
+    // child written as what it holds.
+    let mut holds: HashMap<&str, String> = HashMap::new();
+    for label in order.iter().rev() {
+        let mut lines: Vec<String> = children
+            .get(label)
+            .into_iter()
+            .flatten()
+            .map(|&i| {
+                let [_, p, o] = &triples[i];
+                let o = match bnode(o) {
+                    Some(child) => format!("[{}]", holds[child.as_str()]),
+                    None => key(o),
+                };
+                format!("{} {o}", key(p))
+            })
+            .collect();
+        lines.sort_unstable();
+        holds.insert(label, digest16(&lines));
+    }
+
+    // Each node's label, parents first.
+    let mut labels: HashMap<&str, Node> = HashMap::new();
+    for label in &order {
+        let [s, p, _] = &triples[parent[label]];
+        let owner = match bnode(s) {
+            Some(up) => key(&labels[up.as_str()]),
+            None => key(s),
+        };
+        let digest = blank_node_label("node", [owner, key(p), holds[label.as_str()].clone()]);
+        labels.insert(label, blank_term(digest));
+    }
+
+    // Sorted, so the graph iterates in the same order whatever order the
+    // schema declared things in; RDF/XML writes in that order.
+    let relabel = |t: &Node| match bnode(t) {
+        Some(label) => labels[label.as_str()].clone(),
+        None => t.clone(),
+    };
+    let mut relabeled: Vec<[Node; 3]> = triples
+        .iter()
+        .map(|[s, p, o]| [relabel(s), p.clone(), relabel(o)])
+        .collect();
+    relabeled.sort_by_cached_key(|t| t.iter().map(key).collect::<Vec<_>>());
+    let mut out = FastGraph::new();
+    for [s, p, o] in &relabeled {
+        triple(&mut out, s, p, o)?;
+    }
+    Ok(out)
 }
 
 /// The OWL graph plus, when supplied, the A-box: every instance in `instances`
@@ -733,13 +866,18 @@ fn dataset_node_label(dataset: &DatasetDescription) -> String {
 
 /// `{kind}-` and a digest of `parts`: a label nothing else spells.
 fn blank_node_label(kind: &str, parts: impl IntoIterator<Item = impl AsRef<str>>) -> String {
+    format!("{kind}-{}", digest16(parts))
+}
+
+/// The first 16 hex digits of the SHA-256 of `parts`, each ended by a NUL.
+fn digest16(parts: impl IntoIterator<Item = impl AsRef<str>>) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     for part in parts {
         hasher.update(part.as_ref().as_bytes());
         hasher.update([0]);
     }
-    format!("{kind}-{}", &hex::encode(hasher.finalize())[..16])
+    hex::encode(hasher.finalize())[..16].to_string()
 }
 
 /// A digest of what `set`'s records say: what tells two datasets apart
@@ -773,7 +911,6 @@ fn record_nodes<'a>(
     set: &'a crate::instances::InstanceSet,
     dataset: Option<&DatasetDescription>,
 ) -> IoResult<std::collections::BTreeMap<&'a str, sophia::api::term::SimpleTerm<'static>>> {
-    use sophia::api::term::{BnodeId, SimpleTerm};
     let mut dataset_label: Option<String> = None;
     set.instances
         .iter()
@@ -786,12 +923,19 @@ fn record_nodes<'a>(
                     });
                     let label =
                         blank_node_label("record", [dataset_label.as_str(), inst.id.as_str()]);
-                    SimpleTerm::BlankNode(BnodeId::new_unchecked(sophia::api::MownStr::from(label)))
+                    blank_term(label)
                 }
             };
             Ok((inst.id.as_str(), node))
         })
         .collect()
+}
+
+/// A blank node labeled `label`.
+fn blank_term(label: String) -> Node {
+    sophia::api::term::SimpleTerm::BlankNode(sophia::api::term::BnodeId::new_unchecked(
+        sophia::api::MownStr::from(label),
+    ))
 }
 
 /// `iri` as a graph term, refused when it is not an IRI.
@@ -987,21 +1131,18 @@ pub fn build_shacl_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
     for (name, class_def) in &schema.classes {
         let class_iri_str = class_iri_string(name, class_def, schema);
         let class_iri = make_iri(&class_iri_str)?;
-        let shape_iri_str = format!("{class_iri_str}Shape");
-        let shape_iri = make_iri(&shape_iri_str)?;
+        let shape = iri_term(&format!("{class_iri_str}Shape"))?;
 
-        triple(&mut graph, &shape_iri, rdf::type_, &t.node_shape)?;
-        triple(&mut graph, &shape_iri, &t.target_class, &class_iri)?;
+        triple(&mut graph, &shape, rdf::type_, &t.node_shape)?;
+        triple(&mut graph, &shape, &t.target_class, &class_iri)?;
 
         let effective = crate::linkml_resolve::resolve_effective_slots(class_def, schema);
         for (slot_name, slot) in &effective {
-            let prop_shape = make_iri(&format!("{shape_iri_str}/{slot_name}"))?;
             let path = make_iri(&slot_iri_string(slot_name, slot, schema))?;
             emit_property_shape(
                 &mut graph,
                 &t,
-                &shape_iri,
-                &prop_shape,
+                &shape,
                 &path,
                 schema,
                 PropertyConstraints::from_slot(slot),
@@ -1013,11 +1154,10 @@ pub fn build_shacl_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
         // — the shape analogue of the SQL `NOT (pre) OR (post)` the Postgres
         // writer emits. Pre/post are node shapes built from the same
         // `slot_conditions` field set (with `equals_string`/`equals_number`
-        // → `sh:hasValue`). All sub-shapes get deterministic named IRIs
-        // rather than blank nodes, so the output is stable and queryable.
+        // → `sh:hasValue`).
         let slot_names: std::collections::BTreeSet<&str> =
             effective.keys().map(String::as_str).collect();
-        for (i, rule) in class_def.rules.iter().enumerate() {
+        for rule in &class_def.rules {
             // Skip a rule that can't be a conditional shape — one-sided, an
             // empty condition side, or a condition naming a slot the class
             // doesn't have. Never fabricate a property IRI for a missing
@@ -1029,47 +1169,17 @@ pub fn build_shacl_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
             let pre = rule.preconditions.as_ref().unwrap();
             let post = rule.postconditions.as_ref().unwrap();
 
-            let pre_iri = make_iri(&format!("{shape_iri_str}/rule{i}/pre"))?;
-            emit_condition_shape(
-                &mut graph,
-                &t,
-                &pre_iri,
-                &format!("{shape_iri_str}/rule{i}/pre"),
-                pre,
-                &effective,
-                schema,
-            )?;
-            let post_iri = make_iri(&format!("{shape_iri_str}/rule{i}/post"))?;
-            emit_condition_shape(
-                &mut graph,
-                &t,
-                &post_iri,
-                &format!("{shape_iri_str}/rule{i}/post"),
-                post,
-                &effective,
-                schema,
-            )?;
+            let pre_shape = emit_condition_shape(&mut graph, &t, pre, &effective, schema)?;
+            let post_shape = emit_condition_shape(&mut graph, &t, post, &effective, schema)?;
 
-            // `[ sh:not <pre> ]` and the two-element list `( notpre post )`,
-            // then `<classShape> sh:or ( notpre post )`.
-            let notpre = make_iri(&format!("{shape_iri_str}/rule{i}/notpre"))?;
-            let or0 = make_iri(&format!("{shape_iri_str}/rule{i}/or0"))?;
-            let or1 = make_iri(&format!("{shape_iri_str}/rule{i}/or1"))?;
-            let w = |g: &mut FastGraph, s: &Iri<String>, p, o: &Iri<String>| -> IoResult<()> {
-                g.insert(s, p, o)
-                    .map_err(|e| IoError::Write(e.to_string()))?;
-                Ok(())
-            };
-            triple(&mut graph, &notpre, &t.not_, &pre_iri)?;
-            triple(&mut graph, &shape_iri, &t.or_, &or0)?;
-            w(&mut graph, &or0, rdf::first, &notpre)?;
-            w(&mut graph, &or0, rdf::rest, &or1)?;
-            w(&mut graph, &or1, rdf::first, &post_iri)?;
-            triple(&mut graph, &or1, rdf::rest, rdf::nil)?;
+            // `<classShape> sh:or ( [ sh:not <pre> ] <post> )`.
+            let not_pre = fresh_node();
+            triple(&mut graph, &not_pre, &t.not_, &pre_shape)?;
+            emit_rdf_list(&mut graph, &shape, &t.or_, [not_pre, post_shape])?;
         }
     }
 
-    Ok(graph)
+    label_blank_nodes(&graph)
 }
 
 /// The SHACL predicate IRIs the shapes graph uses, as owned `Iri<String>`
@@ -1244,65 +1354,50 @@ pub fn shacl_skipped_rules(schema: &SchemaDefinition) -> Vec<ShaclSkippedRule> {
     out
 }
 
-/// Why the SHACL writer skips `rule`, or `None` if it emits a conditional
-/// shape. `slot_names` is the class's effective slot set. Shared by
-/// `build_shacl_graph` (skip decision) and [`shacl_skipped_rules`]
-/// (diagnostic), so the two can't disagree.
-/// Emit one side of a rule (pre or post) as a node shape at `cond_iri`:
+/// Emit one side of a rule (pre or post) as a new node shape, and return it:
 /// a property shape per `slot_conditions` entry, plus — when the condition
 /// carries `any_of` alternatives — an `sh:or` over recursively-emitted
-/// alternative condition-set shapes at `{base}/alt{k}`. A shape conforms
+/// alternative condition-set shapes. A shape conforms
 /// when all its property shapes hold AND at least one alternative holds,
 /// which is exactly LinkML's conjunction of `slot_conditions` with `any_of`.
-#[allow(clippy::too_many_arguments)]
 fn emit_condition_shape(
     graph: &mut FastGraph,
     t: &ShaclTerms,
-    cond_iri: &Iri<String>,
-    base: &str,
     conditions: &crate::linkml::RuleConditions,
     effective: &std::collections::BTreeMap<String, SlotDefinition>,
     schema: &SchemaDefinition,
-) -> IoResult<()> {
-    for (slot, cond) in &conditions.slot_conditions {
+) -> IoResult<Node> {
+    let cond = fresh_node();
+    for (slot, slot_condition) in &conditions.slot_conditions {
         let def = effective
             .get(slot)
             .expect("skip check guarantees the slot resolves");
-        let ps = make_iri(&format!("{base}/{slot}"))?;
         let path = make_iri(&slot_iri_string(slot, def, schema))?;
         emit_property_shape(
             graph,
             t,
-            cond_iri,
-            &ps,
+            &cond,
             &path,
             schema,
             // A condition carries no `range` of its own; the slot's
             // declared range is what types an `equals_number`
             // `sh:hasValue` correctly.
-            PropertyConstraints::from_condition(cond).with_range(def.range.as_deref()),
+            PropertyConstraints::from_condition(slot_condition).with_range(def.range.as_deref()),
         )?;
     }
-    if !conditions.any_of.is_empty() {
-        let mut alts = Vec::new();
-        for (k, alt) in conditions.any_of.iter().enumerate() {
-            let alt_iri = make_iri(&format!("{base}/alt{k}"))?;
-            emit_condition_shape(
-                graph,
-                t,
-                &alt_iri,
-                &format!("{base}/alt{k}"),
-                alt,
-                effective,
-                schema,
-            )?;
-            alts.push(alt_iri);
-        }
-        emit_or_list(graph, t, cond_iri, base, alts)?;
-    }
-    Ok(())
+    let alts = conditions
+        .any_of
+        .iter()
+        .map(|alt| emit_condition_shape(graph, t, alt, effective, schema))
+        .collect::<IoResult<Vec<_>>>()?;
+    emit_rdf_list(graph, &cond, &t.or_, alts)?;
+    Ok(cond)
 }
 
+/// Why the SHACL writer skips `rule`, or `None` if it emits a conditional
+/// shape. `slot_names` is the class's effective slot set. Shared by
+/// `build_shacl_graph` (skip decision) and [`shacl_skipped_rules`]
+/// (diagnostic), so the two can't disagree.
 fn shacl_rule_skip_reason(
     rule: &crate::linkml::ClassRule,
     slot_names: &std::collections::BTreeSet<&str>,
@@ -1340,18 +1435,10 @@ fn shacl_rule_skip_reason(
     }
 }
 
-/// Emit one `sh:property` shape: link it to `shape`, set its `sh:path`, and
-/// project each constraint the field set carries. `range` → `sh:class`
-/// (class-valued) or `sh:datatype` (scalar; enum ranges stay unconstrained);
-/// `required`/cardinality → `sh:minCount`/`sh:maxCount`; `pattern` →
-/// `sh:pattern`; value bounds → `sh:minInclusive`/`sh:maxInclusive`;
-/// `equals_*` → `sh:hasValue`.
 /// Insert one triple, mapping the graph's mutation error into [`IoError`].
 ///
-/// The builders below assert around seventy triples. Spelling the error
-/// mapping at each site buried the triple being asserted under plumbing —
-/// three lines to say one fact — and the file had already grown two ad-hoc
-/// local closures to escape it.
+/// The builders below assert around seventy triples, and spelling the
+/// error mapping at each site buries the triple under plumbing.
 fn triple<S, P, O>(graph: &mut FastGraph, s: S, p: P, o: O) -> IoResult<()>
 where
     S: sophia::api::term::Term,
@@ -1364,70 +1451,35 @@ where
     Ok(())
 }
 
-/// Insert `items` as an RDF collection, linked from `subject` by
-/// `predicate`. A no-op for an empty list, since there is no useful
-/// `sh:in ()`.
-///
-/// Cells are named by `cell` rather than being blank nodes — the same
-/// choice the conditional rule shapes make, and for the same reason:
-/// deterministic IRIs keep the output byte-stable across runs and let a
-/// consumer query into the list.
-fn insert_rdf_list(
-    graph: &mut FastGraph,
-    subject: &Iri<String>,
-    predicate: &Iri<String>,
-    items: &[String],
-    cell: impl Fn(usize) -> String,
-) -> IoResult<()> {
-    let Some(last) = items.len().checked_sub(1) else {
-        return Ok(());
-    };
-    let write = |e: <FastGraph as sophia::api::graph::MutableGraph>::MutationError| {
-        IoError::Write(e.to_string())
-    };
-
-    graph
-        .insert(subject, predicate, &make_iri(&cell(0))?)
-        .map_err(write)?;
-    for (i, item) in items.iter().enumerate() {
-        let here = make_iri(&cell(i))?;
-        graph
-            .insert(&here, rdf::first, &make_iri(item)?)
-            .map_err(write)?;
-        if i == last {
-            graph.insert(&here, rdf::rest, rdf::nil).map_err(write)?;
-        } else {
-            graph
-                .insert(&here, rdf::rest, &make_iri(&cell(i + 1))?)
-                .map_err(write)?;
-        }
-    }
-    Ok(())
-}
-
+/// Emit one `sh:property` shape: link it to `shape`, set its `sh:path`, and
+/// project each constraint the field set carries. `range` → `sh:class`
+/// (class-valued), `sh:in` (an enum), or `sh:datatype` (scalar);
+/// `required`/cardinality → `sh:minCount`/`sh:maxCount`; `pattern` →
+/// `sh:pattern`; value bounds → `sh:minInclusive`/`sh:maxInclusive`;
+/// `equals_*` → `sh:hasValue`.
 fn emit_property_shape(
     graph: &mut FastGraph,
     t: &ShaclTerms,
-    shape: &Iri<String>,
-    prop_shape: &Iri<String>,
+    shape: &Node,
     path: &Iri<String>,
     schema: &SchemaDefinition,
     c: PropertyConstraints<'_>,
 ) -> IoResult<()> {
-    triple(graph, shape, &t.property, prop_shape)?;
-    triple(graph, prop_shape, &t.path, path)?;
-    emit_constraint_fields(graph, t, prop_shape, schema, c)
+    let prop_shape = fresh_node();
+    triple(graph, shape, &t.property, &prop_shape)?;
+    triple(graph, &prop_shape, &t.path, path)?;
+    emit_constraint_fields(graph, t, &prop_shape, schema, c)
 }
 
 /// Emit `c`'s value constraints onto `node` — the body shared by a full
 /// property shape and each `sh:or` alternative (which applies to the same
 /// value nodes and so carries no `sh:path` of its own). Slot-level
 /// `any_of` recurses here: alternatives become an `sh:or` list of
-/// constraint shapes at `{node}/or{j}`.
+/// constraint shapes.
 fn emit_constraint_fields(
     graph: &mut FastGraph,
     t: &ShaclTerms,
-    prop_shape: &Iri<String>,
+    prop_shape: &Node,
     schema: &SchemaDefinition,
     c: PropertyConstraints<'_>,
 ) -> IoResult<()> {
@@ -1443,14 +1495,13 @@ fn emit_constraint_fields(
             // instead of passing unconstrained. No `sh:datatype` rides
             // along: the values are IRIs, and there is no XSD datatype for
             // an enum to fabricate.
-            let values: Vec<String> = enum_def
+            let values = enum_def
                 .permissible_values
                 .keys()
                 .filter_map(|key| enum_value_iri(range, enum_def, key, schema))
-                .collect();
-            insert_rdf_list(graph, prop_shape, &t.in_, &values, |i| {
-                format!("{prop_shape}/in{i}")
-            })?;
+                .map(|iri| make_iri(&iri))
+                .collect::<IoResult<Vec<_>>>()?;
+            emit_rdf_list(graph, prop_shape, &t.in_, values)?;
         } else if let Some(xsd) = crate::primitives::xsd_datatype_iri(range) {
             // Only a built-in primitive gets an `sh:datatype`; a typo has no
             // XSD datatype, so emit none rather than a fabricated
@@ -1535,80 +1586,44 @@ fn emit_constraint_fields(
             None => triple(graph, prop_shape, &t.has_value, n)?,
         }
     }
-    if !c.any_of.is_empty() {
-        let mut alts = Vec::new();
-        for (j, alt) in c.any_of.into_iter().enumerate() {
-            let member = make_iri(&format!("{prop_shape}/or{j}"))?;
+    let alts = c
+        .any_of
+        .into_iter()
+        .map(|alt| {
+            let member = fresh_node();
             emit_constraint_fields(graph, t, &member, schema, alt)?;
-            alts.push(member);
-        }
-        emit_or_list(graph, t, prop_shape, &format!("{prop_shape}"), alts)?;
-    }
-    Ok(())
+            Ok(member)
+        })
+        .collect::<IoResult<Vec<_>>>()?;
+    emit_rdf_list(graph, prop_shape, &t.or_, alts)
 }
 
-/// Wire `subject sh:or ( members… )` with deterministic named list cells
-/// (`{base}/orcell{j}`) rather than blank nodes, matching the rule shapes'
-/// stable-IRI convention.
-/// Attach an RDF list of `members` to `subject` under `predicate`. List cells
-/// are minted from `base` rather than blank nodes, matching how this module
-/// already writes SHACL's `sh:or` lists, so the output stays addressable.
-fn emit_rdf_list<P>(
+/// Attach `members` to `subject` under `predicate` as an RDF list of blank
+/// cells. Nothing is written for no members: `sh:in ()` or `sh:or ()`
+/// would say nothing useful.
+fn emit_rdf_list<S, P, M>(
     graph: &mut FastGraph,
-    subject: &Iri<String>,
+    subject: S,
     predicate: P,
-    base: &str,
-    cell_name: &str,
-    members: Vec<Iri<String>>,
+    members: impl IntoIterator<Item = M>,
 ) -> IoResult<()>
 where
-    P: sophia::api::term::Term + Copy,
+    S: sophia::api::term::Term,
+    P: sophia::api::term::Term,
+    M: sophia::api::term::Term,
 {
-    let mut cells = Vec::new();
-    for j in 0..members.len() {
-        cells.push(make_iri(&format!("{base}/{cell_name}{j}"))?);
-    }
-    if let Some(first) = cells.first() {
-        triple(graph, subject, predicate, first)?;
-    }
-    for (j, (cell, member)) in cells.iter().zip(&members).enumerate() {
+    let members: Vec<M> = members.into_iter().collect();
+    let cells: Vec<Node> = members.iter().map(|_| fresh_node()).collect();
+    let Some(first) = cells.first() else {
+        return Ok(());
+    };
+    triple(graph, subject, predicate, first)?;
+    for (j, (cell, member)) in cells.iter().zip(members).enumerate() {
         triple(graph, cell, rdf::first, member)?;
         match cells.get(j + 1) {
-            Some(next) => graph
-                .insert(cell, rdf::rest, next)
-                .map_err(|e| IoError::Write(e.to_string()))?,
-            None => graph
-                .insert(cell, rdf::rest, rdf::nil)
-                .map_err(|e| IoError::Write(e.to_string()))?,
-        };
-    }
-    Ok(())
-}
-
-fn emit_or_list(
-    graph: &mut FastGraph,
-    t: &ShaclTerms,
-    subject: &Iri<String>,
-    base: &str,
-    members: Vec<Iri<String>>,
-) -> IoResult<()> {
-    let mut cells = Vec::new();
-    for j in 0..members.len() {
-        cells.push(make_iri(&format!("{base}/orcell{j}"))?);
-    }
-    if let Some(first) = cells.first() {
-        triple(graph, subject, &t.or_, first)?;
-    }
-    for (j, (cell, member)) in cells.iter().zip(&members).enumerate() {
-        triple(graph, cell, rdf::first, member)?;
-        match cells.get(j + 1) {
-            Some(next) => graph
-                .insert(cell, rdf::rest, next)
-                .map_err(|e| IoError::Write(e.to_string()))?,
-            None => graph
-                .insert(cell, rdf::rest, rdf::nil)
-                .map_err(|e| IoError::Write(e.to_string()))?,
-        };
+            Some(next) => triple(graph, cell, rdf::rest, next)?,
+            None => triple(graph, cell, rdf::rest, rdf::nil)?,
+        }
     }
     Ok(())
 }
@@ -2259,26 +2274,16 @@ mod tests {
         // and the shapes' `sh:datatype` for one slot come from the same
         // derivation, so `generate` cannot contradict itself in one run.
         use sophia::api::graph::Graph;
-        use sophia::api::term::Term;
         use sophia::api::triple::Triple;
         let (schema, set) = typed_abox_fixture();
         let abox = build_rdf_graph_with_instances(&schema, Some(&set)).expect("graph");
         let shapes = build_shacl_graph(&schema).expect("shapes");
-        let sh_datatype = make_iri("http://www.w3.org/ns/shacl#datatype").unwrap();
+        let sh_path = make_iri("http://www.w3.org/ns/shacl#path").unwrap();
+        let on = make_iri(&cellar("on")).unwrap();
         let shape_dt: Vec<String> = shapes
-            .triples_matching(
-                sophia::api::term::matcher::Any,
-                [sh_datatype],
-                sophia::api::term::matcher::Any,
-            )
-            .filter_map(|t| {
-                let t = t.unwrap();
-                // Property shapes carry their path IRI in the shape IRI; the
-                // `on` slot's shape is the one whose subject ends in /on.
-                let subj = t.s().iri()?.to_string();
-                subj.ends_with("/on")
-                    .then(|| t.o().iri().expect("iri").to_string())
-            })
+            .triples_matching(sophia::api::term::matcher::Any, [sh_path], [on])
+            .filter_map(|t| node_name(t.unwrap().s()))
+            .flat_map(|shape| objects_of(&shapes, &shape, "http://www.w3.org/ns/shacl#datatype"))
             .collect();
         let abox_dt: Vec<String> = literal_parts(&abox, &cellar("e1"), &cellar("on"))
             .into_iter()
@@ -2338,15 +2343,23 @@ mod tests {
         schema
     }
 
-    /// Whether `graph` holds a triple with this subject/predicate/object IRI.
-    fn has_iri_triple(graph: &FastGraph, subject: &str, predicate: &str, object: &str) -> bool {
+    /// A node's IRI, or `_:` and its label for a blank node.
+    fn node_name(t: impl sophia::api::term::Term) -> Option<String> {
+        match t.bnode_id() {
+            Some(id) => Some(format!("_:{}", id.as_str())),
+            None => t.iri().map(|i| i.as_str().to_string()),
+        }
+    }
+
+    /// Whether `graph` holds a triple joining these nodes, each named as
+    /// [`node_name`] names it.
+    fn has_triple(graph: &FastGraph, subject: &str, predicate: &str, object: &str) -> bool {
         use sophia::api::graph::Graph;
-        use sophia::api::term::Term;
         use sophia::api::triple::Triple;
         graph.triples().filter_map(Result::ok).any(|t| {
-            t.s().iri().is_some_and(|i| i.as_str() == subject)
-                && t.p().iri().is_some_and(|i| i.as_str() == predicate)
-                && t.o().iri().is_some_and(|i| i.as_str() == object)
+            node_name(t.s()).is_some_and(|n| n == subject)
+                && node_name(t.p()).is_some_and(|n| n == predicate)
+                && node_name(t.o()).is_some_and(|n| n == object)
         })
     }
 
@@ -2370,7 +2383,7 @@ mod tests {
 
         let graph = build_rdf_graph(&schema).expect("build graph");
         assert!(
-            has_iri_triple(
+            has_triple(
                 &graph,
                 "https://example.org/s#expected_citations",
                 "http://www.w3.org/2000/01/rdf-schema#subPropertyOf",
@@ -2399,7 +2412,7 @@ mod tests {
 
         let graph = build_rdf_graph(&schema).expect("build graph");
         assert!(
-            has_iri_triple(
+            has_triple(
                 &graph,
                 "https://example.org/s#cites",
                 "http://www.w3.org/2000/01/rdf-schema#subPropertyOf",
@@ -2466,19 +2479,19 @@ mod tests {
         );
     }
 
-    /// The object IRIs of every `subject predicate ?o` triple.
+    /// The object nodes of every `subject predicate ?o` triple, named as
+    /// [`node_name`] names them.
     fn objects_of(graph: &FastGraph, subject: &str, predicate: &str) -> Vec<String> {
         use sophia::api::graph::Graph;
-        use sophia::api::term::Term;
         use sophia::api::triple::Triple;
         graph
             .triples()
             .filter_map(Result::ok)
             .filter(|t| {
-                t.s().iri().is_some_and(|i| i.as_str() == subject)
-                    && t.p().iri().is_some_and(|i| i.as_str() == predicate)
+                node_name(t.s()).is_some_and(|n| n == subject)
+                    && node_name(t.p()).is_some_and(|n| n == predicate)
             })
-            .filter_map(|t| t.o().iri().map(|i| i.to_string()))
+            .filter_map(|t| node_name(t.o()))
             .collect()
     }
 
@@ -2535,7 +2548,7 @@ mod tests {
         let enum_iri = "https://example.org/orders/OrderStatus";
         let rdf_type = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
         assert!(
-            has_iri_triple(
+            has_triple(
                 &graph,
                 enum_iri,
                 rdf_type,
@@ -2546,12 +2559,12 @@ mod tests {
         for value in ["open", "shipped"] {
             let value_iri = format!("https://example.org/orders/OrderStatus#{value}");
             assert!(
-                has_iri_triple(
+                has_triple(
                     &graph,
                     &value_iri,
                     rdf_type,
                     "http://www.w3.org/2002/07/owl#NamedIndividual"
-                ) && has_iri_triple(&graph, &value_iri, rdf_type, enum_iri),
+                ) && has_triple(&graph, &value_iri, rdf_type, enum_iri),
                 "`{value}` is a named individual of the enum"
             );
         }
@@ -2572,7 +2585,7 @@ mod tests {
         let status = "https://example.org/orders/status";
         let rdf_type = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
         assert!(
-            has_iri_triple(
+            has_triple(
                 &graph,
                 status,
                 rdf_type,
@@ -2581,7 +2594,7 @@ mod tests {
             "an enum-ranged slot is an object property"
         );
         assert!(
-            !has_iri_triple(
+            !has_triple(
                 &graph,
                 status,
                 rdf_type,
@@ -2601,7 +2614,7 @@ mod tests {
         let set = crate::instances::InstanceSet::from_linkml_data(&schema, &data);
         let graph = build_rdf_graph_with_instances(&schema, Some(&set)).expect("graph");
         assert!(
-            has_iri_triple(
+            has_triple(
                 &graph,
                 "https://example.org/orders/o1",
                 "https://example.org/orders/status",
@@ -2633,7 +2646,7 @@ mod tests {
             let set = crate::instances::InstanceSet::from_linkml_data(&schema, &data);
             let graph = build_rdf_graph_with_instances(&schema, Some(&set)).expect("graph");
             assert!(
-                has_iri_triple(
+                has_triple(
                     &graph,
                     "https://example.org/orders/o1",
                     "https://example.org/orders/status",
@@ -2644,21 +2657,391 @@ mod tests {
         }
     }
 
-    #[test]
-    fn enumerated_value_list_cells_are_not_named_as_unions() {
-        // The list cells are addressable IRIs, so their names are read by
-        // people; an `owl:oneOf` list is not a union.
-        let graph = build_rdf_graph(&enum_fixture()).expect("graph");
-        let cells = objects_of(
-            &graph,
-            "https://example.org/orders/OrderStatus",
-            "http://www.w3.org/2002/07/owl#oneOf",
+    const SHELF: &str = "https://example.org/shelf/";
+
+    /// An enum, a union of classes, and two rules with `any_of`
+    /// alternatives, each written with nodes of their own. `reversed`
+    /// declares the rules in the opposite order; the model keeps classes,
+    /// slots, and enum values in name order whatever order they are
+    /// declared in.
+    fn structure_fixture(values: &[&str], reversed: bool) -> SchemaDefinition {
+        let slots = [
+            "id: {identifier: true}",
+            "status: {range: Status}",
+            "size: {any_of: [{range: integer}, {range: float}]}",
+            "kind: {}",
+            "holds: {any_of: [{range: Box}, {range: Crate}]}",
+        ];
+        let carried = ["id", "status", "size", "kind", "holds"];
+        let mut rules = [
+            "      - preconditions: {slot_conditions: {kind: {equals_string: big}}}\n        \
+             postconditions:\n          any_of:\n            - slot_conditions: {size: \
+             {minimum_value: 10}}\n            - slot_conditions: {holds: {required: true}}\n",
+            "      - preconditions: {slot_conditions: {kind: {equals_string: small}}}\n        \
+             postconditions: {slot_conditions: {size: {any_of: [{maximum_value: 3}, \
+             {equals_number: 7}]}}}\n",
+        ];
+        if reversed {
+            rules.reverse();
+        }
+        let values: String = values
+            .iter()
+            .map(|v| format!("      {v}: {{}}\n"))
+            .collect();
+        let yaml = format!(
+            "id: https://example.org/shelf\nname: shelf\nprefixes:\n  shelf: {SHELF}\n\
+             default_prefix: shelf\ndefault_range: string\nenums:\n  Status:\n    \
+             permissible_values:\n{values}classes:\n  Shelf:\n    tree_root: true\n    \
+             slots: [{}]\n    rules:\n{}  Box: {{slots: [id]}}\n  Crate: {{slots: [id]}}\n\
+             slots:\n{}",
+            carried.join(", "),
+            rules.concat(),
+            slots.iter().map(|s| format!("  {s}\n")).collect::<String>(),
         );
-        assert_eq!(cells.len(), 1, "got: {cells:?}");
+        serde_norway::from_str(&yaml).expect("fixture schema")
+    }
+
+    /// What each schema-only output writes for `schema`: the OWL graph in
+    /// all four syntaxes, then the SHACL shapes. Each comes with its text
+    /// and an independent store loaded from it.
+    fn schema_outputs(
+        schema: &SchemaDefinition,
+    ) -> Vec<(&'static str, String, oxigraph::store::Store)> {
+        let mut outputs =
+            each_rdf_serialization(schema, &crate::instances::InstanceSet::default(), None);
+        let temp_dir = TempDir::new().expect("temp dir");
+        let path = temp_dir.path().join("shapes.ttl");
+        crate::shacl_writer::ShaclWriter::new()
+            .write(schema, &path)
+            .expect("write");
+        let content = fs::read_to_string(&path).expect("read");
+        let store = oracle::load(oxigraph::io::RdfFormat::Turtle, &content);
+        outputs.push(("shapes.ttl", content, store));
+        outputs
+    }
+
+    /// Every IRI `store` holds in `namespace`, written without it.
+    fn named_in(store: &oxigraph::store::Store, namespace: &str) -> Vec<String> {
+        use oxigraph::model::{NamedOrBlankNode, Term};
+        let mut names: Vec<String> = store
+            .iter()
+            .map(|quad| quad.expect("quad"))
+            .flat_map(|quad| {
+                let subject = match quad.subject {
+                    NamedOrBlankNode::NamedNode(n) => Some(n.into_string()),
+                    _ => None,
+                };
+                let object = match quad.object {
+                    Term::NamedNode(n) => Some(n.into_string()),
+                    _ => None,
+                };
+                [subject, Some(quad.predicate.into_string()), object]
+            })
+            .flatten()
+            .filter_map(|iri| iri.strip_prefix(namespace).map(str::to_string))
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// A registered namespace answers only for the schema's terms, so no
+    /// structural node is named in it.
+    #[test]
+    fn only_the_schemas_own_terms_are_named_in_its_namespace() {
+        let terms = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let owl = terms(&[
+            "Box",
+            "Crate",
+            "Shelf",
+            "Status",
+            "Status#done",
+            "Status#planned",
+            "holds",
+            "id",
+            "kind",
+            "size",
+            "status",
+        ]);
+        let shacl = terms(&[
+            "Box",
+            "BoxShape",
+            "Crate",
+            "CrateShape",
+            "Shelf",
+            "ShelfShape",
+            "Status#done",
+            "Status#planned",
+            "holds",
+            "id",
+            "kind",
+            "size",
+            "status",
+        ]);
+        for (name, content, store) in
+            schema_outputs(&structure_fixture(&["done", "planned"], false))
+        {
+            let expected = if name == "shapes.ttl" { &shacl } else { &owl };
+            assert_eq!(
+                &named_in(&store, SHELF),
+                expected,
+                "{name} names only the schema's terms; got:\n{content}"
+            );
+            let rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+            let sh = "http://www.w3.org/ns/shacl#";
+            let structural = format!(
+                "ASK {{ {{ ?node <{rdf}first> ?member }} UNION {{ ?cell <{rdf}rest> ?node }} \
+                 UNION {{ ?subject <{sh}property> ?node }} UNION {{ ?subject <{sh}not> ?node }} \
+                 UNION {{ ?node <http://www.w3.org/2002/07/owl#unionOf> ?list }} \
+                 FILTER(!isBlank(?node) && ?node != <{rdf}nil>) }}"
+            );
+            assert!(
+                !oracle::ask(&store, &structural),
+                "{name}: every list cell, property shape, condition, and union is a blank \
+                 node; got:\n{content}"
+            );
+        }
+    }
+
+    /// Lists and shapes held by blank nodes are reached from the node shape
+    /// or property they belong to, with every member in order.
+    #[test]
+    fn lists_and_shapes_are_reached_from_their_owner_in_order() {
+        const OWL: &str = "http://www.w3.org/2002/07/owl#";
+        const SH: &str = "http://www.w3.org/ns/shacl#";
+        let outputs = schema_outputs(&structure_fixture(&["done", "planned"], false));
+        let (shacl, owl): (Vec<_>, Vec<_>) = outputs
+            .iter()
+            .partition(|(name, _, _)| *name == "shapes.ttl");
+        for (name, content, store) in owl {
+            for (claim, query) in [
+                (
+                    "the enum lists its values in order",
+                    format!(
+                        "ASK {{ <{SHELF}Status> <{OWL}oneOf> \
+                         ( <{SHELF}Status#done> <{SHELF}Status#planned> ) }}"
+                    ),
+                ),
+                (
+                    "the union of classes ranges over both members",
+                    format!(
+                        "ASK {{ <{SHELF}holds> <http://www.w3.org/2000/01/rdf-schema#range> \
+                         [ a <{OWL}Class> ; <{OWL}unionOf> ( <{SHELF}Box> <{SHELF}Crate> ) ] }}"
+                    ),
+                ),
+            ] {
+                assert!(
+                    oracle::ask(store, &query),
+                    "{name}: {claim}; got:\n{content}"
+                );
+            }
+        }
+        let [(_, content, shapes)] = shacl[..] else {
+            panic!("one shapes output");
+        };
+        for (claim, query) in [
+            (
+                "the enum-ranged property closes its values with sh:in",
+                format!(
+                    "ASK {{ <{SHELF}ShelfShape> <{SH}property> [ <{SH}path> <{SHELF}status> ; \
+                     <{SH}in> ( <{SHELF}Status#done> <{SHELF}Status#planned> ) ] }}"
+                ),
+            ),
+            (
+                "a rule is sh:or ( [ sh:not pre ] post ), with post's alternatives",
+                format!(
+                    "ASK {{ <{SHELF}ShelfShape> <{SH}or> ( [ <{SH}not> ?pre ] ?post ) . \
+                     ?pre <{SH}property> [ <{SH}path> <{SHELF}kind> ; <{SH}hasValue> \"big\" ] . \
+                     ?post <{SH}or> ( [ <{SH}property> [ <{SH}path> <{SHELF}size> ; \
+                     <{SH}minInclusive> ?min ] ] [ <{SH}property> [ <{SH}path> <{SHELF}holds> ; \
+                     <{SH}minCount> 1 ] ] ) . FILTER(?min = 10) }}"
+                ),
+            ),
+            (
+                "a condition's any_of is an sh:or of member shapes on its property shape",
+                format!(
+                    "ASK {{ <{SHELF}ShelfShape> <{SH}or> ( [ <{SH}not> ?pre ] ?post ) . \
+                     ?pre <{SH}property> [ <{SH}path> <{SHELF}kind> ; <{SH}hasValue> \"small\" ] . \
+                     ?post <{SH}property> [ <{SH}path> <{SHELF}size> ; <{SH}or> \
+                     ( [ <{SH}maxInclusive> ?max ] [ <{SH}hasValue> ?seven ] ) ] . \
+                     FILTER(?max = 3 && ?seven = 7) }}"
+                ),
+            ),
+        ] {
+            assert!(
+                oracle::ask(shapes, &query),
+                "shapes: {claim}; got:\n{content}"
+            );
+        }
+    }
+
+    /// Blank-node labels come from the graph, not from the order the schema
+    /// declares things in or from the run.
+    #[test]
+    fn structural_blank_nodes_repeat_byte_for_byte() {
+        let texts = |reversed: bool| -> Vec<(&'static str, String)> {
+            schema_outputs(&structure_fixture(&["done", "planned"], reversed))
+                .into_iter()
+                .map(|(name, content, _)| (name, content))
+                .collect()
+        };
+        let first = texts(false);
+        for (again, how) in [
+            (texts(false), "a rerun"),
+            (texts(true), "rules declared in another order"),
+        ] {
+            // sophia's JSON-LD writer orders each node's keys differently
+            // from run to run, whatever the labels; the graph it writes is
+            // still the same, which the other tests read.
+            for ((name, before), (_, after)) in first
+                .iter()
+                .zip(&again)
+                .filter(|((name, _), _)| *name != "out.jsonld")
+            {
+                assert_eq!(before, after, "{name}: {how} writes the same bytes");
+            }
+        }
+    }
+
+    /// The blank-node labels in `nt`, one N-Triples document.
+    fn blank_labels(nt: &str) -> std::collections::BTreeSet<&str> {
+        nt.split_whitespace()
+            .filter(|token| token.starts_with("_:"))
+            .collect()
+    }
+
+    /// A blank node's label follows from where it hangs and what it holds,
+    /// so a change elsewhere in the schema, such as its version, leaves the
+    /// label where it was.
+    #[test]
+    fn an_unrelated_edit_moves_no_blank_node_label() {
+        let nt = |schema: &SchemaDefinition| -> String {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("out.nt");
+            NTriplesWriter::new().write(schema, &path).expect("write");
+            fs::read_to_string(&path).expect("read")
+        };
+        let before = structure_fixture(&["done", "planned"], false);
+        let mut after = before.clone();
+        after.version = Some("2.0.0".to_string());
+        let (before, after) = (nt(&before), nt(&after));
         assert!(
-            !cells[0].contains("union"),
-            "an enumeration's cells must not read as a union; got: {}",
-            cells[0]
+            !blank_labels(&before).is_empty(),
+            "the fixture writes blank nodes"
+        );
+        assert_eq!(
+            blank_labels(&before),
+            blank_labels(&after),
+            "a version bump keeps every blank-node label"
+        );
+    }
+
+    /// The labeling reads blank nodes as trees hanging from IRIs, so a blank
+    /// node shared by two parents, hanging from none, or in a cycle no IRI
+    /// is above, is refused rather than given a label that would not tell
+    /// it apart.
+    #[test]
+    fn a_blank_node_that_is_not_hung_from_one_parent_is_refused() {
+        let iri = |local: &str| iri_term(&format!("https://example.org/t/{local}")).unwrap();
+        let shared = blank_term("shared".to_string());
+        let mut two_parents = FastGraph::new();
+        triple(&mut two_parents, iri("a"), iri("p"), &shared).unwrap();
+        triple(&mut two_parents, iri("b"), iri("p"), &shared).unwrap();
+        let mut no_parent = FastGraph::new();
+        triple(&mut no_parent, &shared, iri("p"), iri("a")).unwrap();
+        let mut one_parent = FastGraph::new();
+        triple(&mut one_parent, iri("a"), iri("p"), &shared).unwrap();
+        triple(&mut one_parent, &shared, iri("q"), iri("b")).unwrap();
+        for (graph, parents) in [(&two_parents, "2"), (&no_parent, "0")] {
+            let err = label_blank_nodes(graph).expect_err("refused").to_string();
+            assert!(
+                err.contains(&format!("hangs from {parents} parents")),
+                "the refusal says how many parents: {err}"
+            );
+        }
+        let mut cycle = one_parent.clone();
+        let (left, right) = (
+            blank_term("left".to_string()),
+            blank_term("right".to_string()),
+        );
+        triple(&mut cycle, &left, iri("p"), &right).unwrap();
+        triple(&mut cycle, &right, iri("p"), &left).unwrap();
+        let err = label_blank_nodes(&cycle).expect_err("refused").to_string();
+        assert!(
+            (err.contains("`left`") || err.contains("`right`"))
+                && err.contains("hangs from no IRI"),
+            "the refusal names a node of the cycle: {err}"
+        );
+        assert!(
+            label_blank_nodes(&one_parent).is_ok(),
+            "a blank node with one parent is labeled"
+        );
+    }
+
+    /// Two classes sharing a long enum each hold an `sh:in` list over the
+    /// same values, the shape a general canonicalization recurses on once
+    /// per cell; labeling them is linear and needs no deep stack.
+    #[test]
+    fn a_long_enum_on_two_classes_writes_its_shapes() {
+        let values: String = (0..5_000).map(|i| format!("      v{i}: {{}}\n")).collect();
+        let yaml = format!(
+            "id: https://example.org/long\nname: long\nprefixes:\n  long: https://example.org/long/\n\
+             default_prefix: long\ndefault_range: string\nenums:\n  Code:\n    \
+             permissible_values:\n{values}classes:\n  Base:\n    slots: [code]\n  \
+             Derived:\n    is_a: Base\nslots:\n  code: {{range: Code}}\n"
+        );
+        let schema: SchemaDefinition = serde_norway::from_str(&yaml).expect("fixture schema");
+        let shapes = build_shacl_graph(&schema).expect("shapes");
+        let sh_in = make_iri("http://www.w3.org/ns/shacl#in").unwrap();
+        assert_eq!(
+            shapes
+                .triples_matching(
+                    sophia::api::term::matcher::Any,
+                    [sh_in],
+                    sophia::api::term::matcher::Any
+                )
+                .count(),
+            2,
+            "each class's property shape closes the enum with its own sh:in"
+        );
+    }
+
+    /// Concatenated N-Triples merge blank nodes that share a label, so two
+    /// schemas' structural nodes share a label only when they are the same
+    /// structure.
+    #[test]
+    fn concatenated_schemas_keep_their_structural_nodes_apart() {
+        let nt = |values: &[&str]| -> String {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("out.nt");
+            NTriplesWriter::new()
+                .write(&structure_fixture(values, false), &path)
+                .expect("write");
+            fs::read_to_string(&path).expect("read")
+        };
+        let two = [nt(&["done", "planned"]), nt(&["done", "lost", "planned"])].concat();
+        let store = oracle::load(oxigraph::io::RdfFormat::NTriples, &two);
+        let rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+        assert!(
+            !oracle::ask(
+                &store,
+                &format!(
+                    "ASK {{ ?cell ?p ?a, ?b \
+                     FILTER(?p IN (<{rdf}first>, <{rdf}rest>) && ?a != ?b) }}"
+                )
+            ),
+            "no list cell of one schema is a cell of the other; got:\n{two}"
+        );
+        let one = nt(&["done", "planned"]);
+        let same = [nt(&["done", "planned"]), nt(&["done", "planned"])].concat();
+        assert_eq!(
+            oracle::load(oxigraph::io::RdfFormat::NTriples, &same)
+                .len()
+                .expect("len"),
+            oracle::load(oxigraph::io::RdfFormat::NTriples, &one)
+                .len()
+                .expect("len"),
+            "two copies of one schema are one graph"
         );
     }
 
@@ -2666,7 +3049,7 @@ mod tests {
     fn an_enum_ranged_slot_ranges_over_the_enum_class() {
         let graph = build_rdf_graph(&enum_fixture()).expect("graph");
         assert!(
-            has_iri_triple(
+            has_triple(
                 &graph,
                 "https://example.org/orders/status",
                 "http://www.w3.org/2000/01/rdf-schema#range",
@@ -2684,7 +3067,7 @@ mod tests {
         let graph = build_rdf_graph(&union_tbox_fixture()).expect("graph");
         let qualifies = "https://example.org/prov/qualifies";
         assert!(
-            has_iri_triple(
+            has_triple(
                 &graph,
                 qualifies,
                 "http://www.w3.org/1999/02/22-rdf-syntax-ns#type",
@@ -2693,7 +3076,7 @@ mod tests {
             "a union of classes is an object property"
         );
         assert!(
-            !has_iri_triple(
+            !has_triple(
                 &graph,
                 qualifies,
                 "http://www.w3.org/1999/02/22-rdf-syntax-ns#type",
@@ -2720,7 +3103,7 @@ mod tests {
         );
         let union_node = &ranges[0];
         assert!(
-            has_iri_triple(
+            has_triple(
                 &graph,
                 union_node,
                 "http://www.w3.org/1999/02/22-rdf-syntax-ns#type",
