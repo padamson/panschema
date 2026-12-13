@@ -1,0 +1,47 @@
+IRIs in ex: ex:Book, ex:Shelf, ex:Tagged, ex:Thing, ex:id, ex:label, ex:tag
+node shapes: ex:Book, ex:Shelf, ex:Tagged, ex:Thing, schema:Person
+Shelf
+  node shape: ex:Shelf (the class IRI: True)
+  sh:targetClass: ex:Shelf
+  sh:closed: true
+  sh:ignoredProperties: rdf:type
+  other predicates: none
+  property shapes: 2, all blank: True
+  their sh:path: ex:id, ex:label
+  predicates on them: sh:datatype, sh:maxCount, sh:nodeKind, sh:order, sh:path
+Thing (abstract)
+  node shape: ex:Thing (the class IRI: True)
+  sh:targetClass: ex:Thing
+  sh:closed: false
+  sh:ignoredProperties: ex:label, ex:tag, rdf:type
+  other predicates: none
+  property shapes: 1, all blank: True
+  their sh:path: ex:id
+  predicates on them: sh:datatype, sh:maxCount, sh:nodeKind, sh:order, sh:path
+Tagged (mixin)
+  node shape: ex:Tagged (the class IRI: True)
+  sh:targetClass: ex:Tagged
+  sh:closed: false
+  sh:ignoredProperties: rdf:type
+  other predicates: none
+  property shapes: 1, all blank: True
+  their sh:path: ex:tag
+  predicates on them: sh:datatype, sh:maxCount, sh:nodeKind, sh:order, sh:path
+Book (is_a Thing, mixin Tagged)
+  node shape: ex:Book (the class IRI: True)
+  sh:targetClass: ex:Book
+  sh:closed: true
+  sh:ignoredProperties: rdf:type
+  other predicates: none
+  property shapes: 3, all blank: True
+  their sh:path: ex:id, ex:label, ex:tag
+  predicates on them: sh:datatype, sh:maxCount, sh:nodeKind, sh:order, sh:path
+Person (class_uri schema:Person)
+  node shape: schema:Person (the class IRI: True)
+  sh:targetClass: schema:Person
+  sh:closed: true
+  sh:ignoredProperties: rdf:type
+  other predicates: none
+  property shapes: 2, all blank: True
+  their sh:path: ex:id, ex:label
+  predicates on them: sh:datatype, sh:maxCount, sh:nodeKind, sh:order, sh:path

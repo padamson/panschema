@@ -185,6 +185,7 @@ Input → Reader → LinkML IR → [Filters] → Writer → Output
 | 56 | [Testing Declared Claims](features/56-testing-declared-claims.md) | `verify --entry <name> --data <file>` checks a fixture against the manifest's graphs; `verify --message-format json` writes every finding with a kind; per-file `verify` notes claims it did not check | **Complete; ships in the next release** |
 | 57 | [Checking One Record](features/57-checking-one-record.md) | `panschema-model` checks one record (a request body or a generated struct) against its class's rules and slot constraints, with `verify`'s findings | **Complete; ships in the next release** |
 | 58 | [Structural Nodes as Blank Nodes](features/58-structural-nodes-as-blank-nodes.md) | OWL and SHACL write list cells, a union's range, property shapes, and rule shapes as blank nodes, so the schema's namespace names only its own terms | **Complete; ships in the next release** |
+| 59 | [Classes as Their Own Node Shapes](features/59-classes-as-their-own-node-shapes.md) | Each class's SHACL node shape is the class IRI, as `gen-shacl` writes it, so the shapes mint no IRI of their own | **Complete; ships in the next release** |
 
 ## Delivery Approach
 

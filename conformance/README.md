@@ -96,6 +96,20 @@ repeat byte for byte. It is the reference for how panschema's OWL and
 SHACL writers name those nodes.
 
 ```bash
+uv run --project conformance conformance/probe_node_shapes.py
+```
+
+The node-shape probe puts a concrete class, an abstract class, a mixin, a
+subclass of both, and a class whose `class_uri` is `schema:Person` through
+`gen-shacl`, and prints each class's node shape, its targets, its
+`sh:closed` and `sh:ignoredProperties`, and its property shapes. Every
+node shape is the class's own IRI and targets itself, `schema:Person`
+included, and no shape IRI is minted. Concrete classes are closed, the
+abstract class and the mixin are not, and the abstract class's ignored
+properties include the slots its subclasses add. It is the reference for
+how panschema's SHACL writer names a node shape.
+
+```bash
 uv run --project conformance conformance/probe_mixin_flag.py
 ```
 

@@ -120,15 +120,15 @@ mod tests {
         load(oxigraph::io::RdfFormat::Turtle, &ttl)
     }
 
-    use crate::rdf_serializers::oracle::{ask, load};
+    use crate::rdf_serializers::oracle::{ask, load, named_in};
 
     const SH: &str = "http://www.w3.org/ns/shacl#";
     const EX: &str = "http://example.org/test";
 
     /// A SPARQL pattern binding `?pre` and `?post` to the condition shapes
-    /// of a rule on `{EX}#{shape}`: `sh:or ( [ sh:not ?pre ] ?post )`.
-    fn rule_on(shape: &str) -> String {
-        format!("<{EX}#{shape}> <{SH}or> ( [ <{SH}not> ?pre ] ?post ) .")
+    /// of a rule on class `{EX}#{class}`: `sh:or ( [ sh:not ?pre ] ?post )`.
+    fn rule_on(class: &str) -> String {
+        format!("<{EX}#{class}> <{SH}or> ( [ <{SH}not> ?pre ] ?post ) .")
     }
 
     /// A slot-level `is_a` has no SHACL Core form, so the writer reports
@@ -337,7 +337,7 @@ mod tests {
                 &store,
                 &format!(
                     "PREFIX sh: <{SH}> ASK {{ \
-                       <{EX}#AssessmentShape> sh:property ?ps . \
+                       <{EX}#Assessment> sh:property ?ps . \
                        ?ps sh:path <{EX}#verdict> ; sh:in ?list }}"
                 )
             ),
@@ -455,41 +455,70 @@ mod tests {
     }
 
     #[test]
-    fn a_declared_mixin_keeps_its_node_shape() {
-        // gen-shacl gives a mixin a shape, and the OWL output makes each
-        // mixing class a subclass of it, so with the ontology merged into
-        // the data the shape targets every mixing record.
+    fn a_class_is_its_own_node_shape() {
+        // gen-shacl gives a mixin a shape too; the OWL output makes each mixing
+        // class a subclass of it, so merged with the ontology it targets them.
         let mut schema = schema_with_constrained_class();
-        let mut stamped = ClassDefinition::new("Stamped");
-        stamped.class_uri = Some(format!("{EX}#Stamped"));
-        stamped.mixin = true;
-        schema.classes.insert("Stamped".to_string(), stamped);
+        let mut thing = ClassDefinition::new("Thing");
+        thing.r#abstract = true;
+        let mut tagged = ClassDefinition::new("Tagged");
+        tagged.mixin = true;
+        let mut book = ClassDefinition::new("Book");
+        book.is_a = Some("Thing".to_string());
+        book.mixins = vec!["Tagged".to_string()];
+        for mut class in [thing, tagged, book] {
+            class.class_uri = Some(format!("{EX}#{}", class.name));
+            schema.classes.insert(class.name.clone(), class);
+        }
+        let store = render_to_store(&schema);
+        let classes = ["Provider", "Deployment", "Thing", "Tagged", "Book"];
+        for name in classes {
+            assert!(
+                ask(
+                    &store,
+                    &format!(
+                        "ASK {{ <{EX}#{name}> a <{SH}NodeShape> ; <{SH}targetClass> <{EX}#{name}> }}"
+                    )
+                ),
+                "{name} must be a NodeShape targeting itself"
+            );
+        }
+        let class_iris = classes.map(|name| format!("<{EX}#{name}>")).join(", ");
+        assert!(
+            !ask(
+                &store,
+                &format!("ASK {{ ?s a <{SH}NodeShape> FILTER(?s NOT IN ({class_iris})) }}")
+            ),
+            "every node shape must be a class IRI, none minted beside it"
+        );
+    }
+
+    #[test]
+    fn a_class_from_another_vocabulary_mints_nothing_there() {
+        const SDO: &str = "http://schema.org/";
+        let mut schema = schema_with_constrained_class();
+        let mut person = ClassDefinition::new("Person");
+        person.class_uri = Some(format!("{SDO}Person"));
+        let mut name = SlotDefinition::new("name");
+        name.required = true;
+        person.attributes.insert("name".to_string(), name);
+        schema.classes.insert("Person".to_string(), person);
         let store = render_to_store(&schema);
         assert!(
             ask(
                 &store,
                 &format!(
-                    "ASK {{ <{EX}#StampedShape> a <{SH}NodeShape> ; <{SH}targetClass> <{EX}#Stamped> }}"
+                    "ASK {{ <{SDO}Person> a <{SH}NodeShape> ; <{SH}targetClass> <{SDO}Person> ; \
+                     <{SH}property> [ <{SH}path> <{EX}#name> ; <{SH}minCount> 1 ] }}"
                 )
             ),
-            "expected a NodeShape targeting Stamped"
+            "the shape must sit at the class_uri and carry the class's property shapes"
         );
-    }
-
-    #[test]
-    fn every_class_gets_a_node_shape_targeting_its_iri() {
-        let store = render_to_store(&schema_with_constrained_class());
-        for name in ["Provider", "Deployment"] {
-            assert!(
-                ask(
-                    &store,
-                    &format!(
-                        "ASK {{ <{EX}#{name}Shape> a <{SH}NodeShape> ; <{SH}targetClass> <{EX}#{name}> }}"
-                    )
-                ),
-                "expected a NodeShape targeting {name}"
-            );
-        }
+        assert_eq!(
+            named_in(&store, SDO),
+            ["Person"],
+            "the shapes must name no IRI in schema.org but the class itself"
+        );
     }
 
     #[test]
@@ -501,7 +530,7 @@ mod tests {
             ask(
                 &store,
                 &format!(
-                    "ASK {{ <{EX}#DeploymentShape> <{SH}property> ?p . \
+                    "ASK {{ <{EX}#Deployment> <{SH}property> ?p . \
                      ?p <{SH}path> <{EX}#code> ; <{SH}minCount> 1 ; <{SH}pattern> \"^[A-Z]+$\" }}"
                 )
             ),
@@ -647,7 +676,7 @@ mod tests {
                 &format!(
                     "ASK {{ {} ?pre <{SH}property> [ <{SH}path> <{EX}#verdict> ; \
                      <{SH}minCount> 1 ] }}",
-                    rule_on("ImageShape")
+                    rule_on("Image")
                 ),
             ),
             "PRESENT is `at least one value`: sh:minCount 1"
@@ -679,7 +708,7 @@ mod tests {
                 &format!(
                     "ASK {{ {} ?pre <{SH}property> [ <{SH}path> <{EX}#verdict> ; \
                      <{SH}maxCount> 0 ] }}",
-                    rule_on("ImageShape")
+                    rule_on("Image")
                 ),
             ),
             "ABSENT is `no values`: sh:maxCount 0"
@@ -729,7 +758,7 @@ mod tests {
                            ?ps <{SH}path> <{EX}#verdict> ; <{SH}or> ?l .\n\
                            ?l rdf:rest*/rdf:first ?a . ?a <{SH}hasValue> \"approved\" .\n\
                            ?l rdf:rest*/rdf:first ?b . ?b <{SH}hasValue> \"rejected\" }}",
-                    rule_on("ImageShape")
+                    rule_on("Image")
                 ),
             ),
             "each alternative value becomes an sh:or member with sh:hasValue"
@@ -788,7 +817,7 @@ mod tests {
                            ?alt0 <{SH}property> ?p0 . ?p0 <{SH}hasValue> \"approved\" .\n\
                            ?l rdf:rest*/rdf:first ?alt1 .\n\
                            ?alt1 <{SH}property> ?p1 . ?p1 <{SH}hasValue> \"rejected\" }}",
-                    rule_on("ImageShape")
+                    rule_on("Image")
                 ),
             ),
             "alternative condition sets become sh:or members with their own property shapes"
@@ -823,7 +852,7 @@ mod tests {
                 &format!(
                     "ASK {{ {} ?pre <{SH}property> ?p . \
                      ?p <{SH}path> <{EX}#status> ; <{SH}hasValue> \"actual\" }}",
-                    rule_on("DeploymentShape")
+                    rule_on("Deployment")
                 )
             ),
             "precondition should project equals_string → sh:hasValue"
@@ -835,7 +864,7 @@ mod tests {
                 &format!(
                     "ASK {{ {} ?post <{SH}property> ?p . \
                      ?p <{SH}path> <{EX}#region> ; <{SH}minCount> 1 }}",
-                    rule_on("DeploymentShape")
+                    rule_on("Deployment")
                 )
             ),
             "postcondition should project required → sh:minCount 1"
@@ -1062,7 +1091,7 @@ mod tests {
                 &store,
                 &format!(
                     "ASK {{ {} ?pre <{SH}property> ?p . ?p <{SH}path> <{EX}#statusProp> }}",
-                    rule_on("DeploymentShape")
+                    rule_on("Deployment")
                 )
             ),
             "a rule condition must resolve the referenced slot's own slot_uri for sh:path"
@@ -1125,7 +1154,7 @@ mod tests {
                 &format!(
                     "ASK {{ {} ?pre <{SH}property> [ <{SH}path> <{EX}#priority> ; \
                      <{SH}hasValue> 1 ] }}",
-                    rule_on("TaskShape")
+                    rule_on("Task")
                 )
             ),
             "equals_number on an integer range must emit an xsd:integer hasValue"
@@ -1185,7 +1214,7 @@ mod tests {
                 &format!(
                     "ASK {{ {} ?pre <{SH}property> [ <{SH}path> <{EX}#score> ; <{SH}hasValue> \
                      \"4.2\"^^<http://www.w3.org/2001/XMLSchema#float> ] }}",
-                    rule_on("TaskShape")
+                    rule_on("Task")
                 )
             ),
             "equals_number on a float range must emit an xsd:float hasValue, \
@@ -1248,7 +1277,7 @@ mod tests {
                 &format!(
                     "ASK {{ {} ?post <{SH}property> [ <{SH}path> <{EX}#amount> ; \
                      <{SH}hasValue> 5 ] }}",
-                    rule_on("GateShape")
+                    rule_on("Gate")
                 )
             ),
             "postcondition equals_number on an integer slot must emit an xsd:integer hasValue"

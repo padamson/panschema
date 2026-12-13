@@ -101,7 +101,8 @@ for generated structure.
   dataset node keep the labels [Feature 53](53-self-describing-datasets.md)
   gives them.
 - Out of scope: naming node shapes by the class IRI, as `gen-shacl` does
-  (`ex:Shelf`, where panschema writes `ex:ShelfShape`).
+  (`ex:Shelf`, where panschema wrote `ex:ShelfShape`).
+  [Feature 59](59-classes-as-their-own-node-shapes.md) does this.
 - Found while testing, and out of scope here:
   - A slot whose range is an `any_of` (`size: {any_of: [{range:
     integer}, {range: float}]}`) gets no `sh:or` in SHACL, where

@@ -1106,12 +1106,13 @@ fn emit_instances(
     Ok(())
 }
 
-/// Build a SHACL shapes graph from the LinkML IR: one `sh:NodeShape` per
-/// class (`sh:targetClass` its IRI) with a `sh:property` shape per effective
-/// slot carrying that slot's value constraints. A separate artifact from the
-/// OWL graph ([`build_rdf_graph`]) — a validation shapes file a SHACL engine
-/// consumes — but built from the same IRI derivation, so every shape targets
-/// the class/property IRIs the OWL output declares.
+/// Build a SHACL shapes graph from the LinkML IR: each class is its own
+/// `sh:NodeShape`, with `sh:targetClass` the same IRI, as `gen-shacl` writes
+/// it, and a `sh:property` shape per effective slot carrying that slot's
+/// value constraints. A separate artifact from the OWL graph
+/// ([`build_rdf_graph`]) — a validation shapes file a SHACL engine consumes —
+/// but built from the same IRI derivation, so every shape targets the
+/// class/property IRIs the OWL output declares.
 ///
 /// SHACL Core only. Slot `range` → `sh:datatype` (scalar), `sh:class`
 /// (class-valued), or `sh:in` over the value IRIs (enum-valued — the same
@@ -1129,12 +1130,10 @@ pub fn build_shacl_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
     let t = ShaclTerms::new()?;
 
     for (name, class_def) in &schema.classes {
-        let class_iri_str = class_iri_string(name, class_def, schema);
-        let class_iri = make_iri(&class_iri_str)?;
-        let shape = iri_term(&format!("{class_iri_str}Shape"))?;
+        let shape = iri_term(&class_iri_string(name, class_def, schema))?;
 
         triple(&mut graph, &shape, rdf::type_, &t.node_shape)?;
-        triple(&mut graph, &shape, &t.target_class, &class_iri)?;
+        triple(&mut graph, &shape, &t.target_class, &shape)?;
 
         let effective = crate::linkml_resolve::resolve_effective_slots(class_def, schema);
         for (slot_name, slot) in &effective {
@@ -1172,7 +1171,7 @@ pub fn build_shacl_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
             let pre_shape = emit_condition_shape(&mut graph, &t, pre, &effective, schema)?;
             let post_shape = emit_condition_shape(&mut graph, &t, post, &effective, schema)?;
 
-            // `<classShape> sh:or ( [ sh:not <pre> ] <post> )`.
+            // `<class> sh:or ( [ sh:not <pre> ] <post> )`.
             let not_pre = fresh_node();
             triple(&mut graph, &not_pre, &t.not_, &pre_shape)?;
             emit_rdf_list(&mut graph, &shape, &t.or_, [not_pre, post_shape])?;
@@ -1832,6 +1831,31 @@ pub(crate) mod oracle {
             .load_from_slice(format, content)
             .unwrap_or_else(|e| panic!("does not load: {e}\n\n{content}"));
         store
+    }
+
+    /// Every IRI `store` holds in `namespace`, written without it.
+    pub(crate) fn named_in(store: &oxigraph::store::Store, namespace: &str) -> Vec<String> {
+        use oxigraph::model::{NamedOrBlankNode, Term};
+        let mut names: Vec<String> = store
+            .iter()
+            .map(|quad| quad.expect("quad"))
+            .flat_map(|quad| {
+                let subject = match quad.subject {
+                    NamedOrBlankNode::NamedNode(n) => Some(n.into_string()),
+                    _ => None,
+                };
+                let object = match quad.object {
+                    Term::NamedNode(n) => Some(n.into_string()),
+                    _ => None,
+                };
+                [subject, Some(quad.predicate.into_string()), object]
+            })
+            .flatten()
+            .filter_map(|iri| iri.strip_prefix(namespace).map(str::to_string))
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 }
 
@@ -2720,31 +2744,6 @@ mod tests {
         outputs
     }
 
-    /// Every IRI `store` holds in `namespace`, written without it.
-    fn named_in(store: &oxigraph::store::Store, namespace: &str) -> Vec<String> {
-        use oxigraph::model::{NamedOrBlankNode, Term};
-        let mut names: Vec<String> = store
-            .iter()
-            .map(|quad| quad.expect("quad"))
-            .flat_map(|quad| {
-                let subject = match quad.subject {
-                    NamedOrBlankNode::NamedNode(n) => Some(n.into_string()),
-                    _ => None,
-                };
-                let object = match quad.object {
-                    Term::NamedNode(n) => Some(n.into_string()),
-                    _ => None,
-                };
-                [subject, Some(quad.predicate.into_string()), object]
-            })
-            .flatten()
-            .filter_map(|iri| iri.strip_prefix(namespace).map(str::to_string))
-            .collect();
-        names.sort();
-        names.dedup();
-        names
-    }
-
     /// A registered namespace answers only for the schema's terms, so no
     /// structural node is named in it.
     #[test]
@@ -2765,11 +2764,8 @@ mod tests {
         ]);
         let shacl = terms(&[
             "Box",
-            "BoxShape",
             "Crate",
-            "CrateShape",
             "Shelf",
-            "ShelfShape",
             "Status#done",
             "Status#planned",
             "holds",
@@ -2783,7 +2779,7 @@ mod tests {
         {
             let expected = if name == "shapes.ttl" { &shacl } else { &owl };
             assert_eq!(
-                &named_in(&store, SHELF),
+                &oracle::named_in(&store, SHELF),
                 expected,
                 "{name} names only the schema's terms; got:\n{content}"
             );
@@ -2843,14 +2839,14 @@ mod tests {
             (
                 "the enum-ranged property closes its values with sh:in",
                 format!(
-                    "ASK {{ <{SHELF}ShelfShape> <{SH}property> [ <{SH}path> <{SHELF}status> ; \
+                    "ASK {{ <{SHELF}Shelf> <{SH}property> [ <{SH}path> <{SHELF}status> ; \
                      <{SH}in> ( <{SHELF}Status#done> <{SHELF}Status#planned> ) ] }}"
                 ),
             ),
             (
                 "a rule is sh:or ( [ sh:not pre ] post ), with post's alternatives",
                 format!(
-                    "ASK {{ <{SHELF}ShelfShape> <{SH}or> ( [ <{SH}not> ?pre ] ?post ) . \
+                    "ASK {{ <{SHELF}Shelf> <{SH}or> ( [ <{SH}not> ?pre ] ?post ) . \
                      ?pre <{SH}property> [ <{SH}path> <{SHELF}kind> ; <{SH}hasValue> \"big\" ] . \
                      ?post <{SH}or> ( [ <{SH}property> [ <{SH}path> <{SHELF}size> ; \
                      <{SH}minInclusive> ?min ] ] [ <{SH}property> [ <{SH}path> <{SHELF}holds> ; \
@@ -2860,7 +2856,7 @@ mod tests {
             (
                 "a condition's any_of is an sh:or of member shapes on its property shape",
                 format!(
-                    "ASK {{ <{SHELF}ShelfShape> <{SH}or> ( [ <{SH}not> ?pre ] ?post ) . \
+                    "ASK {{ <{SHELF}Shelf> <{SH}or> ( [ <{SH}not> ?pre ] ?post ) . \
                      ?pre <{SH}property> [ <{SH}path> <{SHELF}kind> ; <{SH}hasValue> \"small\" ] . \
                      ?post <{SH}property> [ <{SH}path> <{SHELF}size> ; <{SH}or> \
                      ( [ <{SH}maxInclusive> ?max ] [ <{SH}hasValue> ?seven ] ) ] . \
