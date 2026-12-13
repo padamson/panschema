@@ -694,23 +694,23 @@ fn label_blank_nodes(graph: &FastGraph) -> IoResult<FastGraph> {
 
     // Parents before children: the blank nodes hanging from an IRI, then
     // each one's blank children, breadth first.
-    let mut order: Vec<String> = parent
+    let mut roots: Vec<String> = parent
         .iter()
         .filter(|&(_, &i)| bnode(&triples[i][0]).is_none())
         .map(|(label, _)| label.clone())
         .collect();
-    order.sort();
-    let mut next = 0;
-    while next < order.len() {
-        let here = &order[next];
-        let below: Vec<String> = children
-            .get(here)
-            .into_iter()
-            .flatten()
-            .filter_map(|&i| bnode(&triples[i][2]))
-            .collect();
-        order.extend(below);
-        next += 1;
+    roots.sort();
+    let mut queue = std::collections::VecDeque::from(roots);
+    let mut order: Vec<String> = Vec::with_capacity(parent.len());
+    while let Some(here) = queue.pop_front() {
+        queue.extend(
+            children
+                .get(&here)
+                .into_iter()
+                .flatten()
+                .filter_map(|&i| bnode(&triples[i][2])),
+        );
+        order.push(here);
     }
     if let Some(unreached) = parent.keys().find(|label| !order.contains(label)) {
         return Err(IoError::Write(format!(
