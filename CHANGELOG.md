@@ -51,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A number written as a record's identifier names the record.** `id: 42` under an identifier or key slot was not read as the id, so the record was named by its count in the file. It is now the record `42`.
 - **The Postgres DDL no longer creates an enum type nothing uses.** An enum referenced only by classes that get no table (abstract, mixin, or skipped) still got its `CREATE TYPE`.
 
+### Security
+- **`panschema-model` requires `serde_json` 1.0.157, which fixes [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650), [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649), and [RUSTSEC-2026-0659](https://rustsec.org/advisories/RUSTSEC-2026-0659).** `validate_record` turns a record into JSON, and a record holding a `serde_json::value::RawValue` taken from a request body has that text parsed; crafted text could overflow the stack and abort the process (RUSTSEC-2026-0650). The library never parses JSON text itself or deserializes into a `RawValue` or a map with `bool` keys, so the other two advisories (a `RawValue` holding text that is not one JSON value, and undefined behavior on a `bool`-keyed map) reach only a caller's own use of `serde_json`; the raised requirement gives that code the fixed release too. The `panschema` CLI's lockfile carries 1.0.157.
+
 ## [0.6.0] - 2026-11-14
 
 ### Changed

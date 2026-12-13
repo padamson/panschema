@@ -15,7 +15,9 @@ readme = "README.md"
 serde = { version = "1", features = ["derive"] }
 serde_norway = "0.9"
 # `validate_record` reads a record as the JSON `serde_json` writes for it.
-serde_json = "1"
+# 1.0.157 is the first release a record's `RawValue` cannot overflow the
+# stack in (RUSTSEC-2026-0650).
+serde_json = "1.0.157"
 thiserror = "2"
 semver = "1"
 mutants = "0.0.4"
