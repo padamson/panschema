@@ -110,6 +110,25 @@ properties include the slots its subclasses add. It is the reference for
 how panschema's SHACL writer names a node shape.
 
 ```bash
+uv run --project conformance conformance/probe_closed_shapes.py
+```
+
+The closed-shapes probe puts a concrete class, a concrete subclass of it
+taking a `mixin: true` class and a concrete class as mixins, two classes
+sharing a `class_uri`, and a value object through `gen-shacl`, `gen-owl`,
+and `linkml-convert`, and prints each shape's `sh:closed`,
+`sh:ignoredProperties`, and paths, every predicate `linkml-convert` writes
+on each record, and each record a closed shape rejects with the data, OWL,
+and shapes loaded together. A concrete parent is closed and ignores the
+slots its subclass adds, and a record carries only `rdf:type` and its slot
+values (no `rdfs:label`, no identifier triple). Two verdicts are
+`gen-shacl` defects panschema does not copy: the concrete class used as a
+mixin is closed against the mixing class's slots, so LinkML's own record
+fails it, and the shared `class_uri` gets two `sh:closed` values. It is the
+reference for how panschema's SHACL writer closes a shape and what its RDF
+puts on a record.
+
+```bash
 uv run --project conformance conformance/probe_mixin_flag.py
 ```
 

@@ -3,6 +3,7 @@
 //! Provides multiple RDF serialization formats using sophia.
 //! Builds an RDF graph from LinkML IR and serializes to JSON-LD, RDF/XML, N-Triples.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
@@ -407,7 +408,17 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
         domain_class,
     } in &props
     {
-        let prop_iri = make_iri(&slot_iri_string(name, slot_def, schema))?;
+        let prop_iri_str = slot_iri_string(name, slot_def, schema);
+        // A term of RDF, RDFS, OWL, or XSD (`slot_uri: rdfs:label`) is that
+        // vocabulary's to declare, and OWL 2 DL forbids redeclaring it. A
+        // domain on it would type every term that uses it.
+        if [RDF_NS, RDFS_NS, OWL_NS, XSD_NS]
+            .iter()
+            .any(|reserved| prop_iri_str.starts_with(reserved))
+        {
+            continue;
+        }
+        let prop_iri = make_iri(&prop_iri_str)?;
 
         // An `any_of` union whose every member names a class. Such a slot has
         // no scalar `range:`, so without this it would fall through as a
@@ -549,56 +560,58 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
     }
 
     // Individuals
-    if let Some(individuals_str) = schema.annotations.get_str("panschema:individuals") {
-        let owl_named_individual = owl
-            .get("NamedIndividual")
-            .map_err(|e| IoError::Parse(e.to_string()))?;
+    let owl_named_individual = owl
+        .get("NamedIndividual")
+        .map_err(|e| IoError::Parse(e.to_string()))?;
+    for OwlIndividual { id, types, label } in owl_individuals(schema) {
+        let iri_key = format!("panschema:individual:{id}:_iri");
+        let ind_iri_str = schema
+            .annotations
+            .get_str(&iri_key)
+            .map(String::from)
+            .unwrap_or_else(|| {
+                // Same rule as instance ids: default_prefix expansion,
+                // fragment only when the schema gives nothing to expand
+                // against.
+                crate::linkml_resolve::expand_curie(schema, id)
+                    .unwrap_or_else(|| format!("{}#{}", ontology_iri_str, id))
+            });
+        let ind_iri = make_iri(&ind_iri_str)?;
 
-        for ind_id in individuals_str.split(',') {
-            let ind_id = ind_id.trim();
-            if ind_id.is_empty() {
-                continue;
-            }
-
-            // Get individual IRI
-            let iri_key = format!("panschema:individual:{}:_iri", ind_id);
-            let ind_iri_str = schema
-                .annotations
-                .get_str(&iri_key)
-                .map(String::from)
-                .unwrap_or_else(|| {
-                    // Same rule as instance ids: default_prefix expansion,
-                    // fragment only when the schema gives nothing to expand
-                    // against.
-                    crate::linkml_resolve::expand_curie(schema, ind_id)
-                        .unwrap_or_else(|| format!("{}#{}", ontology_iri_str, ind_id))
-                });
-            let ind_iri = make_iri(&ind_iri_str)?;
-
-            // rdf:type owl:NamedIndividual
-            triple(&mut graph, &ind_iri, rdf::type_, owl_named_individual)?;
-
-            // Additional types
-            let types_key = format!("panschema:individual:{}", ind_id);
-            if let Some(types_str) = schema.annotations.get_str(&types_key) {
-                for type_iri_str in types_str.split(',') {
-                    let type_iri_str = type_iri_str.trim();
-                    if !type_iri_str.is_empty() {
-                        let type_iri = make_iri(type_iri_str)?;
-                        triple(&mut graph, &ind_iri, rdf::type_, &type_iri)?;
-                    }
-                }
-            }
-
-            // rdfs:label
-            let label_key = format!("panschema:individual:{}:_label", ind_id);
-            if let Some(label) = schema.annotations.get_str(&label_key) {
-                triple(&mut graph, &ind_iri, rdfs::label, label)?;
-            }
+        triple(&mut graph, &ind_iri, rdf::type_, owl_named_individual)?;
+        for type_iri in types {
+            triple(&mut graph, &ind_iri, rdf::type_, &make_iri(type_iri)?)?;
+        }
+        if let Some(label) = label {
+            triple(&mut graph, &ind_iri, rdfs::label, label)?;
         }
     }
 
     label_blank_nodes(&graph)
+}
+
+/// An individual the OWL reader recorded in the schema's annotations: its
+/// id, the IRIs of its types, and its `rdfs:label` when the source gave one.
+struct OwlIndividual<'a> {
+    id: &'a str,
+    types: Vec<&'a str>,
+    label: Option<&'a str>,
+}
+
+fn owl_individuals(schema: &SchemaDefinition) -> Vec<OwlIndividual<'_>> {
+    let listed = |key: &str| {
+        let csv = schema.annotations.get_str(key).unwrap_or_default();
+        csv.split(',').map(str::trim).filter(|s| !s.is_empty())
+    };
+    listed("panschema:individuals")
+        .map(|id| OwlIndividual {
+            id,
+            types: listed(&format!("panschema:individual:{id}")).collect(),
+            label: schema
+                .annotations
+                .get_str(&format!("panschema:individual:{id}:_label")),
+        })
+        .collect()
 }
 
 /// A typed literal carrying one of [`crate::primitives`]' static XSD
@@ -712,7 +725,11 @@ fn label_blank_nodes(graph: &FastGraph) -> IoResult<FastGraph> {
         );
         order.push(here);
     }
-    if let Some(unreached) = parent.keys().find(|label| !order.contains(label)) {
+    let reached: std::collections::HashSet<&str> = order.iter().map(String::as_str).collect();
+    if let Some(unreached) = parent
+        .keys()
+        .find(|label| !reached.contains(label.as_str()))
+    {
         return Err(IoError::Write(format!(
             "blank node `{unreached}` hangs from no IRI in a schema graph"
         )));
@@ -825,29 +842,30 @@ pub fn build_rdf_graph_for_dataset(
 fn emit_dataset_description(graph: &mut FastGraph, dataset: &DatasetDescription) -> IoResult<()> {
     let label = dataset_node_label(dataset);
     let node = sophia::api::term::BnodeId::new_unchecked(label.as_str());
-    let term = |ns: &str, local: &str| make_iri(&format!("{ns}{local}"));
-    triple(graph, node, rdf::type_, term(DCAT_NS, "Dataset")?)?;
+    let [identifier, version, conforms_to] = dataset_description_predicates();
+    let dataset_class = make_iri(&format!("{DCAT_NS}Dataset"))?;
+    triple(graph, node, rdf::type_, dataset_class)?;
     triple(
         graph,
         node,
-        term(DCTERMS_NS, "identifier")?,
+        make_iri(&identifier)?,
         dataset.identifier.as_str(),
     )?;
-    triple(
-        graph,
-        node,
-        term(DCAT_NS, "version")?,
-        dataset.version.as_str(),
-    )?;
+    triple(graph, node, make_iri(&version)?, dataset.version.as_str())?;
     if let Some(schema) = &dataset.conforms_to {
-        triple(
-            graph,
-            node,
-            term(DCTERMS_NS, "conformsTo")?,
-            make_iri(schema)?,
-        )?;
+        triple(graph, node, make_iri(&conforms_to)?, make_iri(schema)?)?;
     }
     Ok(())
+}
+
+/// The predicates a dataset description states: its identifier, its
+/// version, and the schema it conforms to.
+fn dataset_description_predicates() -> [String; 3] {
+    [
+        format!("{DCTERMS_NS}identifier"),
+        format!("{DCAT_NS}version"),
+        format!("{DCTERMS_NS}conformsTo"),
+    ]
 }
 
 /// A blank-node label that only this dataset's description spells, so
@@ -960,12 +978,12 @@ fn instance_predicate(
 }
 
 /// Emit each instance as an `owl:NamedIndividual`: `rdf:type` per declared
-/// class, `rdfs:label` from the display name, one data-property triple per
-/// scalar slot value, and one object-property triple per id reference,
-/// resolved to the referenced instance's IRI. A record the data gives no
-/// identity is a blank node instead, typed by its class alone and with no
-/// `rdfs:label`: nothing names it, so the graph asserts no name. A
-/// conforming scalar's literal
+/// class, one data-property triple per scalar slot value, and one
+/// object-property triple per id reference, resolved to the referenced
+/// instance's IRI. No `rdfs:label`, as LinkML's RDF writes none: a record's
+/// name is a slot value, and a schema maps that slot to `rdfs:label` when it
+/// wants one. A record the data gives no identity is a blank node instead,
+/// typed by its class alone. A conforming scalar's literal
 /// carries the datatype the slot's range implies — the same derivation the
 /// SHACL writer uses for `sh:datatype`, so an integer under a float-ranged
 /// slot lands as `xsd:float` and agrees with the shapes emitted from the
@@ -1022,9 +1040,6 @@ fn emit_instances(
                 let class_iri = make_iri(&class_iri_string(class_name, class_def, schema))?;
                 triple(graph, subject, rdf::type_, &class_iri)?;
             }
-        }
-        if !inst.anonymous && !inst.label.is_empty() {
-            triple(graph, subject, rdfs::label, inst.label.as_str())?;
         }
 
         for sv in &inst.slot_values {
@@ -1109,10 +1124,18 @@ fn emit_instances(
 /// Build a SHACL shapes graph from the LinkML IR: each class is its own
 /// `sh:NodeShape`, with `sh:targetClass` the same IRI, as `gen-shacl` writes
 /// it, and a `sh:property` shape per effective slot carrying that slot's
-/// value constraints. A separate artifact from the OWL graph
-/// ([`build_rdf_graph`]) — a validation shapes file a SHACL engine consumes —
-/// but built from the same IRI derivation, so every shape targets the
-/// class/property IRIs the OWL output declares.
+/// value constraints. A concrete class's shape is closed, an abstract
+/// class's or a mixin's is not, as `gen-shacl` closes them, and each ignores
+/// `rdf:type` and the slots only the classes under it carry, where "under"
+/// is the OWL's `rdfs:subClassOf` (`is_a`, `mixins`, `subclass_of`, and the
+/// parents of any class at the same IRI), so a subclass record still
+/// conforms to every shape it falls under. A shape also ignores what
+/// panschema itself writes on a node of the class beside slot values
+/// ([`unmodeled_properties`]). Classes sharing an IRI share one shape,
+/// closed only when all of them are concrete. A separate
+/// artifact from the OWL graph ([`build_rdf_graph`]) — a validation shapes
+/// file a SHACL engine consumes — but built from the same IRI derivation, so
+/// every shape targets the class/property IRIs the OWL output declares.
 ///
 /// SHACL Core only. Slot `range` → `sh:datatype` (scalar), `sh:class`
 /// (class-valued), or `sh:in` over the value IRIs (enum-valued — the same
@@ -1129,14 +1152,88 @@ pub fn build_shacl_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
     let mut graph = FastGraph::new();
     let t = ShaclTerms::new()?;
 
+    let effective_by_class: BTreeMap<&str, BTreeMap<String, SlotDefinition>> = schema
+        .classes
+        .iter()
+        .map(|(name, class_def)| {
+            let effective = crate::linkml_resolve::resolve_effective_slots(class_def, schema);
+            (name.as_str(), effective)
+        })
+        .collect();
+    let paths: BTreeMap<&str, BTreeSet<String>> = effective_by_class
+        .iter()
+        .map(|(name, effective)| {
+            let iris = effective
+                .iter()
+                .map(|(slot_name, slot)| slot_iri_string(slot_name, slot, schema));
+            (*name, iris.collect())
+        })
+        .collect();
+    // The OWL's subclass graph, IRI to IRI: `is_a`, `mixins`, and
+    // `subclass_of` are all `rdfs:subClassOf` there, and classes sharing an
+    // IRI share its parents, so a record falls under a shape no ancestor of
+    // its own class names.
+    let mut closures: BTreeMap<String, Closure> = BTreeMap::new();
+    for (name, class_def) in &schema.classes {
+        let closure = closures
+            .entry(class_iri_string(name, class_def, schema))
+            .or_default();
+        closure.closed &= !class_def.is_abstract_or_mixin();
+        closure.own.extend(paths[name.as_str()].iter().cloned());
+        let named = class_def.is_a.iter().chain(&class_def.mixins);
+        closure
+            .parents
+            .extend(named.map(|parent| class_iri_by_name(parent, schema)));
+        let external = class_def.subclass_of.as_deref();
+        closure
+            .parents
+            .extend(external.map(|iri| expand_curie_or_verbatim(schema, iri)));
+    }
+    for (class, predicate) in unmodeled_properties(schema) {
+        if let Some(closure) = closures.get_mut(&class) {
+            closure.beside.insert(predicate);
+        }
+    }
+    let mut ignored: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (iri, closure) in &closures {
+        let mut seen = BTreeSet::from([iri.as_str()]);
+        let mut above = vec![iri.as_str()];
+        while let Some(here) = above.pop() {
+            // An IRI no class here declares has no shape and no known parent.
+            let Some(ancestor) = closures.get(here) else {
+                continue;
+            };
+            let carried = closure.own.iter().chain(&closure.beside);
+            ignored
+                .entry(here)
+                .or_default()
+                .extend(carried.map(String::as_str));
+            let parents = ancestor.parents.iter().map(String::as_str);
+            above.extend(parents.filter(|parent| seen.insert(parent)));
+        }
+    }
+    for (iri, closure) in &closures {
+        let shape = iri_term(iri)?;
+        triple(&mut graph, &shape, &t.closed, closure.closed)?;
+        let rdf_type = format!("{RDF_NS}type");
+        let undeclared = ignored[iri.as_str()]
+            .iter()
+            .filter(|path| !closure.own.contains(**path));
+        let ignored = std::iter::once(rdf_type.as_str())
+            .chain(undeclared.copied())
+            .map(iri_term)
+            .collect::<IoResult<Vec<Node>>>()?;
+        emit_rdf_list(&mut graph, &shape, &t.ignored_properties, ignored)?;
+    }
+
     for (name, class_def) in &schema.classes {
         let shape = iri_term(&class_iri_string(name, class_def, schema))?;
 
         triple(&mut graph, &shape, rdf::type_, &t.node_shape)?;
         triple(&mut graph, &shape, &t.target_class, &shape)?;
 
-        let effective = crate::linkml_resolve::resolve_effective_slots(class_def, schema);
-        for (slot_name, slot) in &effective {
+        let effective = &effective_by_class[name.as_str()];
+        for (slot_name, slot) in effective {
             let path = make_iri(&slot_iri_string(slot_name, slot, schema))?;
             emit_property_shape(
                 &mut graph,
@@ -1168,8 +1265,8 @@ pub fn build_shacl_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
             let pre = rule.preconditions.as_ref().unwrap();
             let post = rule.postconditions.as_ref().unwrap();
 
-            let pre_shape = emit_condition_shape(&mut graph, &t, pre, &effective, schema)?;
-            let post_shape = emit_condition_shape(&mut graph, &t, post, &effective, schema)?;
+            let pre_shape = emit_condition_shape(&mut graph, &t, pre, effective, schema)?;
+            let post_shape = emit_condition_shape(&mut graph, &t, post, effective, schema)?;
 
             // `<class> sh:or ( [ sh:not <pre> ] <post> )`.
             let not_pre = fresh_node();
@@ -1181,11 +1278,52 @@ pub fn build_shacl_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
     label_blank_nodes(&graph)
 }
 
+/// What closes one node shape: whether every class at its IRI is concrete,
+/// the paths those classes declare, what else a node of the class carries
+/// ([`unmodeled_properties`]), and the IRIs the OWL makes it a subclass of.
+struct Closure {
+    closed: bool,
+    own: BTreeSet<String>,
+    beside: BTreeSet<String>,
+    parents: BTreeSet<String>,
+}
+
+impl Default for Closure {
+    fn default() -> Self {
+        Self {
+            closed: true,
+            own: BTreeSet::new(),
+            beside: BTreeSet::new(),
+            parents: BTreeSet::new(),
+        }
+    }
+}
+
+/// What panschema's own graphs state about a node of a class beside its
+/// slot values, as (class IRI, predicate IRI): the dataset description's
+/// properties at `dcat:Dataset`, and `rdfs:label` at each type of an
+/// individual read from OWL, which keeps its label. A closed shape ignores
+/// these, so what panschema writes conforms to the shapes it writes.
+fn unmodeled_properties(schema: &SchemaDefinition) -> Vec<(String, String)> {
+    let dataset = format!("{DCAT_NS}Dataset");
+    let described = dataset_description_predicates()
+        .into_iter()
+        .map(|predicate| (dataset.clone(), predicate));
+    let labeled = owl_individuals(schema)
+        .into_iter()
+        .filter(|individual| individual.label.is_some())
+        .flat_map(|individual| individual.types)
+        .map(|class| (class.to_string(), format!("{RDFS_NS}label")));
+    described.chain(labeled).collect()
+}
+
 /// The SHACL predicate IRIs the shapes graph uses, as owned `Iri<String>`
 /// (so no `Namespace`/`NsTerm` lifetime threads through the builders).
 struct ShaclTerms {
     node_shape: Iri<String>,
     target_class: Iri<String>,
+    closed: Iri<String>,
+    ignored_properties: Iri<String>,
     property: Iri<String>,
     path: Iri<String>,
     datatype: Iri<String>,
@@ -1207,6 +1345,8 @@ impl ShaclTerms {
         Ok(Self {
             node_shape: sh("NodeShape")?,
             target_class: sh("targetClass")?,
+            closed: sh("closed")?,
+            ignored_properties: sh("ignoredProperties")?,
             property: sh("property")?,
             path: sh("path")?,
             datatype: sh("datatype")?,
@@ -1831,6 +1971,32 @@ pub(crate) mod oracle {
             .load_from_slice(format, content)
             .unwrap_or_else(|e| panic!("does not load: {e}\n\n{content}"));
         store
+    }
+
+    /// The sorted values `?v` takes in `query`'s solutions: an IRI as itself,
+    /// a literal as its lexical form.
+    pub(crate) fn select(store: &oxigraph::store::Store, query: &str) -> Vec<String> {
+        use oxigraph::model::Term;
+        use oxigraph::sparql::{QueryResults, SparqlEvaluator};
+        let QueryResults::Solutions(rows) = SparqlEvaluator::new()
+            .parse_query(query)
+            .unwrap_or_else(|e| panic!("invalid SPARQL query: {e}\n\n{query}"))
+            .on_store(store)
+            .execute()
+            .expect("query execution failed")
+        else {
+            panic!("expected solutions\n{query}");
+        };
+        let mut values: Vec<String> = rows
+            .map(|row| match row.expect("row").get("v") {
+                Some(Term::NamedNode(n)) => n.as_str().to_string(),
+                Some(Term::Literal(l)) => l.value().to_string(),
+                Some(other) => other.to_string(),
+                None => String::new(),
+            })
+            .collect();
+        values.sort();
+        values
     }
 
     /// Every IRI `store` holds in `namespace`, written without it.
@@ -2733,15 +2899,20 @@ mod tests {
     ) -> Vec<(&'static str, String, oxigraph::store::Store)> {
         let mut outputs =
             each_rdf_serialization(schema, &crate::instances::InstanceSet::default(), None);
+        let content = shapes_turtle(schema);
+        let store = oracle::load(oxigraph::io::RdfFormat::Turtle, &content);
+        outputs.push(("shapes.ttl", content, store));
+        outputs
+    }
+
+    /// The SHACL shapes `ShaclWriter` writes for `schema`, as Turtle.
+    fn shapes_turtle(schema: &SchemaDefinition) -> String {
         let temp_dir = TempDir::new().expect("temp dir");
         let path = temp_dir.path().join("shapes.ttl");
         crate::shacl_writer::ShaclWriter::new()
             .write(schema, &path)
-            .expect("write");
-        let content = fs::read_to_string(&path).expect("read");
-        let store = oracle::load(oxigraph::io::RdfFormat::Turtle, &content);
-        outputs.push(("shapes.ttl", content, store));
-        outputs
+            .expect("write shapes");
+        fs::read_to_string(&path).expect("read shapes")
     }
 
     /// A registered namespace answers only for the schema's terms, so no
@@ -3229,10 +3400,15 @@ mod tests {
     /// `data` read against the depot schema, whose `Stamp` and `Size`
     /// declare no identifier or key.
     fn depot_abox(data: &str) -> (SchemaDefinition, crate::instances::InstanceSet) {
-        let mut schema: SchemaDefinition = serde_norway::from_str(include_str!(
-            "../../panschema-model/tests/fixtures/depot.yaml"
-        ))
-        .expect("schema");
+        abox(
+            include_str!("../../panschema-model/tests/fixtures/depot.yaml"),
+            data,
+        )
+    }
+
+    /// The schema `schema_yaml` declares and the records `data` holds.
+    fn abox(schema_yaml: &str, data: &str) -> (SchemaDefinition, crate::instances::InstanceSet) {
+        let mut schema: SchemaDefinition = serde_norway::from_str(schema_yaml).expect("schema");
         crate::linkml_resolve::materialize_default_range(&mut schema);
         let data: serde_norway::Value = serde_norway::from_str(data).expect("data");
         let set = crate::instances::InstanceSet::from_linkml_data(&schema, &data);
@@ -3258,6 +3434,149 @@ mod tests {
     fn depot_ntriples(data: &str, dataset: Option<DatasetDescription>) -> String {
         let (schema, set) = depot_abox(data);
         ntriples(&schema, set, dataset)
+    }
+
+    /// A shop whose records span a concrete parent and its subclass (which
+    /// takes a mixin and a concrete class as mixins), a record with no
+    /// identifier, an enum value, a reference, two classes sharing one
+    /// IRI of which only one has a parent, and a class at `dcat:Dataset`.
+    const SHOP: &str = "id: https://example.org/shop
+name: shop
+prefixes:
+  shop: https://example.org/shop/
+  dcat: http://www.w3.org/ns/dcat#
+default_prefix: shop
+default_range: string
+enums:
+  Status:
+    permissible_values: {open: {}, shut: {}}
+classes:
+  Shop:
+    tree_root: true
+    attributes:
+      items: {range: Item, multivalued: true, inlined_as_list: true}
+      books: {range: Book, multivalued: true, inlined_as_list: true}
+      robots: {range: Android, multivalued: true, inlined_as_list: true}
+      catalogs: {range: Catalog, multivalued: true, inlined_as_list: true}
+  Being:
+    slots: [id]
+  Person:
+    class_uri: shop:Agent
+    is_a: Being
+    attributes:
+      nickname: {}
+  Android:
+    class_uri: shop:Agent
+    attributes:
+      serial: {}
+  Catalog:
+    class_uri: dcat:Dataset
+    is_a: Being
+    attributes:
+      title: {}
+  Item:
+    slots: [id, name, status, notes]
+  Book:
+    is_a: Item
+    mixins: [Tagged, Stamped]
+    attributes:
+      pages: {range: integer}
+      related: {range: Item}
+  Tagged:
+    mixin: true
+    attributes:
+      tag: {}
+  Stamped:
+    attributes:
+      stamp: {}
+  Note:
+    attributes:
+      text: {}
+slots:
+  id: {identifier: true}
+  name: {}
+  status: {range: Status}
+  notes: {range: Note, multivalued: true, inlined_as_list: true}
+";
+
+    /// `graph` (N-Triples: the OWL and whatever panschema wrote beside it)
+    /// and `schema`'s shapes, loaded together as a SHACL engine sees them,
+    /// with whether any node carries a predicate a closed shape it falls
+    /// under rejects: SHACL's closed-shape rule in SPARQL
+    /// (`conformance/probe_closed_shapes.py` runs the same query against
+    /// LinkML's own output).
+    fn breaks_a_closed_shape(schema: &SchemaDefinition, graph: &str) -> (bool, String) {
+        let shapes = shapes_turtle(schema);
+        let store = oracle::load(oxigraph::io::RdfFormat::NTriples, graph);
+        store
+            .load_from_slice(oxigraph::io::RdfFormat::Turtle, &shapes)
+            .expect("shapes load");
+        let query = format!(
+            "ASK {{ ?shape a <{SH_NS}NodeShape> ; <{SH_NS}closed> true ; \
+             <{SH_NS}targetClass> ?class . \
+             ?record <{RDF_NS}type>/<{RDFS_NS}subClassOf>* ?class . ?record ?p ?o . \
+             FILTER NOT EXISTS {{ ?shape <{SH_NS}property>/<{SH_NS}path> ?p }} \
+             FILTER NOT EXISTS {{ ?shape <{SH_NS}ignoredProperties>/<{RDF_NS}rest>*/<{RDF_NS}first> ?p }} }}"
+        );
+        (oracle::ask(&store, &query), format!("{graph}\n{shapes}"))
+    }
+
+    /// [`breaks_a_closed_shape`] for the shop's `data`, published as a
+    /// described dataset.
+    fn shop_breaks_a_closed_shape(data: &str) -> (bool, String) {
+        let (schema, set) = abox(SHOP, data);
+        let graph = ntriples(&schema, set, Some(worked_example()));
+        breaks_a_closed_shape(&schema, &graph)
+    }
+
+    #[test]
+    fn a_record_breaks_a_closed_shape_only_with_an_undeclared_property() {
+        let conforming = "items:
+  - {id: i1, name: Lamp, status: open, notes: [{text: fragile}]}
+  - {id: i2, status: shut}
+books:
+  - {id: b1, name: Dune, pages: 412, tag: classic, stamp: first, related: i1}
+robots:
+  - {serial: r2}
+catalogs:
+  - {id: c1, title: Spring}
+";
+        let (broken, content) = shop_breaks_a_closed_shape(conforming);
+        assert!(
+            !broken,
+            "every node panschema writes must conform to the closed shapes: the subclass \
+             record under its parent's shape, the note with no identifier, the record whose \
+             class shares an IRI with a subclass of another, and the dataset description \
+             under a class at `dcat:Dataset`; got:\n{content}"
+        );
+        let (broken, content) = shop_breaks_a_closed_shape("items:\n  - {id: i1, color: red}\n");
+        assert!(
+            broken,
+            "a record with a property its class does not declare must break its closed \
+             shape; got:\n{content}"
+        );
+    }
+
+    #[test]
+    fn an_owl_sources_individuals_conform_to_its_closed_shapes() {
+        use crate::io::Reader;
+        let schema = crate::owl_reader::OwlReader::new()
+            .read(Path::new("tests/fixtures/reference.ttl"))
+            .expect("reference.ttl reads");
+        let temp_dir = TempDir::new().expect("temp dir");
+        let path = temp_dir.path().join("out.nt");
+        NTriplesWriter::new().write(&schema, &path).expect("write");
+        let graph = fs::read_to_string(&path).expect("read");
+        assert!(
+            graph.contains("\"Fido\""),
+            "the individual must keep its label; got:\n{graph}"
+        );
+        let (broken, content) = breaks_a_closed_shape(&schema, &graph);
+        assert!(
+            !broken,
+            "an individual read from OWL keeps its `rdfs:label`, so the shapes of its \
+             classes must ignore it; got:\n{content}"
+        );
     }
 
     /// What each RDF writer writes for `schema` with `set` as its A-box:
@@ -3703,6 +4022,32 @@ mod tests {
             triple.s().iri().is_some_and(|i| i.as_str() == expected_iri)
         });
         assert!(found, "expected expanded class IRI in graph; got none");
+    }
+
+    #[test]
+    fn a_slot_at_a_reserved_vocabulary_term_is_not_redeclared() {
+        let mut schema = schema_with_prefixes();
+        let mut item = ClassDefinition::new("Item");
+        let mut name = SlotDefinition::new("name");
+        name.slot_uri = Some(format!("{RDFS_NS}label"));
+        item.attributes.insert("name".to_string(), name);
+        item.attributes
+            .insert("size".to_string(), SlotDefinition::new("size"));
+        schema.classes.insert("Item".to_string(), item);
+        let graph = build_rdf_graph(&schema).expect("graph");
+        let subjects: std::collections::BTreeSet<String> = graph
+            .triples()
+            .filter_map(|t| node_name(t.expect("triple")[0]))
+            .collect();
+        assert!(
+            !subjects.contains(&format!("{RDFS_NS}label")),
+            "`rdfs:label` is RDFS's to declare: typing it a datatype property with the \
+             class as its domain would make every labeled term an instance of the class"
+        );
+        assert!(
+            subjects.iter().any(|s| s.ends_with("size")),
+            "a slot at the schema's own IRI must still be declared; got {subjects:?}"
+        );
     }
 
     #[test]

@@ -6,8 +6,8 @@ inline. Each case below holds records of such a class a different way (a
 list, a single value, nested inside another such record, two records
 sharing a `name`, a bare string where a record belongs, a dict spelling)
 and prints `linkml-validate`'s verdict and the Turtle `linkml-convert`
-writes. panschema gives such a record no IRI and no `rdfs:label`, projects
-it as a blank node, never merges two of them, names it in a finding by
+writes. panschema gives such a record no IRI, projects it as a blank
+node, never merges two of them, names it in a finding by
 where it sits in the data, and reports a key in a dict spelling (see
 `Instance::anonymous` in `panschema-model/src/instances.rs`).
 """

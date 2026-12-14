@@ -123,7 +123,9 @@ the shared serialization layer:
 
 - **RDF family** (`ttl`, `jsonld`, `rdfxml`, `ntriples`): each instance
   emits as a `NamedIndividual` — `rdf:type` its class URI, `rdfs:label`
-  from its display name, data properties with XSD datatypes derived from
+  from its display name (no longer written, since
+  [feature 60](../features/60-closed-node-shapes.md): a record is its
+  types and its slot values), data properties with XSD datatypes derived from
   slot ranges, object properties for id-resolved references — **using the
   same IRI minting as the HTML/graph exports**, so every artifact agrees on
   identity. Emitted into the same output as the T-box when instances are

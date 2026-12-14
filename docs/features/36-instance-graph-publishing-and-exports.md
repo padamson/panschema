@@ -44,8 +44,9 @@ individuals — that a triple store loads and SPARQL queries directly.
 **Acceptance Criteria:**
 - [x] With an instance-data file supplied, every RDF-family output
   (`ttl`, `jsonld`, `rdfxml`, `ntriples`) contains one `owl:NamedIndividual`
-  per instance: `rdf:type` its class URI, `rdfs:label` from its display
-  name, data-property assertions with XSD datatypes derived from the slot's
+  per instance: `rdf:type` its class URI (no `rdfs:label` since
+  [Feature 60](60-closed-node-shapes.md), as LinkML's RDF has none),
+  data-property assertions with XSD datatypes derived from the slot's
   range, and object-property assertions for id-resolved references.
 - [x] Individual IRIs match the HTML/graph exports' identity for the same
   data (shared minting: `instance_iri_string` is the one derivation; the

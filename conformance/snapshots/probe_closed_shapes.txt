@@ -1,0 +1,19 @@
+gen-shacl
+  Container: sh:closed true; sh:ignoredProperties rdf:type; sh:path ex:books, ex:items
+  Item: sh:closed true; sh:ignoredProperties ex:pages, ex:stamp, ex:tag, rdf:type; sh:path ex:id, ex:name, ex:notes
+  Book: sh:closed true; sh:ignoredProperties rdf:type; sh:path ex:id, ex:name, ex:notes, ex:pages, ex:stamp, ex:tag
+  Tagged: sh:closed false; sh:ignoredProperties rdf:type; sh:path ex:tag
+  Stamped: sh:closed true; sh:ignoredProperties rdf:type; sh:path ex:stamp
+  Note: sh:closed true; sh:ignoredProperties rdf:type; sh:path ex:text
+  Agent: sh:closed false, true; sh:ignoredProperties rdf:type; rdf:type; sh:path ex:name, ex:serial
+gen-owl: Book rdfs:subClassOf ex:Item, ex:Stamped, ex:Tagged
+linkml-convert (data to Turtle)
+  blank node (ex:Container): ex:books, ex:items, rdf:type
+  blank node (ex:Note): ex:text, rdf:type
+  ex:b1 (ex:Book): ex:name, ex:pages, ex:stamp, ex:tag, rdf:type
+  ex:i1 (ex:Item): ex:name, ex:notes, rdf:type
+  subjects with no rdf:type: none
+closed-shape violations (data + OWL + shapes)
+  ex:Stamped rejects ex:name on ex:b1
+  ex:Stamped rejects ex:pages on ex:b1
+  ex:Stamped rejects ex:tag on ex:b1

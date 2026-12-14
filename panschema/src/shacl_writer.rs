@@ -120,7 +120,8 @@ mod tests {
         load(oxigraph::io::RdfFormat::Turtle, &ttl)
     }
 
-    use crate::rdf_serializers::oracle::{ask, load, named_in};
+    use crate::rdf_serializers::RDF_NS;
+    use crate::rdf_serializers::oracle::{ask, load, named_in, select};
 
     const SH: &str = "http://www.w3.org/ns/shacl#";
     const EX: &str = "http://example.org/test";
@@ -491,6 +492,118 @@ mod tests {
             ),
             "every node shape must be a class IRI, none minted beside it"
         );
+    }
+
+    /// `class`'s node shape's `sh:closed` values, how many
+    /// `sh:ignoredProperties` lists it has, and their members, each IRI
+    /// written without `{EX}#` when it has it.
+    fn closure(store: &oxigraph::store::Store, class: &str) -> (Vec<String>, usize, Vec<String>) {
+        let shape = format!("<{EX}#{class}>");
+        let closed = select(
+            store,
+            &format!("SELECT ?v WHERE {{ {shape} <{SH}closed> ?v }}"),
+        );
+        let lists = select(
+            store,
+            &format!("SELECT ?v WHERE {{ {shape} <{SH}ignoredProperties> ?v }}"),
+        );
+        let local = format!("{EX}#");
+        let mut ignored: Vec<String> = select(
+            store,
+            &format!(
+                "SELECT ?v WHERE {{ {shape} <{SH}ignoredProperties>/<{RDF_NS}rest>*/<{RDF_NS}first> ?v }}"
+            ),
+        )
+        .into_iter()
+        .map(|iri| iri.strip_prefix(&local).map_or(iri.clone(), str::to_string))
+        .collect();
+        ignored.sort();
+        (closed, lists.len(), ignored)
+    }
+
+    #[test]
+    fn a_concrete_class_is_closed_and_an_abstract_class_or_mixin_is_not() {
+        let mut schema = SchemaDefinition::new("test");
+        schema.id = Some(EX.to_string());
+        let class = |name: &str, slot: &str| {
+            let mut class = ClassDefinition::new(name);
+            class.class_uri = Some(format!("{EX}#{name}"));
+            let mut def = SlotDefinition::new(slot);
+            def.slot_uri = Some(format!("{EX}#{slot}"));
+            class.attributes.insert(slot.to_string(), def);
+            class
+        };
+        let mut thing = class("Thing", "id");
+        thing.r#abstract = true;
+        let mut item = class("Item", "name");
+        item.is_a = Some("Thing".to_string());
+        let mut book = class("Book", "pages");
+        book.is_a = Some("Item".to_string());
+        book.mixins = vec!["Tagged".to_string(), "Stamped".to_string()];
+        let mut tagged = class("Tagged", "tag");
+        tagged.mixin = true;
+        // A concrete class used as a mixin: the OWL makes Book its subclass,
+        // so its shape must admit Book's slots (gen-shacl's rejects them).
+        let stamped = class("Stamped", "stamp");
+        // Two classes sharing one IRI share one shape, with one closure,
+        // and the OWL puts both under the parent only one of them names.
+        let mut person = class("Person", "nickname");
+        person.class_uri = Some(format!("{EX}#Agent"));
+        person.is_a = Some("Item".to_string());
+        // Android sorts before Person, so a closure that let the last class
+        // decide would close Agent. As Person's subclass at Person's IRI, it
+        // makes Agent a subclass of itself in the OWL.
+        let mut android = class("Android", "serial");
+        android.class_uri = Some(format!("{EX}#Agent"));
+        android.r#abstract = true;
+        android.is_a = Some("Person".to_string());
+        // `subclass_of` is `rdfs:subClassOf` too, whatever IRI it names.
+        let mut gadget = class("Gadget", "volts");
+        gadget.subclass_of = Some(format!("{EX}#Stamped"));
+        for class in [thing, item, book, tagged, stamped, person, android, gadget] {
+            schema.classes.insert(class.name.clone(), class);
+        }
+        let store = render_to_store(&schema);
+        let rdf_type = format!("{RDF_NS}type");
+        let ignoring = |slots: &[&str]| {
+            let mut all: Vec<String> = slots.iter().map(|s| s.to_string()).collect();
+            all.push(rdf_type.clone());
+            all.sort();
+            all
+        };
+        for (class, closed, ignored) in [
+            (
+                "Thing",
+                "false",
+                ignoring(&["name", "nickname", "pages", "serial", "stamp", "tag"]),
+            ),
+            (
+                "Item",
+                "true",
+                ignoring(&["nickname", "pages", "serial", "stamp", "tag"]),
+            ),
+            ("Book", "true", ignoring(&[])),
+            (
+                "Tagged",
+                "false",
+                ignoring(&["id", "name", "pages", "stamp"]),
+            ),
+            (
+                "Stamped",
+                "true",
+                ignoring(&["id", "name", "pages", "tag", "volts"]),
+            ),
+            ("Agent", "false", ignoring(&[])),
+            ("Gadget", "true", ignoring(&[])),
+        ] {
+            assert_eq!(
+                closure(&store, class),
+                (vec![closed.to_string()], 1, ignored),
+                "{class}: one sh:closed, and one sh:ignoredProperties listing rdf:type and the \
+                 slots only the classes the OWL puts under it (through is_a, mixins, \
+                 subclass_of, or a shared IRI) carry"
+            );
+        }
     }
 
     #[test]

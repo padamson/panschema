@@ -950,21 +950,28 @@ mod tests {
     }
 
     #[test]
-    fn instances_emit_typed_labelled_named_individuals() {
+    fn a_record_states_its_types_and_slot_values_only() {
         let store = wine_store();
-        // The instance id minted against the schema's default prefix, typed
-        // as both owl:NamedIndividual and its class IRI, with its display
-        // name as rdfs:label.
         assert!(
             ask(
                 &store,
                 "PREFIX owl: <http://www.w3.org/2002/07/owl#>\n\
-                 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n\
                  ASK { <https://example.org/wine/chateauMorgon> a owl:NamedIndividual ,\n\
                        <https://example.org/wine/Wine> ;\n\
-                       rdfs:label \"Château Morgon\" }",
+                       <https://example.org/wine/name> \"Château Morgon\" }",
             ),
-            "the wine individual must be typed and labelled"
+            "the wine record must be typed by its class and carry its name slot"
+        );
+        assert!(
+            !ask(
+                &store,
+                "PREFIX owl: <http://www.w3.org/2002/07/owl#>\n\
+                 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n\
+                 ASK { ?record a ?class ; rdfs:label ?label .\n\
+                       FILTER(?class IN (<https://example.org/wine/Wine>,\n\
+                                         <https://example.org/wine/Winery>)) }",
+            ),
+            "a record states no rdfs:label: LinkML's RDF has none, and its name is a slot"
         );
     }
 
@@ -984,10 +991,9 @@ mod tests {
         assert!(
             ask(
                 &store,
-                "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n\
-                 ASK { <https://example.org/wine/chateauMorgon>\n\
+                "ASK { <https://example.org/wine/chateauMorgon>\n\
                        <https://example.org/wine/produced_by> ?w .\n\
-                       ?w rdfs:label \"Morgon Estate\" }",
+                       ?w <https://example.org/wine/name> \"Morgon Estate\" }",
             ),
             "an id reference must emit as an object property to the referenced individual"
         );

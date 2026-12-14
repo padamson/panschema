@@ -72,7 +72,7 @@ and a shape is found by the class it constrains.
   shapes file alone carries no such typing, and `gen-shacl` writes the
   target explicitly.
 - `gen-shacl` also writes `sh:closed` (true on a concrete class, false on
-  an abstract class or a mixin) and `sh:ignoredProperties`. That is not
-  part of this feature.
+  an abstract class or a mixin) and `sh:ignoredProperties`.
+  [Feature 60](60-closed-node-shapes.md) writes them.
 - The blank-node labels under each shape change, since a label digests
   its owner's IRI (feature 58). They are stable from run to run as before.
