@@ -355,6 +355,17 @@ fn induced_slot(
     (definition, induced)
 }
 
+/// The range `slot` states beside its `any_of`, which binds as well as
+/// the union, as LinkML's validator reads it: its `range`, unless that is
+/// the schema's `default_range`, which LinkML leaves out beside a union.
+/// The loader does not read a slot this way yet: it takes the nearest
+/// declaration's union, or else its range.
+pub fn binding_range<'a>(slot: &'a SlotDefinition, schema: &SchemaDefinition) -> Option<&'a str> {
+    slot.range
+        .as_deref()
+        .filter(|range| slot.any_of.is_empty() || schema.default_range.as_deref() != Some(*range))
+}
+
 /// The ranges one declaration names: its `any_of` members when it has a
 /// union, else its `range`; `None` when it names neither.
 fn declared_ranges(def: &SlotDefinition) -> Option<Vec<String>> {

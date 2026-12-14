@@ -1116,6 +1116,260 @@ mod tests {
         }
     }
 
+    /// LinkML's validator binds each branch's facets, and a range beside
+    /// the union unless it is the default range, as
+    /// `conformance/probe_property_shapes.py` records.
+    #[test]
+    fn a_slot_any_of_is_an_sh_or_with_one_member_per_branch() {
+        let mut schema = SchemaDefinition::new("test");
+        schema.id = Some(EX.to_string());
+        schema.default_range = Some("string".to_string());
+        // A record of `Crate` is cited by an integer.
+        let mut crate_class = ClassDefinition::new("Crate");
+        crate_class.class_uri = Some(format!("{EX}#Crate"));
+        let mut id = SlotDefinition::new("id");
+        id.identifier = true;
+        id.range = Some("integer".to_string());
+        crate_class.attributes.insert("id".to_string(), id);
+        schema.classes.insert("Crate".to_string(), crate_class);
+        // A record of `Load` has no identifier to be cited by.
+        let mut uncited = ClassDefinition::new("Load");
+        uncited.class_uri = Some(format!("{EX}#Load"));
+        schema.classes.insert("Load".to_string(), uncited);
+        for (name, value) in [("Grade", "good"), ("Mood", "calm")] {
+            let mut permitting = crate::linkml::EnumDefinition::new(name);
+            permitting.permissible_values.insert(
+                value.to_string(),
+                crate::linkml::PermissibleValue::new(value),
+            );
+            schema.enums.insert(name.to_string(), permitting);
+        }
+        let branch = |range: Option<&str>, init: fn(&mut SlotDefinition)| {
+            let mut def = SlotDefinition::new("branch");
+            def.range = range.map(str::to_string);
+            init(&mut def);
+            def
+        };
+        let union = |name: &str, range: Option<&str>, branches: Vec<SlotDefinition>| {
+            let mut def = SlotDefinition::new(name);
+            def.range = range.map(str::to_string);
+            def.any_of = branches;
+            def
+        };
+        let ranged = |ranges: &[&str]| -> Vec<SlotDefinition> {
+            ranges.iter().map(|r| branch(Some(r), |_| {})).collect()
+        };
+        let mut classes = union("classes", None, ranged(&["Crate", "Parcel"]));
+        classes.multivalued = true;
+        let slots = [
+            union(
+                "mixed",
+                None,
+                vec![
+                    branch(Some("Crate"), |_| {}),
+                    branch(Some("integer"), |b| {
+                        b.minimum_value = Some(1.0);
+                        b.maximum_value = Some(9.0);
+                    }),
+                    branch(Some("Grade"), |_| {}),
+                    branch(Some("string"), |b| b.pattern = Some("^x".to_string())),
+                ],
+            ),
+            classes,
+            union("inlined", None, ranged(&["Load", "string"])),
+            union("enums", None, ranged(&["Grade", "Mood"])),
+            union("graded", Some("Grade"), ranged(&["string", "Grade"])),
+            union(
+                "shaped",
+                Some("string"),
+                vec![
+                    branch(None, |b| b.pattern = Some("^a".to_string())),
+                    branch(None, |b| b.pattern = Some("^b".to_string())),
+                ],
+            ),
+            union("defaulted", Some("string"), ranged(&["integer", "boolean"])),
+            union("narrowed", Some("Crate"), ranged(&["Crate", "Parcel"])),
+            union(
+                "typed",
+                Some("decimal"),
+                vec![
+                    branch(Some("integer"), |b| b.maximum_value = Some(3.0)),
+                    branch(Some("decimal"), |b| b.minimum_value = Some(7.0)),
+                ],
+            ),
+            union("restated", Some("integer"), ranged(&["integer", "string"])),
+            union(
+                "nested",
+                None,
+                vec![
+                    union("inner", None, ranged(&["integer", "date"])),
+                    branch(Some("boolean"), |_| {}),
+                ],
+            ),
+            union("untyped", None, ranged(&["Zip", "integer"])),
+        ];
+        let mut parcel = ClassDefinition::new("Parcel");
+        parcel.class_uri = Some(format!("{EX}#Parcel"));
+        for slot in slots {
+            parcel.attributes.insert(slot.name.clone(), slot);
+        }
+        schema.classes.insert("Parcel".to_string(), parcel);
+
+        let dir = TempDir::new().expect("temp dir");
+        let out = dir.path().join("shapes.ttl");
+        ShaclWriter::new()
+            .write(&schema, &out)
+            .expect("write shacl");
+        let shapes = fs::read_to_string(&out).expect("read shapes");
+        let store = load(oxigraph::io::RdfFormat::Turtle, &shapes);
+        let datatype = |name: &str| format!("<{SH}datatype> <{XSD_NS}{name}>");
+        let class = |name: &str| format!("<{SH}class> <{EX}#{name}>");
+        let none = |predicate: &str| format!("FILTER NOT EXISTS {{ ?ps <{SH}{predicate}> ?any }}");
+        let member = format!("?ps <{SH}or>/<{RDF_NS}rest>*/<{RDF_NS}first>");
+        for (slot, claim, shape) in [
+            (
+                "mixed",
+                "a union with a scalar branch holds literals, so a class is a record inlined \
+                 there or the datatype its records are cited by and an enum its values' names, \
+                 each branch keeps its own facets, and a single-valued union is bounded on the \
+                 property shape",
+                format!(
+                    "?ps <{SH}maxCount> 1 ; <{SH}or> ( [ {} ] [ {} ] \
+                     [ {} ; <{SH}minInclusive> ?min ; <{SH}maxInclusive> ?max ] \
+                     [ <{SH}in> ( \"good\" ) ] [ {} ; <{SH}pattern> \"^x\" ] ) \
+                     FILTER(?min = 1 && ?max = 9)",
+                    class("Crate"),
+                    datatype("integer"),
+                    datatype("integer"),
+                    datatype("string"),
+                ),
+            ),
+            (
+                "inlined",
+                "a class with no identifier is cited by no literal, so it is one member",
+                format!(
+                    "?ps <{SH}or> ( [ {} ] [ {} ] )",
+                    class("Load"),
+                    datatype("string"),
+                ),
+            ),
+            (
+                "classes",
+                "a union of classes holds IRIs, and a multivalued union is not bounded",
+                format!(
+                    "?ps <{SH}or> ( [ {} ] [ {} ] ) {}",
+                    class("Crate"),
+                    class("Parcel"),
+                    none("maxCount"),
+                ),
+            ),
+            (
+                "enums",
+                "a union of enums holds its values' IRIs",
+                format!(
+                    "?ps <{SH}or> ( [ <{SH}in> ( <{EX}#Grade/good> ) ] \
+                     [ <{SH}in> ( <{EX}#Mood/calm> ) ] )"
+                ),
+            ),
+            (
+                "graded",
+                "an enum for the slot's own range makes its values IRIs, whatever the branches",
+                format!(
+                    "?ps <{SH}in> ( <{EX}#Grade/good> ) ; \
+                     <{SH}or> ( [ {} ] [ <{SH}in> ( <{EX}#Grade/good> ) ] )",
+                    datatype("string"),
+                ),
+            ),
+            (
+                "shaped",
+                "a union of facets alone is members of its facets, with no default range",
+                format!(
+                    "?ps <{SH}or> ( [ <{SH}pattern> \"^a\" ] [ <{SH}pattern> \"^b\" ] ) {}",
+                    none("datatype"),
+                ),
+            ),
+            (
+                "defaulted",
+                "the default range beside a union does not bind",
+                format!(
+                    "?ps <{SH}or> ( [ {} ] [ {} ] ) {}",
+                    datatype("integer"),
+                    datatype("boolean"),
+                    none("datatype"),
+                ),
+            ),
+            (
+                "narrowed",
+                "any other range beside a union binds as well",
+                format!(
+                    "?ps {} ; <{SH}or> ( [ {} ] [ {} ] )",
+                    class("Crate"),
+                    class("Crate"),
+                    class("Parcel"),
+                ),
+            ),
+            (
+                "typed",
+                "a literal has one datatype, so a member under a range that states one keeps \
+                 its facets and states none",
+                format!(
+                    "?ps {} ; <{SH}or> ( [ <{SH}maxInclusive> ?max ] [ <{SH}minInclusive> ?min ] ) \
+                     FILTER(?max = 3 && ?min = 7) \
+                     FILTER NOT EXISTS {{ {member}/<{SH}datatype> ?any }}",
+                    datatype("decimal"),
+                ),
+            ),
+            (
+                "restated",
+                "a union with a member that asks nothing is met by every value, so it is \
+                 not written",
+                format!("?ps {} {}", datatype("integer"), none("or")),
+            ),
+            (
+                "nested",
+                "a branch's own any_of is an sh:or on its member",
+                format!(
+                    "?ps <{SH}or> ( [ <{SH}or> ( [ {} ] [ {} ] ) ] [ {} ] )",
+                    datatype("integer"),
+                    datatype("date"),
+                    datatype("boolean"),
+                ),
+            ),
+            (
+                "untyped",
+                "a branch at a range with no datatype asks nothing, so its union is not written",
+                format!("?ps <{SH}maxCount> 1 {}", none("or")),
+            ),
+        ] {
+            assert!(
+                ask(
+                    &store,
+                    &format!(
+                        "ASK {{ <{EX}#Parcel> <{SH}property> ?ps . \
+                         ?ps <{SH}path> <{EX}#{slot}> . {shape} }}"
+                    )
+                ),
+                "{slot}: {claim}; got:\n{shapes}"
+            );
+        }
+        assert!(
+            !ask(
+                &store,
+                &format!(
+                    "ASK {{ {member} ?member . ?member <{SH}minCount>|<{SH}maxCount> ?count }}"
+                )
+            ),
+            "a union's cardinality is the slot's, so no member carries a count; got:\n{shapes}"
+        );
+        assert!(
+            !ask(
+                &store,
+                "ASK { ?node ?p ?o FILTER(isBlank(?node)) FILTER NOT EXISTS { ?holder ?q ?node } }"
+            ),
+            "a union that is not written leaves no member behind; got:\n{shapes}"
+        );
+    }
+
     #[test]
     fn a_property_read_from_owl_is_not_bounded_to_one_value() {
         use crate::io::Reader;

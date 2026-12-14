@@ -420,30 +420,14 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
         }
         let prop_iri = make_iri(&prop_iri_str)?;
 
-        // An `any_of` union whose every member names a class. Such a slot has
-        // no scalar `range:`, so without this it would fall through as a
-        // datatype property while its instances assert IRI objects.
-        let union_classes: Vec<&String> = slot_def
-            .any_of
-            .iter()
-            .filter_map(|branch| branch.range.as_ref())
-            .filter(|r| schema.classes.contains_key(*r))
-            .collect();
-        let all_union_classes =
-            !slot_def.any_of.is_empty() && union_classes.len() == slot_def.any_of.len();
+        let typing = ValueTyping::of_slot(slot_def, schema);
 
         // Determine property type
         let is_object_property = slot_def
             .annotations
             .get_str("panschema:owl_property_type")
             .map(|s| s == "ObjectProperty")
-            .unwrap_or_else(|| {
-                slot_def
-                    .range
-                    .as_ref()
-                    .map(|r| schema.classes.contains_key(r) || schema.enums.contains_key(r))
-                    .unwrap_or(all_union_classes)
-            });
+            .unwrap_or(!typing.literal);
 
         // rdf:type
         if is_object_property {
@@ -498,26 +482,37 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
         // didn't recognize as an object property, or a typo has no XSD
         // datatype, so emit none rather than fabricating a nonexistent
         // `xsd:{name}` (`xsd_datatype_iri` returns `None` for all of those).
-        if let Some(ref range) = slot_def.range {
-            let range_iri_str = if schema.enums.contains_key(range) {
-                // An enum range names the enum's class, now that enums are
-                // emitted; previously this fell through with no range at all.
-                Some(enum_iri_string(range, schema))
-            } else if is_object_property {
-                Some(class_iri_by_name(range, schema))
-            } else {
+        if let Some(range) = crate::linkml_resolve::binding_range(slot_def, schema) {
+            let range_iri_str = if !is_object_property {
                 crate::primitives::xsd_datatype_iri(range)
+            } else if schema.enums.contains_key(range) {
+                Some(enum_iri_string(range, schema))
+            } else {
+                Some(class_iri_by_name(range, schema))
             };
             if let Some(range_iri_str) = range_iri_str {
                 let range_iri = make_iri(&range_iri_str)?;
                 triple(&mut graph, &prop_iri, rdfs::range, &range_iri)?;
             }
-        } else if all_union_classes {
-            // No single range to name: the slot accepts any member of the
-            // union, which OWL states as a class expression over `owl:unionOf`.
-            let members = union_classes
+        } else if !typing.literal {
+            // No single range to name: the slot accepts any member of a
+            // union of classes or of enums, which OWL states as a class
+            // expression over `owl:unionOf`.
+            let mut named = std::collections::BTreeSet::new();
+            let members = typing
+                .candidates
                 .iter()
-                .map(|member| make_iri(&class_iri_by_name(member, schema)))
+                .filter(|member| named.insert(member.range))
+                .filter_map(|member| {
+                    if schema.enums.contains_key(member.range) {
+                        Some(enum_iri_string(member.range, schema))
+                    } else if schema.classes.contains_key(member.range) {
+                        Some(class_iri_by_name(member.range, schema))
+                    } else {
+                        None
+                    }
+                })
+                .map(|iri| make_iri(&iri))
                 .collect::<Result<Vec<_>, _>>()?;
             let union_node = fresh_node();
             triple(&mut graph, &prop_iri, rdfs::range, &union_node)?;
@@ -991,9 +986,11 @@ fn instance_predicate(
 /// malformed date, `NaN` under `decimal`) emits as authored with its own
 /// value-kind typing: nothing vanishes, and the mismatch stays visible to
 /// the shapes and to the conformance check instead of being silently
-/// converted. A reference whose target id names no instance still emits
-/// against the minted target IRI — RDF is open-world, and the dangling
-/// diagnostic (not the writer) owns reporting the gap.
+/// converted. A value at a slot with an `any_of` is written under the
+/// first range it meets ([`ValueTyping`]). A reference whose target id
+/// names no instance still emits against the minted target IRI — RDF is
+/// open-world, and the dangling diagnostic (not the writer) owns reporting
+/// the gap.
 fn emit_instances(
     graph: &mut FastGraph,
     schema: &SchemaDefinition,
@@ -1008,24 +1005,29 @@ fn emit_instances(
         .map_err(|e| IoError::Parse(e.to_string()))?;
 
     // Slot IRIs and ranges resolve through each class's effective slots
-    // (inherited + inline attributes), cached per class name.
+    // (inherited + inline attributes), resolved once per class the records
+    // name, and each slot's value typing once per class and slot.
     let mut slots_by_class: std::collections::BTreeMap<
-        String,
+        &str,
         std::collections::BTreeMap<String, crate::linkml::SlotDefinition>,
     > = std::collections::BTreeMap::new();
-    let mut effective_slot = |class_names: &[String], slot_name: &str| {
-        for class_name in class_names {
-            if let Some(class_def) = schema.classes.get(class_name) {
-                let slots = slots_by_class.entry(class_name.clone()).or_insert_with(|| {
-                    crate::linkml_resolve::resolve_effective_slots(class_def, schema)
-                });
-                if let Some(def) = slots.get(slot_name) {
-                    return Some(def.clone());
-                }
-            }
+    for class_name in set.instances.iter().flat_map(|inst| &inst.types) {
+        if let Some((name, class_def)) = schema.classes.get_key_value(class_name) {
+            slots_by_class.entry(name.as_str()).or_insert_with(|| {
+                crate::linkml_resolve::resolve_effective_slots(class_def, schema)
+            });
         }
-        None
+    }
+    let effective_slot = |class_names: &[String], slot_name: &str| {
+        class_names.iter().find_map(|class_name| {
+            let (class, slots) = slots_by_class.get_key_value(class_name.as_str())?;
+            let (name, def) = slots.get_key_value(slot_name)?;
+            Some((*class, name.as_str(), def))
+        })
     };
+    let untyped = ValueTyping::default();
+    let mut typings: std::collections::BTreeMap<(&str, &str), ValueTyping<'_>> =
+        std::collections::BTreeMap::new();
 
     let node_by_id = record_nodes(schema, set, dataset)?;
 
@@ -1043,27 +1045,27 @@ fn emit_instances(
         }
 
         for sv in &inst.slot_values {
-            let slot_def = effective_slot(&inst.types, &sv.slot);
-            let predicate = instance_predicate(&sv.slot, slot_def.as_ref(), schema)?;
-            let range = slot_def.as_ref().and_then(|d| d.range.as_deref());
+            let slot = effective_slot(&inst.types, &sv.slot);
+            let predicate = instance_predicate(&sv.slot, slot.map(|(_, _, def)| def), schema)?;
+            let typing = match slot {
+                Some((class, name, def)) => typings
+                    .entry((class, name))
+                    .or_insert_with(|| ValueTyping::of_slot(def, schema)),
+                None => &untyped,
+            };
             for value in &sv.values {
                 let InstanceValue::Scalar(scalar) = value else {
                     // References emit below from `inst.references`; a
                     // range-kind mismatch has no faithful literal form.
                     continue;
                 };
-                triple(
-                    graph,
-                    subject,
-                    &predicate,
-                    record_term(range, scalar, schema)?,
-                )?;
+                triple(graph, subject, &predicate, typing.term(scalar, schema)?)?;
             }
         }
 
         for reference in &inst.references {
-            let slot_def = effective_slot(&inst.types, &reference.property);
-            let predicate = instance_predicate(&reference.property, slot_def.as_ref(), schema)?;
+            let slot_def = effective_slot(&inst.types, &reference.property).map(|(_, _, def)| def);
+            let predicate = instance_predicate(&reference.property, slot_def, schema)?;
             let minted;
             let target = match node_by_id.get(reference.target.as_str()) {
                 Some(node) => node,
@@ -1078,40 +1080,190 @@ fn emit_instances(
     Ok(())
 }
 
-/// The term a record states for `scalar` at a slot ranged on `range`: the
-/// IRI of an enum value the enum permits, a literal with the datatype of a
-/// primitive range the value fits, and otherwise the value as authored (a
-/// rangeless or custom-typed slot, a value its enum does not permit or its
-/// range cannot type), so nothing is invented and nothing dropped. An enum
-/// is asked before a primitive, so one named like a primitive (`date`)
-/// never takes a datatype. A rule condition's `sh:hasValue` is this term
-/// too, or no record could equal it.
-fn record_term(
-    range: Option<&str>,
-    scalar: &crate::instances::ScalarValue,
-    schema: &SchemaDefinition,
-) -> IoResult<Node> {
-    use crate::instances::ScalarValue;
-    use sophia::api::term::Term;
+/// One range a value at a slot may be typed under.
+struct Candidate<'a> {
+    range: &'a str,
+    /// The facets of the `any_of` branches the range sits in, which a
+    /// value there has to meet.
+    within: Vec<crate::validate::ValueFacets>,
+    /// The range a literal under `range` is typed by ([`literal_range`]).
+    literal_range: Option<std::borrow::Cow<'a, str>>,
+}
 
-    if let Some(range) = range {
-        if let Some(enum_def) = schema.enums.get(range) {
-            let authored = crate::instances::scalar_to_display(scalar);
-            if let Some(iri) = enum_value_iri(range, enum_def, &authored, schema) {
-                return iri_term(&iri);
+/// How a value at a slot is written: what the OWL declares the slot's
+/// property to hold, what a record states for a value, and what a shape
+/// asks of one all read this, so they cannot disagree.
+#[derive(Default)]
+struct ValueTyping<'a> {
+    /// The ranges a value is typed under, in the order they are tried: the
+    /// slot's own ([`crate::linkml_resolve::binding_range`]), then each branch's, with a branch's own
+    /// `any_of` after it.
+    candidates: Vec<Candidate<'a>>,
+    /// Whether the slot's property holds literals. OWL 2 DL makes a
+    /// property an object property or a datatype property, never both. A
+    /// slot holds IRIs when its own range is a class or an enum, or, with
+    /// no range of its own, when its `any_of` branches name only classes
+    /// (the unions whose values the loader reads as references) or only
+    /// enums. Under any other union an enum value is its name and a record
+    /// is cited by the identifier the data gave, as `linkml-convert`
+    /// writes both; a record inlined there is still a node.
+    literal: bool,
+}
+
+impl<'a> ValueTyping<'a> {
+    fn of_slot(slot: &'a SlotDefinition, schema: &SchemaDefinition) -> Self {
+        use crate::validate::ValueFacets;
+        fn branches<'a>(
+            slot: &'a SlotDefinition,
+            within: &[ValueFacets],
+            into: &mut Vec<(&'a str, Vec<ValueFacets>)>,
+        ) {
+            for branch in &slot.any_of {
+                let mut within = within.to_vec();
+                within.push(ValueFacets::of(branch));
+                if let Some(range) = branch.range.as_deref() {
+                    into.push((range, within.clone()));
+                }
+                branches(branch, &within, into);
             }
-        } else if !schema.classes.contains_key(range)
-            && let Some((lexical, datatype)) = crate::primitives::range_typed_literal(range, scalar)
-        {
-            return Ok(typed_literal(&lexical, datatype).into_term());
+        }
+        let own = crate::linkml_resolve::binding_range(slot, schema);
+        let named: Vec<&str> = match own {
+            Some(range) => vec![range],
+            None => slot
+                .any_of
+                .iter()
+                .filter_map(|branch| branch.range.as_deref())
+                .collect(),
+        };
+        let literal = !holds_iris(&named, schema);
+        let mut ranged: Vec<_> = own.map(|range| (range, Vec::new())).into_iter().collect();
+        branches(slot, &[], &mut ranged);
+        let candidates = ranged
+            .into_iter()
+            .map(|(range, within)| Candidate {
+                literal_range: literal_range(range, literal, schema),
+                range,
+                within,
+            })
+            .collect();
+        Self {
+            candidates,
+            literal,
         }
     }
-    Ok(match scalar {
-        ScalarValue::String(s) => s.as_str().into_term(),
-        ScalarValue::Boolean(b) => b.into_term(),
-        ScalarValue::Float(f) => f.into_term(),
-        ScalarValue::Integer(i) => (*i as isize).into_term(),
-    })
+
+    /// The term a record states for `scalar`: what the first candidate
+    /// whose range types the value and whose branches' facets it meets
+    /// makes of it, or else the first whose range types it, so a value
+    /// that breaks every branch still gets a datatype. Otherwise the value
+    /// is written as authored (a rangeless or custom-typed slot, a value
+    /// no enum permits or no range can type), so nothing is invented and
+    /// nothing dropped. A rule condition's `sh:hasValue` is this term too,
+    /// or no record could equal it.
+    fn term(
+        &self,
+        scalar: &crate::instances::ScalarValue,
+        schema: &SchemaDefinition,
+    ) -> IoResult<Node> {
+        use crate::instances::ScalarValue;
+        use sophia::api::term::Term;
+
+        let mut unfitting = None;
+        for candidate in &self.candidates {
+            let Some(term) = stated_under(candidate, self.literal, scalar, schema) else {
+                continue;
+            };
+            if candidate.within.iter().all(|facets| facets.meets(scalar)) {
+                return term;
+            }
+            unfitting.get_or_insert(term);
+        }
+        unfitting.unwrap_or_else(|| {
+            Ok(match scalar {
+                ScalarValue::String(s) => s.as_str().into_term(),
+                ScalarValue::Boolean(b) => b.into_term(),
+                ScalarValue::Float(f) => f.into_term(),
+                ScalarValue::Integer(i) => (*i as isize).into_term(),
+            })
+        })
+    }
+}
+
+/// Whether values under `ranges` are IRIs: every range a class, or every
+/// range an enum.
+fn holds_iris(ranges: &[&str], schema: &SchemaDefinition) -> bool {
+    !ranges.is_empty()
+        && (ranges.iter().all(|r| schema.classes.contains_key(*r))
+            || ranges.iter().all(|r| schema.enums.contains_key(*r)))
+}
+
+/// The term an enum's value is stated as, if the enum permits `text`: the
+/// value's name where the property holds literals, else its IRI. A record
+/// and an `sh:in` both state it here, so a permitted value is in the list.
+fn enum_value_term(
+    range: &str,
+    enum_def: &crate::linkml::EnumDefinition,
+    text: &str,
+    literal: bool,
+    schema: &SchemaDefinition,
+) -> Option<IoResult<Node>> {
+    use sophia::api::term::Term;
+    if literal {
+        crate::rules::permitted_value_key(enum_def, text)
+            .map(|key| Ok(typed_literal(key, XSD_STRING).into_term()))
+    } else {
+        enum_value_iri(range, enum_def, text, schema).map(|iri| iri_term(&iri))
+    }
+}
+
+/// What `candidate`'s range makes of `scalar`, if it types it: an enum
+/// the value it permits ([`enum_value_term`]), a class the identifier that
+/// cites a record (only where the property holds literals; elsewhere the
+/// loader reads a reference), and a primitive a literal of its datatype.
+/// An enum is asked before a primitive, so one named like a primitive
+/// (`date`) never takes a datatype.
+fn stated_under(
+    candidate: &Candidate<'_>,
+    literal: bool,
+    scalar: &crate::instances::ScalarValue,
+    schema: &SchemaDefinition,
+) -> Option<IoResult<Node>> {
+    use sophia::api::term::Term;
+    if let Some(enum_def) = schema.enums.get(candidate.range) {
+        let authored = crate::instances::scalar_to_display(scalar);
+        return enum_value_term(candidate.range, enum_def, &authored, literal, schema);
+    }
+    crate::primitives::range_typed_literal(candidate.literal_range.as_deref()?, scalar)
+        .map(|(lexical, datatype)| Ok(typed_literal(&lexical, datatype).into_term()))
+}
+
+const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
+
+/// The range a literal at `range` is typed under: `range` itself, or for a
+/// class the range of the identifier a record of it is cited by. `None`
+/// for a class no literal stands for: one where the property holds IRIs
+/// (`cited` is false), or one with no identifier.
+fn literal_range<'a>(
+    range: &'a str,
+    cited: bool,
+    schema: &SchemaDefinition,
+) -> Option<std::borrow::Cow<'a, str>> {
+    let Some(class) = schema.classes.get(range) else {
+        return Some(range.into());
+    };
+    if !cited {
+        return None;
+    }
+    let slots = crate::linkml_resolve::resolve_effective_slots(class, schema);
+    let (_, identifier) = crate::linkml_resolve::record_id_slot(&slots)?;
+    Some(
+        identifier
+            .range
+            .clone()
+            .unwrap_or_else(|| "string".to_string())
+            .into(),
+    )
 }
 
 /// Build a SHACL shapes graph from the LinkML IR: each class is its own
@@ -1143,7 +1295,15 @@ fn record_term(
 /// single-valued slot carries as 1 (unless the schema was read from OWL,
 /// where single-valued is not stated); `pattern` →
 /// `sh:pattern`; `minimum_value`/`maximum_value` →
-/// `sh:minInclusive`/`sh:maxInclusive`.
+/// `sh:minInclusive`/`sh:maxInclusive`. An `any_of` → `sh:or` with one
+/// member per branch, each holding the branch's range and facets, which
+/// LinkML binds per branch; the count stays on the property shape, and a
+/// `range` beside the union binds too unless it is the `default_range`.
+/// Where the union makes the slot hold literals ([`ValueTyping`]), an enum
+/// member is `sh:in` over the values' names, and a class is a member for a
+/// record inlined there and another for the literal that cites one. A
+/// union with a member that asks nothing is left out, since every value
+/// meets it.
 pub fn build_shacl_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
     let mut graph = FastGraph::new();
     let t = ShaclTerms::new()?;
@@ -1242,7 +1402,8 @@ pub fn build_shacl_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
                 &shape,
                 &path,
                 schema,
-                PropertyConstraints::from_slot(slot, single_valued_is_stated),
+                &PropertyConstraints::from_slot(slot, single_valued_is_stated, schema),
+                &ValueTyping::of_slot(slot, schema),
             )?;
         }
 
@@ -1387,39 +1548,50 @@ struct PropertyConstraints<'a> {
     /// `value_presence` — PRESENT is "at least one value" (`sh:minCount 1`),
     /// ABSENT is "no values" (`sh:maxCount 0`).
     value_presence: Option<crate::linkml::ValuePresence>,
-    /// Slot-level `any_of`: the value satisfies at least one alternative —
-    /// emitted as `sh:or` over per-alternative constraint shapes.
+    /// A slot's or a condition's `any_of`: the value satisfies at least one
+    /// alternative, emitted as `sh:or` over per-alternative constraint
+    /// shapes.
     any_of: Vec<PropertyConstraints<'a>>,
     /// Whether an enum `range` should close the value set with `sh:in`.
     ///
     /// True for a slot's own property shape, which is where the range is a
-    /// constraint. False inside a rule-condition shape: there the range is
-    /// carried only to say what term `equals_number` or `equals_string`
-    /// names (see [`with_range`]), and
-    /// adding `sh:in` would contradict the condition's own
-    /// `sh:hasValue` — leaving a precondition nothing can satisfy, which
-    /// makes the whole rule vacuously true instead of enforced.
-    ///
-    /// [`with_range`]: PropertyConstraints::with_range
+    /// constraint. False inside a rule-condition shape: adding `sh:in`
+    /// there would contradict the condition's own `sh:hasValue` — leaving a
+    /// precondition nothing can satisfy, which makes the whole rule
+    /// vacuously true instead of enforced.
     close_enum_range: bool,
 }
 
 impl<'a> PropertyConstraints<'a> {
     /// `single_valued_is_stated` is whether a slot not marked multivalued
     /// was read as single-valued, which bounds it to one value.
-    fn from_slot(slot: &'a SlotDefinition, single_valued_is_stated: bool) -> Self {
+    fn from_slot(
+        slot: &'a SlotDefinition,
+        single_valued_is_stated: bool,
+        schema: &SchemaDefinition,
+    ) -> Self {
         let cardinality = crate::linkml_resolve::effective_cardinality(slot);
         let single_valued = single_valued_is_stated && !cardinality.multivalued;
         Self {
-            range: slot.range.as_deref(),
+            range: crate::linkml_resolve::binding_range(slot, schema),
             required: cardinality.required,
-            pattern: slot.pattern.as_deref(),
-            min_value: slot.minimum_value,
-            max_value: slot.maximum_value,
             min_cardinality: cardinality.min,
             // A single-valued slot holds at most one value, as `gen-shacl`
             // bounds it.
             max_cardinality: cardinality.max.or(single_valued.then_some(1)),
+            ..Self::from_branch(slot)
+        }
+    }
+
+    /// A slot's value constraints apart from its count, or one branch of
+    /// its `any_of`, whose range and facets LinkML binds per branch.
+    fn from_branch(branch: &'a SlotDefinition) -> Self {
+        Self {
+            range: branch.range.as_deref(),
+            pattern: branch.pattern.as_deref(),
+            min_value: branch.minimum_value,
+            max_value: branch.maximum_value,
+            any_of: branch.any_of.iter().map(Self::from_branch).collect(),
             close_enum_range: true,
             ..Default::default()
         }
@@ -1446,18 +1618,15 @@ impl<'a> PropertyConstraints<'a> {
         }
     }
 
-    /// Fill in `range` from the slot's declaration when the condition
-    /// carries none of its own — a rule condition's range lives on the
-    /// slot, not the condition, and it's what types `equals_number` and
-    /// turns an `equals_string` on an enum into the value's IRI.
-    fn with_range(mut self, range: Option<&'a str>) -> Self {
-        if self.range.is_none() {
-            self.range = range;
-        }
+    /// Take `slot`'s range when the condition states none of its own.
+    fn with_slot(mut self, slot: &'a SlotDefinition, schema: &SchemaDefinition) -> Self {
+        self.range = self
+            .range
+            .or_else(|| crate::linkml_resolve::binding_range(slot, schema));
         self.any_of = self
             .any_of
             .into_iter()
-            .map(|alt| alt.with_range(range))
+            .map(|alt| alt.with_slot(slot, schema))
             .collect();
         self
     }
@@ -1526,10 +1695,9 @@ fn emit_condition_shape(
             &cond,
             &path,
             schema,
-            // A condition carries no `range` of its own; the slot's
-            // declared range is what makes `sh:hasValue` the term a
-            // record states.
-            PropertyConstraints::from_condition(slot_condition).with_range(def.range.as_deref()),
+            &PropertyConstraints::from_condition(slot_condition).with_slot(def, schema),
+            // The slot's ranges make `sh:hasValue` the term a record states.
+            &ValueTyping::of_slot(def, schema),
         )?;
     }
     let alts = conditions
@@ -1603,19 +1771,40 @@ where
 /// (class-valued), `sh:in` (an enum), or `sh:datatype` (scalar);
 /// `required`/cardinality → `sh:minCount`/`sh:maxCount`; `pattern` →
 /// `sh:pattern`; value bounds → `sh:minInclusive`/`sh:maxInclusive`;
-/// `equals_*` → `sh:hasValue`.
+/// `equals_*` → `sh:hasValue`; `any_of` → `sh:or` over member shapes.
 fn emit_property_shape(
     graph: &mut FastGraph,
     t: &ShaclTerms,
     shape: &Node,
     path: &Iri<String>,
     schema: &SchemaDefinition,
-    c: PropertyConstraints<'_>,
+    c: &PropertyConstraints<'_>,
+    typing: &ValueTyping<'_>,
 ) -> IoResult<()> {
     let prop_shape = fresh_node();
     triple(graph, shape, &t.property, &prop_shape)?;
     triple(graph, &prop_shape, &t.path, path)?;
-    emit_constraint_fields(graph, t, &prop_shape, schema, c)
+    let above = Above {
+        typing,
+        cited: false,
+        typed: false,
+    };
+    emit_constraint_fields(graph, t, &prop_shape, schema, c, above)
+}
+
+/// What the shapes above a member already settle for it.
+#[derive(Clone, Copy)]
+struct Above<'t> {
+    /// How the slot's values are written: whether they are literals, and
+    /// the term an `equals_string` or `equals_number` names.
+    typing: &'t ValueTyping<'t>,
+    /// Whether this member spells its class range as the literal that
+    /// cites a record, not as the record's node.
+    cited: bool,
+    /// Whether a shape above states a datatype. A literal has one, so a
+    /// member under it states none: a slot's `float` and a branch's
+    /// `integer` both admit `5`, which no literal meets as two datatypes.
+    typed: bool,
 }
 
 /// Emit `c`'s value constraints onto `node` — the body shared by a full
@@ -1628,33 +1817,39 @@ fn emit_constraint_fields(
     t: &ShaclTerms,
     prop_shape: &Node,
     schema: &SchemaDefinition,
-    c: PropertyConstraints<'_>,
+    c: &PropertyConstraints<'_>,
+    above: Above<'_>,
 ) -> IoResult<()> {
+    let literal = above.typing.literal;
+    let mut typed = above.typed;
     if let Some(range) = c.range {
-        if let Some(target) = schema.classes.get(range) {
+        if let Some(enum_def) = schema.enums.get(range) {
+            // An enum range closes the value set over the terms the A-box
+            // states for its values, so an unlisted value fails validation
+            // instead of passing unconstrained.
+            if c.close_enum_range {
+                let values = enum_def
+                    .permissible_values
+                    .keys()
+                    .filter_map(|key| enum_value_term(range, enum_def, key, literal, schema))
+                    .collect::<IoResult<Vec<Node>>>()?;
+                emit_rdf_list(graph, prop_shape, &t.in_, values)?;
+            }
+        } else if !above.cited
+            && let Some(target) = schema.classes.get(range)
+        {
             let target_iri = make_iri(&class_iri_string(range, target, schema))?;
             triple(graph, prop_shape, &t.class, &target_iri)?;
-        } else if c.close_enum_range
-            && let Some(enum_def) = schema.enums.get(range)
+        } else if let Some(xsd) = literal_range(range, above.cited, schema)
+            .and_then(|range| crate::primitives::xsd_datatype_iri(&range))
         {
-            // An enum range closes the value set over the IRIs the A-box
-            // actually asserts, so an unlisted value fails validation
-            // instead of passing unconstrained. No `sh:datatype` rides
-            // along: the values are IRIs, and there is no XSD datatype for
-            // an enum to fabricate.
-            let values = enum_def
-                .permissible_values
-                .keys()
-                .filter_map(|key| enum_value_iri(range, enum_def, key, schema))
-                .map(|iri| make_iri(&iri))
-                .collect::<IoResult<Vec<_>>>()?;
-            emit_rdf_list(graph, prop_shape, &t.in_, values)?;
-        } else if let Some(xsd) = crate::primitives::xsd_datatype_iri(range) {
             // Only a built-in primitive gets an `sh:datatype`; a typo has no
             // XSD datatype, so emit none rather than a fabricated
             // `xsd:{name}`.
-            let xsd_iri = make_iri(&xsd)?;
-            triple(graph, prop_shape, &t.datatype, &xsd_iri)?;
+            if !typed {
+                triple(graph, prop_shape, &t.datatype, &make_iri(&xsd)?)?;
+            }
+            typed = true;
         }
     }
     // `required` and `minimum_cardinality` are two spellings of the same
@@ -1694,30 +1889,75 @@ fn emit_constraint_fields(
         triple(graph, prop_shape, &t.max_inclusive, max)?;
     }
     // `sh:hasValue` is term equality, so it names the term a record states
-    // for the value under the slot's range.
+    // for the value under the slot's ranges.
     let equals = c
         .equals_string
         .map(|v| crate::instances::ScalarValue::String(v.to_string()))
         .into_iter()
-        .chain(c.equals_number.map(crate::instances::ScalarValue::Float));
+        .chain(c.equals_number.map(as_authored_number));
     for scalar in equals {
         triple(
             graph,
             prop_shape,
             &t.has_value,
-            record_term(c.range, &scalar, schema)?,
+            above.typing.term(&scalar, schema)?,
         )?;
     }
-    let alts = c
-        .any_of
-        .into_iter()
-        .map(|alt| {
+    if c.any_of.is_empty() {
+        return Ok(());
+    }
+    let mut members = FastGraph::new();
+    let mut alts = Vec::new();
+    for alt in &c.any_of {
+        // Where the property holds literals, a class branch is met by a
+        // record inlined there, which is a node, or by the literal that
+        // cites one, so it is a member for each.
+        let citable = literal
+            && alt.range.is_some_and(|range| {
+                schema.classes.contains_key(range) && literal_range(range, true, schema).is_some()
+            });
+        for cited in [false].into_iter().chain(citable.then_some(true)) {
             let member = fresh_node();
-            emit_constraint_fields(graph, t, &member, schema, alt)?;
-            Ok(member)
-        })
-        .collect::<IoResult<Vec<_>>>()?;
+            let below = Above {
+                cited,
+                typed,
+                ..above
+            };
+            emit_constraint_fields(&mut members, t, &member, schema, alt, below)?;
+            alts.push(member);
+        }
+    }
+    // A member that asks nothing is met by every value, and so is a union
+    // holding one, so it is not written.
+    let asks = |member: &Node| {
+        use sophia::api::graph::Graph;
+        use sophia::api::term::matcher::Any;
+        members
+            .triples_matching([member], Any, Any)
+            .next()
+            .is_some()
+    };
+    if !alts.iter().all(asks) {
+        return Ok(());
+    }
+    {
+        use sophia::api::graph::{Graph, MutableGraph};
+        graph
+            .insert_all(members.triples())
+            .map_err(|e| IoError::Write(e.to_string()))?;
+    }
     emit_rdf_list(graph, prop_shape, &t.or_, alts)
+}
+
+/// `n` as data spells it: a whole number is an integer, as far as an
+/// `f64` holds every integer exactly.
+fn as_authored_number(n: f64) -> crate::instances::ScalarValue {
+    use crate::instances::ScalarValue;
+    if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
+        ScalarValue::Integer(n as i64)
+    } else {
+        ScalarValue::Float(n)
+    }
 }
 
 /// Attach `members` to `subject` under `predicate` as an RDF list of blank
@@ -3568,6 +3808,278 @@ catalogs:
             "each precondition must hold for the record that carries its value, or its \
              rule never applies; got:\n{graph}\n{shapes}"
         );
+    }
+
+    /// What the OWL declares a union slot to hold, what a record states
+    /// there, and what the shapes ask of it agree.
+    #[test]
+    fn a_union_slot_is_declared_stated_and_shaped_as_one_kind_of_value() {
+        let (schema, set) = abox(
+            "id: https://example.org/u
+name: u
+prefixes:
+  u: https://example.org/u/
+default_prefix: u
+default_range: string
+enums:
+  Grade:
+    permissible_values: {good: {}, '3': {}}
+  Mood:
+    permissible_values: {calm: {}}
+types:
+  Measure: {typeof: string}
+  Count: {typeof: integer}
+slots:
+  state: {range: Mood}
+classes:
+  Box:
+    tree_root: true
+    attributes:
+      parcels: {range: Parcel, multivalued: true, inlined_as_list: true}
+      crates: {range: Crate, multivalued: true, inlined_as_list: true}
+  Crate:
+    attributes:
+      id: {identifier: true}
+  Load:
+    attributes:
+      weight: {range: integer}
+  Parcel:
+    slots: [state]
+    slot_usage:
+      state: {any_of: [{range: Mood}, {range: string}]}
+    attributes:
+      id: {identifier: true}
+      size: {any_of: [{range: decimal}, {range: date}, {range: string}]}
+      grade: {any_of: [{range: Grade}, {range: integer}]}
+      rank: {range: string, any_of: [{range: Grade}, {range: integer}]}
+      pick: {range: Grade, any_of: [{range: string}, {range: Grade}]}
+      mood: {any_of: [{range: Grade}, {range: Mood}]}
+      when: {any_of: [{any_of: [{range: integer}, {range: date}]}, {range: boolean}]}
+      holder: {any_of: [{range: Crate}, {range: integer}]}
+      keeper: {any_of: [{range: Crate}, {range: Grade}]}
+      owner: {any_of: [{any_of: [{range: Crate}, {range: Parcel}]}]}
+      load: {any_of: [{range: Load}, {range: string}]}
+      amount: {any_of: [{range: integer, maximum_value: 9}, {range: float}]}
+      capped: {any_of: [{range: decimal, maximum_value: 9}]}
+      scored:
+        range: decimal
+        any_of: [{range: integer, maximum_value: 3}, {range: decimal, minimum_value: 7}]
+      measure: {any_of: [{range: Measure, any_of: [{range: decimal}, {range: date}]}]}
+      count: {range: Count}
+    rules:
+      - preconditions: {slot_conditions: {grade: {equals_string: good}}}
+        postconditions: {slot_conditions: {size: {required: true}}}
+      - preconditions: {slot_conditions: {rank: {equals_string: good}}}
+        postconditions: {slot_conditions: {size: {required: true}}}
+      - preconditions: {slot_conditions: {count: {equals_number: 5}}}
+        postconditions: {slot_conditions: {size: {required: true}}}
+      - preconditions: {slot_conditions: {keeper: {range: Grade, equals_string: good}}}
+        postconditions: {slot_conditions: {size: {required: true}}}
+",
+            "crates:
+  - {id: c1}
+parcels:
+  - id: p1
+    size: 2.5
+    grade: good
+    rank: good
+    pick: good
+    mood: calm
+    state: calm
+    when: '2024-01-02'
+    holder: c1
+    keeper: c1
+    owner: c1
+    load: {weight: 3}
+    amount: 50
+    capped: 50
+    scored: 2
+    measure: '2024-01-02'
+  - {id: p2, size: '2024-01-02', grade: 3, when: 5, amount: 5, count: 5, load: heavy}
+  - {id: p3, size: big, grade: 7, keeper: good}
+",
+        );
+        let graph = ntriples(&schema, set, None);
+        let (store, shapes) = with_shapes(&schema, &graph);
+        let u = "https://example.org/u/";
+        let xsd = XSD_NS;
+        assert_eq!(
+            oracle::select(
+                &store,
+                &format!(
+                    "SELECT ?v WHERE {{ ?record a <{u}Parcel> ; ?p ?o \
+                     FILTER(STRSTARTS(STR(?p), \"{u}\") && ?p != <{u}id>) \
+                     BIND(CONCAT(STRAFTER(STR(?p), \"{u}\"), \" \", \
+                          IF(isBlank(?o), \"a node\", IF(isIRI(?o), STR(?o), \
+                          CONCAT(STR(?o), \" \", STR(DATATYPE(?o)))))) AS ?v) }}"
+                )
+            ),
+            [
+                format!("amount 5 {xsd}integer"),
+                format!("amount 50 {xsd}float"),
+                format!("capped 50 {xsd}decimal"),
+                format!("count 5 {xsd}integer"),
+                format!("grade 3 {xsd}string"),
+                format!("grade 7 {xsd}integer"),
+                format!("grade good {xsd}string"),
+                format!("holder c1 {xsd}string"),
+                format!("keeper c1 {xsd}string"),
+                format!("keeper good {xsd}string"),
+                "load a node".to_string(),
+                format!("load heavy {xsd}string"),
+                format!("measure 2024-01-02 {xsd}date"),
+                format!("mood {u}Mood#calm"),
+                format!("owner c1 {xsd}string"),
+                format!("pick {u}Grade#good"),
+                format!("rank good {xsd}string"),
+                format!("scored 2 {xsd}decimal"),
+                format!("size 2.5 {xsd}decimal"),
+                format!("size 2024-01-02 {xsd}date"),
+                format!("size big {xsd}string"),
+                format!("state {u}Mood#calm"),
+                format!("when 2024-01-02 {xsd}date"),
+                format!("when 5 {xsd}integer"),
+            ],
+            "a value is what the first range it meets makes of it: the slot's own range \
+             beside the union, then each branch whose facets it meets, a branch's own any_of \
+             after it, and a value that breaks every branch's facets still takes the first \
+             range that types it. A slot with an enum for its own range, or branches that \
+             name only enums, holds value IRIs. Any other union holds literals, so an enum \
+             value is its name and a record the identifier it is cited by, and a record \
+             inlined there is a node; got:\n{graph}"
+        );
+        let owl = "http://www.w3.org/2002/07/owl#";
+        assert_eq!(
+            oracle::select(
+                &store,
+                &format!(
+                    "SELECT ?v WHERE {{ ?p a <{owl}ObjectProperty> \
+                     BIND(STRAFTER(STR(?p), \"{u}\") AS ?v) }}"
+                )
+            ),
+            ["crates", "mood", "parcels", "pick", "state"],
+            "a slot is an object property when its own range is a class or an enum, or its \
+             branches name only classes or only enums, and a `slot_usage` that puts a union \
+             over an enum range leaves it one; got:\n{graph}"
+        );
+        assert_eq!(
+            oracle::select(
+                &store,
+                &format!(
+                    "SELECT ?v WHERE {{ <{u}mood> <{RDFS_NS}range>/<{owl}unionOf>/\
+                     <{RDF_NS}rest>*/<{RDF_NS}first> ?enum \
+                     BIND(STRAFTER(STR(?enum), \"{u}\") AS ?v) }}"
+                )
+            ),
+            ["Grade", "Mood"],
+            "a union of enums ranges over the union of their classes; got:\n{graph}"
+        );
+        assert_eq!(
+            oracle::select(
+                &store,
+                &format!(
+                    "SELECT ?v WHERE {{ {{ ?p a <{owl}DatatypeProperty> . ?record ?p ?o \
+                     FILTER(isIRI(?o)) }} UNION {{ ?p a <{owl}ObjectProperty> . \
+                     ?record ?p ?o FILTER(isLiteral(?o)) }} UNION \
+                     {{ ?p a <{owl}DatatypeProperty> ; <{RDFS_NS}range> ?o \
+                     FILTER(!STRSTARTS(STR(?o), \"{xsd}\")) }} UNION \
+                     {{ <{u}rank> <{RDFS_NS}range> ?o BIND(<{u}rank> AS ?p) }} \
+                     BIND(STRAFTER(STR(?p), \"{u}\") AS ?v) }}"
+                )
+            ),
+            Vec::<String>::new(),
+            "a record states a literal on a datatype property and an IRI on an object \
+             property, a datatype property ranges over a datatype alone, and the default \
+             range a union replaces is not the property's range; got:\n{graph}"
+        );
+        // A shape `?s` asks these of a value `?o`.
+        let breaks = |s: &str| {
+            format!(
+                "{{ {s} <{SH_NS}datatype> ?datatype \
+                    FILTER(!isLiteral(?o) || DATATYPE(?o) != ?datatype) }} UNION \
+                 {{ {s} <{SH_NS}in> ?allowed \
+                    FILTER NOT EXISTS {{ ?allowed <{RDF_NS}rest>*/<{RDF_NS}first> ?o }} }} UNION \
+                 {{ {s} <{SH_NS}class> ?class FILTER NOT EXISTS {{ ?o a ?class }} }} UNION \
+                 {{ {s} <{SH_NS}maxInclusive> ?max FILTER(?o > ?max) }} UNION \
+                 {{ {s} <{SH_NS}minInclusive> ?min FILTER(?o < ?min) }}"
+            )
+        };
+        let member = format!(
+            "?members <{RDF_NS}rest>*/<{RDF_NS}first>/\
+             (<{SH_NS}or>/<{RDF_NS}rest>*/<{RDF_NS}first>)* ?member \
+             FILTER NOT EXISTS {{ ?member <{SH_NS}or> ?nested }}"
+        );
+        assert_eq!(
+            oracle::select(
+                &store,
+                &format!(
+                    "SELECT ?v WHERE {{ ?shape <{SH_NS}property> ?property . \
+                     ?property <{SH_NS}path> ?path ; <{SH_NS}or> ?members . ?record ?path ?o . \
+                     FILTER(NOT EXISTS {{ {member} FILTER NOT EXISTS {{ {} }} }} \
+                     || EXISTS {{ {} }}) \
+                     BIND(CONCAT(STRAFTER(STR(?path), \"{u}\"), \" \", STR(?o)) AS ?v) }}",
+                    breaks("?member"),
+                    breaks("?property"),
+                )
+            ),
+            ["capped 50"],
+            "every value under a union must meet one of its members and what its property \
+             shape states beside them, and only the value above its branch's bound breaks \
+             one; got:\n{graph}\n{shapes}"
+        );
+        assert_eq!(
+            oracle::select(
+                &store,
+                &format!(
+                    "SELECT ?v WHERE {{ ?property <{SH_NS}path> ?path ; <{SH_NS}or> ?members \
+                     BIND(STRAFTER(STR(?path), \"{u}\") AS ?v) }}"
+                )
+            ),
+            [
+                "amount", "capped", "grade", "holder", "keeper", "load", "measure", "mood",
+                "owner", "pick", "rank", "scored", "size", "state", "when"
+            ],
+            "each union the values were checked against is written; got:\n{shapes}"
+        );
+        assert_eq!(
+            oracle::select(
+                &store,
+                &format!(
+                    "SELECT ?v WHERE {{ ?shape <{SH_NS}or>/<{RDF_NS}first>/<{SH_NS}not>/\
+                     <{SH_NS}property> ?condition . \
+                     ?condition <{SH_NS}path> ?path ; <{SH_NS}hasValue> ?value . \
+                     ?record ?path ?value \
+                     FILTER NOT EXISTS {{ ?condition <{SH_NS}datatype> ?datatype \
+                        FILTER(!isLiteral(?value) || DATATYPE(?value) != ?datatype) }} \
+                     BIND(STRAFTER(STR(?path), \"{u}\") AS ?v) }}"
+                )
+            ),
+            ["count", "grade", "keeper", "rank"],
+            "a rule's precondition names the term the record states, under a union, at a \
+             range that types nothing, and where the condition names a range of its own, \
+             with nothing beside it the record fails; got:\n{graph}\n{shapes}"
+        );
+    }
+
+    #[test]
+    fn a_whole_number_is_an_integer_as_far_as_a_float_holds_one_exactly() {
+        use crate::instances::ScalarValue;
+        for (n, authored) in [
+            (5.0, ScalarValue::Integer(5)),
+            (-3.0, ScalarValue::Integer(-3)),
+            (5.5, ScalarValue::Float(5.5)),
+            (
+                9_007_199_254_740_991.0,
+                ScalarValue::Integer(9_007_199_254_740_991),
+            ),
+            (
+                9_007_199_254_740_992.0,
+                ScalarValue::Float(9_007_199_254_740_992.0),
+            ),
+            (-1e300, ScalarValue::Float(-1e300)),
+        ] {
+            assert_eq!(as_authored_number(n), authored, "{n}");
+        }
     }
 
     #[test]

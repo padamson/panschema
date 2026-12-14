@@ -1,4 +1,5 @@
 gen-shacl: Parcel's property shapes
+  ex:bounded: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:string; sh:nodeKind sh:Literal ] )
   ex:either: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:class ex:Crate ] [ sh:class ex:Parcel ] )
   ex:grade: sh:in ( "good" schema:Poor ); sh:maxCount "1"^^xsd:integer
   ex:grades: sh:in ( "good" schema:Poor )
@@ -11,11 +12,49 @@ gen-shacl: Parcel's property shapes
   ex:note: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
   ex:pair: sh:datatype xsd:string; sh:maxCount "2"^^xsd:integer; sh:minCount "2"^^xsd:integer; sh:nodeKind sh:Literal
   ex:scalar_either: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:string; sh:nodeKind sh:Literal ] )
+  ex:shaped: sh:maxCount "1"^^xsd:integer; sh:or ( [  ] [  ] )
   ex:stamps: sh:datatype xsd:string; sh:maxCount "3"^^xsd:integer; sh:nodeKind sh:Literal
   ex:tags: sh:datatype xsd:string; sh:nodeKind sh:Literal
   ex:weight: sh:datatype xsd:integer; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+gen-shacl: Narrow's property shapes
+  ex:filled: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:boolean; sh:nodeKind sh:Literal ] )
+  ex:narrowed: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:string; sh:nodeKind sh:Literal ] )
+  ex:ranged: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:boolean; sh:nodeKind sh:Literal ] [ sh:datatype xsd:string; sh:nodeKind sh:Literal ] )
+  ex:unioned: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:string; sh:nodeKind sh:Literal ] )
+gen-json-schema: each union slot
+  Parcel.bounded: {"anyOf": [{"maximum": 9, "minimum": 1, "type": "integer"}, {"pattern": "^x", "type": "string"}, {"type": "null"}]}
+  Parcel.shaped: {"anyOf": [{"pattern": "^a"}, {"pattern": "^b"}, {"type": "null"}]}
+  Narrow.ranged: {"anyOf": [{"type": "boolean"}, {"type": "string"}, {"type": "null"}], "type": "integer"}
+  Narrow.unioned: {"anyOf": [{"type": "integer"}, {"type": "string"}, {"type": "null"}]}
+  Narrow.filled: {"anyOf": [{"type": "integer"}, {"type": "boolean"}, {"type": "null"}]}
+  Narrow.narrowed: {"anyOf": [{"type": "integer"}, {"type": "string"}, {"type": "null"}], "type": "integer"}
+gen-json-schema: a union slot under `default_range: integer`
+  Thing.restated: {"anyOf": [{"type": "boolean"}, {"type": "string"}, {"type": "null"}]}
+  Thing.stated: {"anyOf": [{"type": "boolean"}, {"type": "integer"}, {"type": "null"}], "type": "string"}
+linkml.validator: one value at a union slot
+  Parcel.bounded = 5: valid
+  Parcel.bounded = 50: rejected
+  Parcel.bounded = "x1": valid
+  Parcel.bounded = "y1": rejected
+  Parcel.shaped = "a1": valid
+  Parcel.shaped = "c3": rejected
+  Narrow.ranged = 4: rejected
+  Narrow.ranged = "abc": rejected
+  Narrow.unioned = 4: valid
+  Narrow.filled = 4: valid
+  Narrow.filled = "abc": rejected
+  Narrow.narrowed = 4: valid
+  Narrow.narrowed = "abc": rejected
 gen-shacl: anything on Parcel's node shape for the rule: nothing
+gen-owl: each union attribute's kind and range
+  either: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  scalar_either: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  mixed: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  many_either: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  bounded: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  shaped: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
 linkml-convert: the record ex:p1
+  ex:bounded "x1"
   ex:either "ex:c1"
   ex:grade schema:Poor
   ex:grades "good"
@@ -27,6 +66,7 @@ linkml-convert: the record ex:p1
   ex:pair "a"
   ex:pair "b"
   ex:scalar_either "4"^^xsd:integer
+  ex:shaped "b2"
   ex:tags "a"
   ex:tags "b"
   ex:weight "3"^^xsd:integer

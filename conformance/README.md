@@ -133,17 +133,25 @@ uv run --project conformance conformance/probe_property_shapes.py
 ```
 
 The property-shapes probe puts single-valued and multivalued slots, an
-enum-ranged slot, `any_of` unions of classes, of scalars, and of both with
-an enum, and a rule triggered by an enum value through `gen-shacl`, and one
-record through `linkml-convert`. Every single-valued slot gets
-`sh:maxCount 1`, a multivalued one only its `maximum_cardinality`. An
-`any_of` becomes `sh:or` over one member per branch: `sh:class` for a
-class, `sh:datatype` for a scalar, `sh:in` for an enum. `gen-shacl` writes
-nothing for a rule. In the record, an enum value with a `meaning` is that
-IRI and one without is a plain literal, and a class reference under an
-`any_of` is a string literal, which fails the `sh:or` `gen-shacl` writes
-for it. It is what panschema's property shapes are compared against for
-cardinality and `any_of`.
+enum-ranged slot, `any_of` unions of classes, of scalars, of both with an
+enum, of branches with a pattern or bounds, and of branches with only a
+pattern, a class whose `slot_usage` puts a union over a range and a range
+over a union, and a rule triggered by an enum value through `gen-shacl`,
+`gen-json-schema`, and `gen-owl`, and one record through `linkml-convert`.
+It asks `linkml.validator` about one value at each union slot, and runs
+`gen-json-schema` again under `default_range: integer`. Every
+single-valued slot gets `sh:maxCount 1`, a multivalued one only its
+`maximum_cardinality`. An `any_of` becomes `sh:or` over one member per
+branch: `sh:class` for a class, `sh:datatype` for a scalar, `sh:in` for an
+enum. `gen-shacl` drops a branch's pattern and bounds and any `range`
+beside the union; `gen-json-schema` keeps both, except a range equal to
+the default range (whatever the default is), and the validator's verdicts
+agree with it. `gen-owl` declares every union slot an `owl:ObjectProperty`
+with no range. `gen-shacl` writes nothing for a rule. In the record, an enum value with a `meaning`
+is that IRI and one without is a plain literal, and a class reference
+under an `any_of` is a string literal, which fails the `sh:or` `gen-shacl`
+writes for it. It is what panschema's property shapes and its record RDF
+are compared against for cardinality and `any_of`.
 
 ```bash
 uv run --project conformance conformance/probe_mixin_flag.py

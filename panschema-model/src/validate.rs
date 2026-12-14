@@ -1433,9 +1433,44 @@ fn numeric(scalar: &ScalarValue) -> Option<f64> {
     }
 }
 
+/// A slot's `pattern` and value bounds, read once to check many values.
+#[derive(Debug, Clone)]
+pub struct ValueFacets {
+    minimum: Option<f64>,
+    maximum: Option<f64>,
+    /// `Some(None)` is a pattern that does not compile.
+    pattern: Option<Option<Regex>>,
+}
+
+impl ValueFacets {
+    pub fn of(slot: &crate::linkml::SlotDefinition) -> Self {
+        Self {
+            minimum: slot.minimum_value,
+            maximum: slot.maximum_value,
+            pattern: slot.pattern.as_deref().map(|p| Regex::new(p).ok()),
+        }
+    }
+
+    /// Whether `scalar` meets the facets: a pattern applies to a string
+    /// and a bound to a number, and a value of the other kind meets it.
+    /// Nothing meets a pattern that does not compile.
+    pub fn meets(&self, scalar: &ScalarValue) -> bool {
+        let in_bounds = numeric(scalar)
+            .is_none_or(|n| outside_value_range(self.minimum, self.maximum, n) == (None, None));
+        let matches = match (&self.pattern, scalar) {
+            (Some(pattern), ScalarValue::String(text)) => {
+                pattern.as_ref().is_some_and(|re| re.is_match(text))
+            }
+            _ => true,
+        };
+        in_bounds && matches
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::linkml::{ClassDefinition, SlotDefinition};
 
     const SCHEMA: &str = "\
@@ -5583,6 +5618,39 @@ classes:
             )),
             vec![("d1", kind::VALUE_NOT_A_LIST)],
             "on the container, where the slot holds a list, it is no list"
+        );
+    }
+
+    #[test]
+    fn a_value_meets_a_slots_facets_inside_its_bounds_and_matching_its_pattern() {
+        let mut slot = SlotDefinition::new("s");
+        slot.minimum_value = Some(1.0);
+        slot.maximum_value = Some(9.0);
+        slot.pattern = Some("^x".to_string());
+        let text = |s: &str| ScalarValue::String(s.to_string());
+        for (scalar, meets) in [
+            (ScalarValue::Integer(1), true),
+            (ScalarValue::Float(9.0), true),
+            (ScalarValue::Integer(0), false),
+            (ScalarValue::Float(9.5), false),
+            (text("x1"), true),
+            (text("y1"), false),
+            (ScalarValue::Boolean(true), true),
+        ] {
+            assert_eq!(
+                ValueFacets::of(&slot).meets(&scalar),
+                meets,
+                "{scalar:?}: a bound applies to a number and a pattern to a string"
+            );
+        }
+        slot.pattern = Some("(".to_string());
+        assert!(
+            !ValueFacets::of(&slot).meets(&text("x1")),
+            "nothing meets a pattern that does not compile"
+        );
+        assert!(
+            ValueFacets::of(&SlotDefinition::new("s")).meets(&text("any")),
+            "a slot with no facets is met by every value"
         );
     }
 }

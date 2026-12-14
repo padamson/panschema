@@ -78,23 +78,57 @@ an enum value.
 
 ### Slice 2: `any_of` unions
 
-**Status:** Not Started
+**Status:** Complete
 
 **User Value:** The shapes reject a value outside a slot's union, and a
 record panschema writes for a union-ranged slot conforms.
 
 **Acceptance Criteria:**
-- [ ] A slot with an `any_of` gets `sh:or` on its property shape, one
-      member per branch that names a range: `sh:class` for a class,
-      `sh:datatype` for a scalar, `sh:in` over the value IRIs for an enum.
-- [ ] A branch's `pattern` and value bounds ride on its member.
-- [ ] A union-ranged slot keeps its cardinality on the property shape
-      (`sh:maxCount 1` when single-valued), not on the members.
-- [ ] A record's value under a union of scalars is written with the
-      datatype of the first branch it fits, and a value one of the
-      union's enums permits as that value's IRI, so the value satisfies
-      the member written for that branch.
-- [ ] The CHANGELOG says a value outside a slot's `any_of` now fails the
+- [x] A slot with an `any_of` gets `sh:or` on its property shape, one
+      member per branch, holding the branch's range, its `pattern` and
+      value bounds, an `sh:or` for its own `any_of`, and only its facets
+      when it names no range
+      (`a_slot_any_of_is_an_sh_or_with_one_member_per_branch`).
+- [x] A slot holds IRIs when its own range is a class or an enum, or,
+      with no range of its own, when its branches name only classes or
+      only enums. It is an object property, a class member is `sh:class`,
+      and an enum member is `sh:in` over the value IRIs. Any other union
+      holds literals and is a datatype property: an enum member is `sh:in`
+      over the values' names, and a class is a member for a record inlined
+      there (`sh:class`) and, where the class has an identifier, a member
+      for the literal that cites one (the identifier's datatype)
+      (`a_slot_any_of_is_an_sh_or_with_one_member_per_branch`,
+      `a_union_slot_is_declared_stated_and_shaped_as_one_kind_of_value`).
+- [x] A `range` beside a union (as a `slot_usage` leaves one, in either
+      order) binds on the property shape as well, unless it is the
+      schema's `default_range`, which LinkML leaves out beside a union. A
+      member under a range that states a datatype keeps its facets and
+      states none (`a_slot_any_of_is_an_sh_or_with_one_member_per_branch`).
+- [x] A union with a member that asks nothing (a range with no datatype
+      and no facets) is not written, since every value meets it
+      (`a_slot_any_of_is_an_sh_or_with_one_member_per_branch`).
+- [x] A union-ranged slot keeps its cardinality on the property shape
+      (`sh:maxCount 1` when single-valued), not on the members
+      (`a_slot_any_of_is_an_sh_or_with_one_member_per_branch`).
+- [x] A record's value under a union is what the first range it meets
+      makes of it: the slot's own range beside the union, then each branch
+      whose facets the value meets, a branch's own `any_of` after it, and
+      for a value that breaks every branch's facets the first range that
+      types it. The value meets its property shape unless it breaks a
+      facet, a record inlined at a union that holds literals is a node
+      that meets its class member, and a rule condition on the slot names
+      the term a record states, whatever range the condition names
+      (`a_union_slot_is_declared_stated_and_shaped_as_one_kind_of_value`).
+- [x] The OWL output declares the slot the kind of property its values
+      are, with a union of enums ranging over the union of their classes,
+      a datatype property ranging over a datatype alone, and no
+      `rdfs:range` from a default range the union replaces
+      (`a_union_slot_is_declared_stated_and_shaped_as_one_kind_of_value`).
+- [x] A rule condition `equals_number` with a whole value names the
+      integer a record states at a slot no range types
+      (`a_union_slot_is_declared_stated_and_shaped_as_one_kind_of_value`,
+      `a_whole_number_is_an_integer_as_far_as_a_float_holds_one_exactly`).
+- [x] The CHANGELOG says a value outside a slot's `any_of` now fails the
       shapes.
 
 ---
@@ -107,10 +141,66 @@ record panschema writes for a union-ranged slot conforms.
   panschema's RDF, which `sh:nodeKind sh:IRI` would reject.
 - `gen-shacl` lists an enum value with no `meaning` as a plain literal in
   `sh:in`, which is what `linkml-convert` writes for it. panschema states
-  every enum value as an IRI in both places.
-- `linkml-convert` writes a class reference under an `any_of` as a string
-  literal, which fails the `sh:or` `gen-shacl` writes for the same slot.
-  panschema writes the reference as an IRI.
+  every enum value as an IRI in both places, except under a union that
+  holds literals, where it is the value's name in both.
+- `gen-shacl` drops a branch's `pattern` and value bounds: its members
+  carry only the branch's range, and a branch with only facets is an
+  empty member any value meets. LinkML's validator applies them per
+  branch (the probe has it reject `50` at `{range: integer,
+  maximum_value: 9}` or `{range: string, pattern: "^x"}`), so panschema
+  keeps them on the member. `verify` does not check them yet.
+- LinkML keeps both a `range` and an `any_of` on a slot whose
+  `slot_usage` adds one over the other, and its validator checks both,
+  leaving out a range equal to the `default_range`. `gen-shacl` writes
+  only the union. `verify` reads the nearer declaration's alone, so
+  where the two disagree (an integer slot a `slot_usage` makes a union
+  of boolean or string, which no value meets) `verify` passes a value
+  the shapes reject.
+- The reference gives no reading of a union that mixes kinds. `gen-owl`
+  declares every union slot an `owl:ObjectProperty` with no range, a
+  union of scalars included, and `linkml-convert` writes a value under a
+  union as authored, so a class reference is a string literal, which
+  fails the `sh:class` member `gen-shacl` writes for the same slot. OWL 2
+  DL makes a property an object property or a datatype
+  property, so panschema lets the slot's ranges decide and writes the
+  declaration, the values, and the shapes to match: IRIs when the slot's
+  own range is a class or an enum, or its branches name only classes or
+  only enums, and literals otherwise.
+- A record inlined at a union that holds literals (a mapping where a
+  class branch sits beside a scalar one) is still a node, so that slot's
+  datatype property holds a node, which OWL 2 DL does not allow. The
+  shapes take it: the class is a member of its own beside the literal
+  that cites a record.
+- The loader reads a slot's values under the nearest declaration's
+  ranges: its `any_of` branches, or else its `range`, and not a branch's
+  own `any_of`. The OWL declaration and the shapes follow it for a nested
+  union, by letting only the branches that name a range decide what the
+  slot holds. Two cases still disagree, both where the loader departs
+  from LinkML: a class range with a union beside it that names a scalar,
+  and a union of classes under a `slot_usage` that restates the default
+  range. The loader keeps a string there as a literal, and the shapes ask
+  for a reference.
+- A property is declared once, from the slot's own definition. A class
+  whose `slot_usage` changes what the slot holds (a string slot made a
+  class reference) writes records the declaration does not describe, as
+  it did before unions were read.
+- A slot's range and a branch's can be different datatypes that share
+  values (`float` and `integer` both admit `5`), and a literal has one
+  datatype. The property shape states the slot's and the member states
+  none, so the shapes take `5.5` there, where LinkML's validator
+  rejects it. A member left with nothing to state (an `integer` branch
+  with no facets under a `float` slot) is one every value meets, so that
+  union is not written and its other members' facets go with it.
+- A rule condition's `sh:hasValue` is one term. At a slot no range types
+  (a custom type, or no range and no default), a record states a number
+  as it was authored, and a whole `equals_number` names the integer, so
+  a record that spells the value `5.0` does not meet the condition.
+- A branch whose range is a custom type (`types:`) has no datatype, as a
+  slot ranged on a custom type has none, so a union holding one with no
+  facets is not written.
+- A string at a union of a class and a scalar loads as a literal, and
+  is written as one, typed as the class's identifier is.
+  `verify` does not check that it names a record.
 - An OWL property holds any number of values unless it is an
   `owl:FunctionalProperty`. The OWL reader does not read that axiom, so
   every slot it builds reads as single-valued, and a bound implied from
