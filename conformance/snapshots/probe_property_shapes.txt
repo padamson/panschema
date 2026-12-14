@@ -1,0 +1,33 @@
+gen-shacl: Parcel's property shapes
+  ex:either: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:class ex:Crate ] [ sh:class ex:Parcel ] )
+  ex:grade: sh:in ( "good" schema:Poor ); sh:maxCount "1"^^xsd:integer
+  ex:grades: sh:in ( "good" schema:Poor )
+  ex:holder: sh:class ex:Crate; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:IRI
+  ex:holders: sh:class ex:Crate; sh:nodeKind sh:IRI
+  ex:id: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:label: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:minCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:many_either: sh:or ( [ sh:class ex:Crate ] [ sh:class ex:Parcel ] )
+  ex:mixed: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:class ex:Crate ] [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:in ( "good" schema:Poor ) ] )
+  ex:note: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:pair: sh:datatype xsd:string; sh:maxCount "2"^^xsd:integer; sh:minCount "2"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:scalar_either: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:string; sh:nodeKind sh:Literal ] )
+  ex:stamps: sh:datatype xsd:string; sh:maxCount "3"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:tags: sh:datatype xsd:string; sh:nodeKind sh:Literal
+  ex:weight: sh:datatype xsd:integer; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+gen-shacl: anything on Parcel's node shape for the rule: nothing
+linkml-convert: the record ex:p1
+  ex:either "ex:c1"
+  ex:grade schema:Poor
+  ex:grades "good"
+  ex:grades schema:Poor
+  ex:holder ex:c1
+  ex:label "L"
+  ex:mixed "good"
+  ex:note "n"
+  ex:pair "a"
+  ex:pair "b"
+  ex:scalar_either "4"^^xsd:integer
+  ex:tags "a"
+  ex:tags "b"
+  ex:weight "3"^^xsd:integer
+  rdf:type ex:Parcel

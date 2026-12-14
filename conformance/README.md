@@ -129,6 +129,23 @@ reference for how panschema's SHACL writer closes a shape and what its RDF
 puts on a record.
 
 ```bash
+uv run --project conformance conformance/probe_property_shapes.py
+```
+
+The property-shapes probe puts single-valued and multivalued slots, an
+enum-ranged slot, `any_of` unions of classes, of scalars, and of both with
+an enum, and a rule triggered by an enum value through `gen-shacl`, and one
+record through `linkml-convert`. Every single-valued slot gets
+`sh:maxCount 1`, a multivalued one only its `maximum_cardinality`. An
+`any_of` becomes `sh:or` over one member per branch: `sh:class` for a
+class, `sh:datatype` for a scalar, `sh:in` for an enum. `gen-shacl` writes
+nothing for a rule. In the record, an enum value with a `meaning` is that
+IRI and one without is a plain literal, and a class reference under an
+`any_of` is a string literal, which fails the `sh:or` `gen-shacl` writes
+for it. It is what panschema's property shapes are compared against for
+cardinality and `any_of`.
+
+```bash
 uv run --project conformance conformance/probe_mixin_flag.py
 ```
 

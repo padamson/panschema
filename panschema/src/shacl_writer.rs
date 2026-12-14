@@ -267,31 +267,32 @@ mod tests {
         );
     }
 
-    /// A rule condition on an enum-ranged slot must **not** also close the
-    /// value set. The condition carries the slot's range only to type its
-    /// literals; adding `sh:in` there would sit beside the condition's own
-    /// `sh:hasValue` and leave a precondition nothing can satisfy — which
-    /// turns `sh:or ( [sh:not pre] post )` vacuously true and silently
-    /// stops enforcing the rule. Only the slot's own property shape closes
-    /// the set.
+    /// An `sh:in` beside a condition's `sh:hasValue` would leave a
+    /// precondition nothing can satisfy, so the rule would never apply.
     #[test]
-    fn a_rule_condition_on_an_enum_slot_does_not_close_the_value_set() {
+    fn a_rule_condition_on_an_enum_slot_names_the_value_and_leaves_the_set_open() {
         use crate::linkml::{ClassRule, RuleConditions, SlotCondition};
 
         let mut schema = SchemaDefinition::new("test");
         schema.id = Some(EX.to_string());
-        let mut verdict_enum = crate::linkml::EnumDefinition::new("Verdict");
-        for v in ["good", "poor"] {
-            verdict_enum.permissible_values.insert(
-                v.to_string(),
-                crate::linkml::PermissibleValue {
-                    text: v.to_string(),
-                    description: None,
-                    meaning: None,
-                },
-            );
+        // `Mood` permits what `Verdict` does not, and no slot ranges on it.
+        for (name, values) in [
+            ("Verdict", &["good", "poor", "3"][..]),
+            ("Mood", &["poor", "awful"]),
+        ] {
+            let mut permitting = crate::linkml::EnumDefinition::new(name);
+            for v in values {
+                permitting.permissible_values.insert(
+                    v.to_string(),
+                    crate::linkml::PermissibleValue {
+                        text: v.to_string(),
+                        description: None,
+                        meaning: None,
+                    },
+                );
+            }
+            schema.enums.insert(name.to_string(), permitting);
         }
-        schema.enums.insert("Verdict".to_string(), verdict_enum);
 
         let mut class = ClassDefinition::new("Assessment");
         class.class_uri = Some(format!("{EX}#Assessment"));
@@ -307,30 +308,60 @@ mod tests {
             init(&mut c);
             c
         };
-        let pre = RuleConditions {
-            slot_conditions: [(
-                "verdict".to_string(),
-                condition(|c| c.equals_string = Some("poor".to_string())),
-            )]
-            .into_iter()
-            .collect(),
-            any_of: Vec::new(),
-        };
         let post = RuleConditions {
             slot_conditions: [("note".to_string(), condition(|c| c.required = true))]
                 .into_iter()
                 .collect(),
             any_of: Vec::new(),
         };
-        class.rules.push(ClassRule {
-            title: Some("poor needs a note".to_string()),
-            description: None,
-            preconditions: Some(pre),
-            postconditions: Some(post),
-        });
+        // `poor` is a value the slot's enum permits and `awful` one it does
+        // not; `3` is permitted, and named by a number.
+        let equals_string = |value: &str| SlotCondition {
+            equals_string: Some(value.to_string()),
+            ..Default::default()
+        };
+        let equals_three = SlotCondition {
+            equals_number: Some(3.0),
+            ..Default::default()
+        };
+        for (value, equals) in [
+            ("poor", equals_string("poor")),
+            ("awful", equals_string("awful")),
+            ("3", equals_three),
+        ] {
+            class.rules.push(ClassRule {
+                title: Some(format!("{value} needs a note")),
+                description: None,
+                preconditions: Some(RuleConditions {
+                    slot_conditions: [("verdict".to_string(), equals)].into_iter().collect(),
+                    any_of: Vec::new(),
+                }),
+                postconditions: Some(post.clone()),
+            });
+        }
         schema.classes.insert("Assessment".to_string(), class);
 
         let store = render_to_store(&schema);
+
+        assert_eq!(
+            select(
+                &store,
+                &format!(
+                    "SELECT ?v WHERE {{ ?s <{SH}path> <{EX}#verdict> ; <{SH}hasValue> ?v \
+                     FILTER(isIRI(?v)) }}"
+                )
+            ),
+            [format!("{EX}#Verdict/3"), format!("{EX}#Verdict/poor")],
+            "a condition on a value the slot's enum permits, given as a string or a number, \
+             names that enum's IRI for it, which is what a record states"
+        );
+        assert!(
+            ask(
+                &store,
+                &format!("ASK {{ ?s <{SH}path> <{EX}#verdict> ; <{SH}hasValue> \"awful\" }}")
+            ),
+            "a value the enum does not permit stays the string a record would carry"
+        );
 
         // The slot's own property shape closes the set.
         assert!(
@@ -982,6 +1013,17 @@ mod tests {
             ),
             "postcondition should project required → sh:minCount 1"
         );
+        assert!(
+            !ask(
+                &store,
+                &format!(
+                    "ASK {{ {} {{ ?pre <{SH}property>/<{SH}maxCount> ?max }} UNION \
+                     {{ ?post <{SH}property>/<{SH}maxCount> ?max }} }}",
+                    rule_on("Deployment")
+                )
+            ),
+            "a condition on a single-valued slot bounds its count only where it says so"
+        );
     }
 
     #[test]
@@ -1012,13 +1054,31 @@ mod tests {
     fn cardinality_projects_to_min_and_max_count() {
         let mut schema = SchemaDefinition::new("test");
         schema.id = Some(EX.to_string());
+        let mut holder = ClassDefinition::new("Holder");
+        holder.class_uri = Some(format!("{EX}#Holder"));
+        schema.classes.insert("Holder".to_string(), holder);
         let mut thing = ClassDefinition::new("Thing");
         thing.class_uri = Some(format!("{EX}#Thing"));
-        let mut tags = SlotDefinition::new("tags");
-        tags.range = Some("string".to_string());
-        tags.minimum_cardinality = Some(1);
-        tags.maximum_cardinality = Some(5);
-        thing.attributes.insert("tags".to_string(), tags);
+        let mut slot = |name: &str, range: &str, init: fn(&mut SlotDefinition)| {
+            let mut def = SlotDefinition::new(name);
+            def.range = Some(range.to_string());
+            init(&mut def);
+            thing.attributes.insert(name.to_string(), def);
+        };
+        slot("tags", "string", |s| {
+            s.minimum_cardinality = Some(1);
+            s.maximum_cardinality = Some(5);
+        });
+        slot("id", "string", |s| s.identifier = true);
+        slot("name", "string", |_| {});
+        slot("holder", "Holder", |_| {});
+        slot("notes", "string", |s| s.multivalued = true);
+        slot("holders", "Holder", |s| s.multivalued = true);
+        slot("pair", "string", |s| {
+            s.multivalued = true;
+            s.maximum_cardinality = Some(2);
+        });
+        slot("none", "string", |s| s.maximum_cardinality = Some(0));
         schema.classes.insert("Thing".to_string(), thing);
 
         let store = render_to_store(&schema);
@@ -1030,6 +1090,47 @@ mod tests {
                 )
             ),
             "cardinality must project to sh:minCount/sh:maxCount"
+        );
+        for (slot, max) in [
+            ("tags", vec!["5"]),
+            ("id", vec!["1"]),
+            ("name", vec!["1"]),
+            ("holder", vec!["1"]),
+            ("notes", vec![]),
+            ("holders", vec![]),
+            ("pair", vec!["2"]),
+            ("none", vec!["0"]),
+        ] {
+            assert_eq!(
+                select(
+                    &store,
+                    &format!(
+                        "SELECT ?v WHERE {{ <{EX}#Thing> <{SH}property> \
+                         [ <{SH}path> <{EX}#{slot}> ; <{SH}maxCount> ?v ] }}"
+                    )
+                ),
+                max,
+                "{slot}: a single-valued slot holds at most one value whatever its range, \
+                 as gen-shacl bounds each, and any slot with a maximum_cardinality that many"
+            );
+        }
+    }
+
+    #[test]
+    fn a_property_read_from_owl_is_not_bounded_to_one_value() {
+        use crate::io::Reader;
+        let schema = crate::owl_reader::OwlReader::new()
+            .read(Path::new("tests/fixtures/reference.ttl"))
+            .expect("reference.ttl reads");
+        let store = render_to_store(&schema);
+        assert!(
+            ask(&store, &format!("ASK {{ ?p <{SH}path> ?path }}")),
+            "the ontology's properties must get property shapes"
+        );
+        assert!(
+            !ask(&store, &format!("ASK {{ ?p <{SH}maxCount> ?max }}")),
+            "an OWL property holds any number of values unless it is functional, which \
+             the reader does not record, so no bound may be implied"
         );
     }
 

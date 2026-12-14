@@ -1000,7 +1000,7 @@ fn emit_instances(
     set: &crate::instances::InstanceSet,
     dataset: Option<&DatasetDescription>,
 ) -> IoResult<()> {
-    use crate::instances::{InstanceValue, ScalarValue};
+    use crate::instances::InstanceValue;
 
     let owl = Namespace::new_unchecked(OWL_NS);
     let owl_named_individual = owl
@@ -1046,61 +1046,18 @@ fn emit_instances(
             let slot_def = effective_slot(&inst.types, &sv.slot);
             let predicate = instance_predicate(&sv.slot, slot_def.as_ref(), schema)?;
             let range = slot_def.as_ref().and_then(|d| d.range.as_deref());
-            // Guard order mirrors the shapes writer: a class or enum range is
-            // an object-property assertion, never a typed literal — so an
-            // enum or class whose name collides with a primitive (an enum
-            // named `date`) can never take the datatype path the shapes
-            // don't take.
-            let range_is_class = range.is_some_and(|r| schema.classes.contains_key(r));
-            // An enum-ranged slot is an object property over the enum's value
-            // individuals, so its values assert as IRIs rather than literals.
-            let range_enum = range.and_then(|r| schema.enums.get(r).map(|e| (r, e)));
             for value in &sv.values {
                 let InstanceValue::Scalar(scalar) = value else {
                     // References emit below from `inst.references`; a
                     // range-kind mismatch has no faithful literal form.
                     continue;
                 };
-                if let Some((enum_name, enum_def)) = range_enum {
-                    let authored = crate::instances::scalar_to_display(scalar);
-                    if let Some(value_iri_str) =
-                        enum_value_iri(enum_name, enum_def, &authored, schema)
-                    {
-                        let object = make_iri(&value_iri_str)?;
-                        triple(graph, subject, &predicate, &object)?;
-                        continue;
-                    }
-                    // A value the enum doesn't permit: keep it as authored so
-                    // nothing is invented, and let validation report it.
-                }
-                if !range_is_class
-                    && range_enum.is_none()
-                    && let Some((lexical, datatype)) =
-                        range.and_then(|r| crate::primitives::range_typed_literal(r, scalar))
-                {
-                    // A conforming value under a primitive range: the literal
-                    // carries the datatype the shapes constrain the property
-                    // to, derived from the same table (`xsd_datatype`).
-                    triple(
-                        graph,
-                        subject,
-                        &predicate,
-                        typed_literal(&lexical, datatype),
-                    )?;
-                    continue;
-                }
-                // The authored value-kind form: rangeless and custom-typed
-                // slots (which the shapes leave unconstrained), and values a
-                // primitive range cannot faithfully type — present in the
-                // output for the shapes and the conformance check to report,
-                // with nothing invented and nothing dropped.
-                match scalar {
-                    ScalarValue::String(s) => graph.insert(subject, &predicate, s.as_str()),
-                    ScalarValue::Boolean(b) => graph.insert(subject, &predicate, *b),
-                    ScalarValue::Float(f) => graph.insert(subject, &predicate, *f),
-                    ScalarValue::Integer(i) => graph.insert(subject, &predicate, *i as isize),
-                }
-                .map_err(|e| IoError::Write(e.to_string()))?;
+                triple(
+                    graph,
+                    subject,
+                    &predicate,
+                    record_term(range, scalar, schema)?,
+                )?;
             }
         }
 
@@ -1119,6 +1076,42 @@ fn emit_instances(
         }
     }
     Ok(())
+}
+
+/// The term a record states for `scalar` at a slot ranged on `range`: the
+/// IRI of an enum value the enum permits, a literal with the datatype of a
+/// primitive range the value fits, and otherwise the value as authored (a
+/// rangeless or custom-typed slot, a value its enum does not permit or its
+/// range cannot type), so nothing is invented and nothing dropped. An enum
+/// is asked before a primitive, so one named like a primitive (`date`)
+/// never takes a datatype. A rule condition's `sh:hasValue` is this term
+/// too, or no record could equal it.
+fn record_term(
+    range: Option<&str>,
+    scalar: &crate::instances::ScalarValue,
+    schema: &SchemaDefinition,
+) -> IoResult<Node> {
+    use crate::instances::ScalarValue;
+    use sophia::api::term::Term;
+
+    if let Some(range) = range {
+        if let Some(enum_def) = schema.enums.get(range) {
+            let authored = crate::instances::scalar_to_display(scalar);
+            if let Some(iri) = enum_value_iri(range, enum_def, &authored, schema) {
+                return iri_term(&iri);
+            }
+        } else if !schema.classes.contains_key(range)
+            && let Some((lexical, datatype)) = crate::primitives::range_typed_literal(range, scalar)
+        {
+            return Ok(typed_literal(&lexical, datatype).into_term());
+        }
+    }
+    Ok(match scalar {
+        ScalarValue::String(s) => s.as_str().into_term(),
+        ScalarValue::Boolean(b) => b.into_term(),
+        ScalarValue::Float(f) => f.into_term(),
+        ScalarValue::Integer(i) => (*i as isize).into_term(),
+    })
 }
 
 /// Build a SHACL shapes graph from the LinkML IR: each class is its own
@@ -1140,17 +1133,25 @@ fn emit_instances(
 /// SHACL Core only. Slot `range` → `sh:datatype` (scalar), `sh:class`
 /// (class-valued), or `sh:in` over the value IRIs (enum-valued — the same
 /// IRIs the A-box asserts, so an unpermitted value fails validation). A
-/// rule condition's range is *not* closed this way: there it only types
-/// the condition's literals, and a second constraint beside the
+/// rule condition's range is *not* closed this way: there it only says
+/// what term the condition's value is (a typed literal, or an enum value's
+/// IRI), and a second constraint beside the
 /// condition's own `sh:hasValue` would leave a precondition nothing can
 /// satisfy. `required` and
 /// `minimum_cardinality` reconcile to a single `sh:minCount` (explicit
-/// cardinality wins); `maximum_cardinality` → `sh:maxCount`; `pattern` →
+/// cardinality wins); `maximum_cardinality` → `sh:maxCount`, which a
+/// single-valued slot carries as 1 (unless the schema was read from OWL,
+/// where single-valued is not stated); `pattern` →
 /// `sh:pattern`; `minimum_value`/`maximum_value` →
 /// `sh:minInclusive`/`sh:maxInclusive`.
 pub fn build_shacl_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
     let mut graph = FastGraph::new();
     let t = ShaclTerms::new()?;
+
+    // An OWL property holds any number of values unless it is functional,
+    // which the OWL reader does not record: every slot it builds reads as
+    // single-valued, and that says nothing.
+    let single_valued_is_stated = !crate::owl_reader::was_read_from_owl(schema);
 
     let effective_by_class: BTreeMap<&str, BTreeMap<String, SlotDefinition>> = schema
         .classes
@@ -1241,7 +1242,7 @@ pub fn build_shacl_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
                 &shape,
                 &path,
                 schema,
-                PropertyConstraints::from_slot(slot),
+                PropertyConstraints::from_slot(slot, single_valued_is_stated),
             )?;
         }
 
@@ -1393,7 +1394,8 @@ struct PropertyConstraints<'a> {
     ///
     /// True for a slot's own property shape, which is where the range is a
     /// constraint. False inside a rule-condition shape: there the range is
-    /// carried only to *type* `equals_number` (see [`with_range`]), and
+    /// carried only to say what term `equals_number` or `equals_string`
+    /// names (see [`with_range`]), and
     /// adding `sh:in` would contradict the condition's own
     /// `sh:hasValue` — leaving a precondition nothing can satisfy, which
     /// makes the whole rule vacuously true instead of enforced.
@@ -1403,8 +1405,11 @@ struct PropertyConstraints<'a> {
 }
 
 impl<'a> PropertyConstraints<'a> {
-    fn from_slot(slot: &'a SlotDefinition) -> Self {
+    /// `single_valued_is_stated` is whether a slot not marked multivalued
+    /// was read as single-valued, which bounds it to one value.
+    fn from_slot(slot: &'a SlotDefinition, single_valued_is_stated: bool) -> Self {
         let cardinality = crate::linkml_resolve::effective_cardinality(slot);
+        let single_valued = single_valued_is_stated && !cardinality.multivalued;
         Self {
             range: slot.range.as_deref(),
             required: cardinality.required,
@@ -1412,7 +1417,9 @@ impl<'a> PropertyConstraints<'a> {
             min_value: slot.minimum_value,
             max_value: slot.maximum_value,
             min_cardinality: cardinality.min,
-            max_cardinality: cardinality.max,
+            // A single-valued slot holds at most one value, as `gen-shacl`
+            // bounds it.
+            max_cardinality: cardinality.max.or(single_valued.then_some(1)),
             close_enum_range: true,
             ..Default::default()
         }
@@ -1441,7 +1448,8 @@ impl<'a> PropertyConstraints<'a> {
 
     /// Fill in `range` from the slot's declaration when the condition
     /// carries none of its own — a rule condition's range lives on the
-    /// slot, not the condition, and it's what types `equals_number`.
+    /// slot, not the condition, and it's what types `equals_number` and
+    /// turns an `equals_string` on an enum into the value's IRI.
     fn with_range(mut self, range: Option<&'a str>) -> Self {
         if self.range.is_none() {
             self.range = range;
@@ -1519,8 +1527,8 @@ fn emit_condition_shape(
             &path,
             schema,
             // A condition carries no `range` of its own; the slot's
-            // declared range is what types an `equals_number`
-            // `sh:hasValue` correctly.
+            // declared range is what makes `sh:hasValue` the term a
+            // record states.
             PropertyConstraints::from_condition(slot_condition).with_range(def.range.as_deref()),
         )?;
     }
@@ -1685,45 +1693,20 @@ fn emit_constraint_fields(
     if let Some(max) = c.max_value {
         triple(graph, prop_shape, &t.max_inclusive, max)?;
     }
-    // `sh:hasValue` is term equality (datatype-sensitive), so the literal
-    // must carry the exact datatype the A-box derives from the slot's range
-    // — via the same `range_typed_literal` derivation — or conforming data
-    // could never equal it. A rangeless condition, or a constant the range
-    // cannot faithfully type, keeps the value-kind default the A-box falls
-    // back to for the same case.
-    if let Some(v) = c.equals_string {
-        let scalar = crate::instances::ScalarValue::String(v.to_string());
-        match c
-            .range
-            .and_then(|r| crate::primitives::range_typed_literal(r, &scalar))
-        {
-            Some((lexical, datatype)) => {
-                triple(
-                    graph,
-                    prop_shape,
-                    &t.has_value,
-                    typed_literal(&lexical, datatype),
-                )?;
-            }
-            None => triple(graph, prop_shape, &t.has_value, v)?,
-        }
-    }
-    if let Some(n) = c.equals_number {
-        let scalar = crate::instances::ScalarValue::Float(n);
-        match c
-            .range
-            .and_then(|r| crate::primitives::range_typed_literal(r, &scalar))
-        {
-            Some((lexical, datatype)) => {
-                triple(
-                    graph,
-                    prop_shape,
-                    &t.has_value,
-                    typed_literal(&lexical, datatype),
-                )?;
-            }
-            None => triple(graph, prop_shape, &t.has_value, n)?,
-        }
+    // `sh:hasValue` is term equality, so it names the term a record states
+    // for the value under the slot's range.
+    let equals = c
+        .equals_string
+        .map(|v| crate::instances::ScalarValue::String(v.to_string()))
+        .into_iter()
+        .chain(c.equals_number.map(crate::instances::ScalarValue::Float));
+    for scalar in equals {
+        triple(
+            graph,
+            prop_shape,
+            &t.has_value,
+            record_term(c.range, &scalar, schema)?,
+        )?;
     }
     let alts = c
         .any_of
@@ -3476,6 +3459,9 @@ classes:
       title: {}
   Item:
     slots: [id, name, status, notes]
+    rules:
+      - preconditions: {slot_conditions: {status: {equals_string: shut}}}
+        postconditions: {slot_conditions: {name: {required: true}}}
   Book:
     is_a: Item
     mixins: [Tagged, Stamped]
@@ -3499,6 +3485,17 @@ slots:
   notes: {range: Note, multivalued: true, inlined_as_list: true}
 ";
 
+    /// A store holding `graph` (N-Triples) and `schema`'s shapes, as a
+    /// SHACL engine sees them, and the shapes' Turtle.
+    fn with_shapes(schema: &SchemaDefinition, graph: &str) -> (oxigraph::store::Store, String) {
+        let shapes = shapes_turtle(schema);
+        let store = oracle::load(oxigraph::io::RdfFormat::NTriples, graph);
+        store
+            .load_from_slice(oxigraph::io::RdfFormat::Turtle, &shapes)
+            .expect("shapes load");
+        (store, shapes)
+    }
+
     /// `graph` (N-Triples: the OWL and whatever panschema wrote beside it)
     /// and `schema`'s shapes, loaded together as a SHACL engine sees them,
     /// with whether any node carries a predicate a closed shape it falls
@@ -3506,11 +3503,7 @@ slots:
     /// (`conformance/probe_closed_shapes.py` runs the same query against
     /// LinkML's own output).
     fn breaks_a_closed_shape(schema: &SchemaDefinition, graph: &str) -> (bool, String) {
-        let shapes = shapes_turtle(schema);
-        let store = oracle::load(oxigraph::io::RdfFormat::NTriples, graph);
-        store
-            .load_from_slice(oxigraph::io::RdfFormat::Turtle, &shapes)
-            .expect("shapes load");
+        let (store, shapes) = with_shapes(schema, graph);
         let query = format!(
             "ASK {{ ?shape a <{SH_NS}NodeShape> ; <{SH_NS}closed> true ; \
              <{SH_NS}targetClass> ?class . \
@@ -3533,7 +3526,7 @@ slots:
     fn a_record_breaks_a_closed_shape_only_with_an_undeclared_property() {
         let conforming = "items:
   - {id: i1, name: Lamp, status: open, notes: [{text: fragile}]}
-  - {id: i2, status: shut}
+  - {id: i2, name: Vase, status: shut}
 books:
   - {id: b1, name: Dune, pages: 412, tag: classic, stamp: first, related: i1}
 robots:
@@ -3554,6 +3547,26 @@ catalogs:
             broken,
             "a record with a property its class does not declare must break its closed \
              shape; got:\n{content}"
+        );
+    }
+
+    #[test]
+    fn a_rule_triggered_by_an_enum_value_names_the_term_a_record_states() {
+        let (schema, set) = abox(SHOP, "items:\n  - {id: i2, name: Vase, status: shut}\n");
+        let graph = ntriples(&schema, set, None);
+        let (store, shapes) = with_shapes(&schema, &graph);
+        let precondition = format!(
+            "<{SH_NS}or>/<{RDF_NS}first>/<{SH_NS}not>/<{SH_NS}property> \
+             [ <{SH_NS}path> ?v ; <{SH_NS}hasValue> ?value ]"
+        );
+        assert_eq!(
+            oracle::select(
+                &store,
+                &format!("SELECT ?v WHERE {{ ?shape {precondition} . ?record ?v ?value }}")
+            ),
+            ["https://example.org/shop/status"],
+            "each precondition must hold for the record that carries its value, or its \
+             rule never applies; got:\n{graph}\n{shapes}"
         );
     }
 

@@ -22,6 +22,18 @@ use crate::owl_model::{
     PropertyCharacteristics, PropertyType, PropertyValue,
 };
 
+/// The schema annotation that records which format a schema was read from,
+/// and its value for this reader.
+const SOURCE_FORMAT_KEY: &str = "panschema:source_format";
+const OWL_SOURCE_FORMAT: &str = "owl";
+
+/// Whether `schema` was read from OWL, where a slot not marked multivalued
+/// has not been stated single-valued: the reader does not read
+/// `owl:FunctionalProperty`.
+pub(crate) fn was_read_from_owl(schema: &SchemaDefinition) -> bool {
+    schema.annotations.get_str(SOURCE_FORMAT_KEY) == Some(OWL_SOURCE_FORMAT)
+}
+
 /// OWL namespace
 const OWL_NS: &str = "http://www.w3.org/2002/07/owl#";
 
@@ -715,10 +727,9 @@ impl OwlReader {
         schema.description = metadata.comment.clone();
         schema.version = metadata.version.clone();
 
-        // Record source format in annotations
         schema
             .annotations
-            .insert("panschema:source_format".to_string(), "owl".to_string());
+            .insert(SOURCE_FORMAT_KEY.to_string(), OWL_SOURCE_FORMAT.to_string());
 
         // Build class lookup for hierarchy resolution
         let class_iris: std::collections::HashSet<_> =
