@@ -3141,7 +3141,10 @@ pub fn count_bounds_exceeded(
     for record in set.instances.iter().chain(&set.vessel) {
         by_id.entry(record.id.as_str()).or_insert(record);
         for value in record.slot_values.iter().flat_map(|sv| &sv.values) {
-            if let InstanceValue::Reference { target, held: true } = value {
+            if let InstanceValue::Reference {
+                target, held: true, ..
+            } = value
+            {
                 holder.entry(target.as_str()).or_insert(record.id.as_str());
             }
         }
@@ -4298,7 +4301,7 @@ pub fn expansion_declarations(
             carried_names.insert(slot_name.clone());
             let class_ranges: Vec<String> = rs
                 .effective_ranges()
-                .into_iter()
+                .iter()
                 .filter(|r| schema.classes.contains_key(*r))
                 .cloned()
                 .collect();
@@ -4734,6 +4737,7 @@ pub fn unverified_absences(
                             InstanceValue::Reference {
                                 target,
                                 held: false,
+                                ..
                             } => Some(target),
                             _ => None,
                         })

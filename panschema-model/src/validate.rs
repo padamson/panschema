@@ -114,6 +114,14 @@ pub enum ViolationKind {
     },
     /// One value where a multivalued slot holds a list.
     ValueNotAList { class: String, slot: String },
+    /// A reference whose target's class is not the slot's class range.
+    ReferenceOutsideRange {
+        class: String,
+        slot: String,
+        target: String,
+        actual: String,
+        range: String,
+    },
     /// A reference into a union range whose target's class satisfies no
     /// member of the union.
     ReferenceOutsideUnion {
@@ -255,6 +263,7 @@ impl ViolationKind {
             Self::ObjectNamesNoClassRange { .. } => kind::OBJECT_NAMES_NO_CLASS_RANGE,
             Self::ValueShapeOutsideRange { .. } => kind::VALUE_SHAPE_OUTSIDE_RANGE,
             Self::ValueNotAList { .. } => kind::VALUE_NOT_A_LIST,
+            Self::ReferenceOutsideRange { .. } => kind::REFERENCE_OUTSIDE_RANGE,
             Self::ReferenceOutsideUnion { .. } => kind::REFERENCE_OUTSIDE_UNION,
             Self::ScalarKindOutsideRange { .. } => kind::SCALAR_KIND_OUTSIDE_RANGE,
             Self::ValueOutsideUnion { .. } => kind::VALUE_OUTSIDE_UNION,
@@ -337,6 +346,15 @@ impl ViolationKind {
                 } else {
                     ranges.join(" or ")
                 }
+            ),
+            Self::ReferenceOutsideRange {
+                class,
+                slot,
+                target,
+                actual,
+                range,
+            } => format!(
+                "slot `{slot}` (class `{class}`) references `{target}`, a `{actual}`, which is not a `{range}`"
             ),
             Self::ReferenceOutsideUnion {
                 class,
@@ -675,8 +693,9 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
         let checks = &checks_by_class[class_name.as_str()];
         for (slot_name, rs) in resolved {
             let slot = &rs.definition;
-            // A union slot has several range targets and no scalar `range:`.
-            let ranges = &rs.induced.ranges;
+            // The ranges a value is read under: a union's several targets,
+            // or the one range that binds.
+            let ranges = rs.effective_ranges();
             let card = effective_cardinality(slot);
             let authored = inst.slot_values.iter().find(|sv| &sv.slot == slot_name);
             let count = authored.map_or(0, |sv| sv.values.len());
@@ -790,11 +809,6 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
                         if *shape == ValueShape::UnusableEntry || slot.designates_type {
                             continue;
                         }
-                        let declared = if ranges.is_empty() {
-                            slot.range.clone().into_iter().collect()
-                        } else {
-                            ranges.clone()
-                        };
                         let (class, slot) = here();
                         // An object at a union of classes is the right shape
                         // — what failed is that its fields name no single
@@ -806,7 +820,7 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
                             push(ViolationKind::ObjectNamesNoClassRange {
                                 class,
                                 slot,
-                                ranges: declared,
+                                ranges: ranges.to_vec(),
                             });
                             continue;
                         }
@@ -814,29 +828,54 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
                             class,
                             slot,
                             shape: shape.to_string(),
-                            ranges: declared,
+                            ranges: ranges.to_vec(),
                         });
                         continue;
                     }
                     // Existence is the integrity pass's job; what this checks
-                    // is whether the target's class satisfies one branch of a
-                    // union range. A target that names no record is skipped so
-                    // one problem yields one report.
-                    InstanceValue::Reference { target, .. } => {
-                        if ranges.len() > 1
-                            && let Some(actual) = class_of.get(target.as_str())
-                            && !ranges
-                                .iter()
-                                .any(|r| crate::linkml_resolve::class_satisfies(schema, actual, r))
+                    // is whether the target's class is the slot's class range,
+                    // as the property shape's `sh:class` asks, whether the
+                    // value citing it is the kind its identifier is, and
+                    // whether a branch of the union beside it is met
+                    // ([`UnionCheck::reference_violation`]). A reference
+                    // arises only where the binding range, if any, is a
+                    // class. A target that names no record is skipped, and
+                    // each check only where the one before it passed, so one
+                    // problem yields one report.
+                    InstanceValue::Reference {
+                        target, written, ..
+                    } => {
+                        let Some(actual) = class_of.get(target.as_str()) else {
+                            continue;
+                        };
+                        let citation = citation(target, *written);
+                        if let Some((range, _)) = check.binding
+                            && !crate::linkml_resolve::record_is_a(schema, actual, range)
                         {
                             let (class, slot) = here();
-                            push(ViolationKind::ReferenceOutsideUnion {
+                            push(ViolationKind::ReferenceOutsideRange {
                                 class,
                                 slot,
                                 target: target.clone(),
                                 actual: (*actual).to_string(),
-                                ranges: ranges.clone(),
+                                range: range.to_string(),
                             });
+                        } else if let Some((_, admits @ Admits::Kind(_))) = &check.binding
+                            && *written != ValueShape::Object
+                            && !admits.admits_kind(&citation)
+                        {
+                            let (class, slot) = here();
+                            push(ViolationKind::ValueShapeOutsideRange {
+                                class,
+                                slot,
+                                shape: written.to_string(),
+                                ranges: ranges.to_vec(),
+                            });
+                        } else if let Some(union) = &check.union
+                            && let Some(violation) =
+                                union.reference_violation(target, actual, &citation, schema, here)
+                        {
+                            push(violation);
                         }
                         continue;
                     }
@@ -1450,6 +1489,16 @@ fn numeric(scalar: &ScalarValue) -> Option<f64> {
     }
 }
 
+/// The value citing `target` as the data wrote it: a number as the
+/// integer, anything else as the string; a record inlined there is read
+/// as its identifier.
+fn citation(target: &str, written: ValueShape) -> ScalarValue {
+    match (written, target.parse()) {
+        (ValueShape::Number, Ok(integer)) => ScalarValue::Integer(integer),
+        _ => ScalarValue::String(target.to_string()),
+    }
+}
+
 /// What a slot asks of each scalar value, read once per class and slot.
 struct SlotCheck<'s> {
     /// The range a value must meet and what it admits: the slot's own,
@@ -1608,16 +1657,62 @@ impl<'s> UnionCheck<'s> {
     }
 
     fn accepts(&self, scalar: &ScalarValue) -> bool {
-        self.branches.is_empty()
-            || self.branches.iter().any(|branch| {
-                branch.admits.permits(scalar)
-                    && branch.facets.meets(scalar)
-                    && branch.within.accepts(scalar)
-            })
+        self.branches.is_empty() || self.branches.iter().any(|branch| branch.accepts(scalar))
+    }
+
+    /// What a reference to `target`, a record of `actual`, breaks: a class
+    /// branch is met by the record's class, as its `sh:class` member asks,
+    /// and any other by the `citation`, as LinkML's validator reads it. A
+    /// miss is outside the union where a branch names a class, and is the
+    /// citing value's own report otherwise.
+    fn reference_violation(
+        &self,
+        target: &str,
+        actual: &str,
+        citation: &ScalarValue,
+        schema: &SchemaDefinition,
+        here: impl FnOnce() -> (String, String),
+    ) -> Option<ViolationKind> {
+        let class_of = |branch: &UnionBranch<'s>| {
+            branch
+                .range
+                .filter(|range| schema.classes.contains_key(*range))
+        };
+        let met = self.branches.iter().any(|branch| match class_of(branch) {
+            Some(class) => crate::linkml_resolve::record_is_a(schema, actual, class),
+            None => branch.accepts(citation),
+        });
+        if met {
+            return None;
+        }
+        if !self
+            .branches
+            .iter()
+            .any(|branch| class_of(branch).is_some())
+        {
+            return self.violation(citation, here);
+        }
+        let (class, slot) = here();
+        Some(ViolationKind::ReferenceOutsideUnion {
+            class,
+            slot,
+            target: target.to_string(),
+            actual: actual.to_string(),
+            ranges: self
+                .branches
+                .iter()
+                .filter_map(|branch| branch.range.map(str::to_string))
+                .collect(),
+        })
     }
 }
 
 impl<'s> UnionBranch<'s> {
+    /// Whether `scalar` meets the branch: its range, facets, and own union.
+    fn accepts(&self, scalar: &ScalarValue) -> bool {
+        self.admits.permits(scalar) && self.facets.meets(scalar) && self.within.accepts(scalar)
+    }
+
     fn of(branch: &'s crate::linkml::SlotDefinition, schema: &'s SchemaDefinition) -> Self {
         let range = branch.range.as_deref();
         let within = UnionCheck::over(&branch.any_of, schema);
@@ -2206,12 +2301,11 @@ classes:
             ),
             (
                 "boxed: 42",
-                vec![ViolationKind::ScalarKindOutsideRange {
+                vec![ViolationKind::ValueShapeOutsideRange {
                     class: "Parcel".to_string(),
                     slot: "boxed".to_string(),
-                    value: ScalarValue::Integer(42),
+                    shape: "a number".to_string(),
                     ranges: vec!["Crate".to_string()],
-                    primitives: vec!["string".to_string()],
                 }],
             ),
             (
@@ -3657,7 +3751,11 @@ classes:
       methods: {range: Method, multivalued: true, inlined_as_list: true}
       questions: {range: Question, multivalued: true, inlined_as_list: true}
       notes: {range: Note, multivalued: true, inlined_as_list: true}
+      tags: {range: Tag, multivalued: true, inlined_as_list: true}
+      tickets: {range: Ticket, multivalued: true, inlined_as_list: true}
+      squares: {range: Square, multivalued: true, inlined_as_list: true}
       loops: {range: Loop, multivalued: true, inlined_as_list: true}
+      persons: {range: Person, multivalued: true, inlined_as_list: true}
   State:
     attributes:
       id: {identifier: true}
@@ -3677,6 +3775,35 @@ classes:
     attributes:
       id: {identifier: true}
       about: {range: Claim}
+      boxed: {range: Claim, any_of: [{range: integer}, {range: string}]}
+      numbered: {range: Claim, any_of: [{range: integer}]}
+      lettered: {range: Claim, any_of: [{range: string, pattern: '^x'}]}
+      ticket: {range: Ticket}
+      counted: {range: Ticket, any_of: [{range: integer}]}
+      parceled: {range: Claim, any_of: [{range: Note}]}
+      filed: {range: Claim, any_of: [{range: Note}, {range: integer}]}
+      drawn: {any_of: [{range: Shape}]}
+      authored: {range: Named}
+      signed: {any_of: [{range: Named}, {range: Method}]}
+  Named: {mixin: true}
+  Person:
+    mixins: [Named]
+    attributes:
+      id: {identifier: true}
+  Shape: {}
+  Square:
+    is_a: Shape
+    attributes:
+      id: {identifier: true}
+  Ticket:
+    attributes:
+      id: {identifier: true, range: integer}
+  Tag:
+    attributes:
+      id: {identifier: true}
+    slots: [qualifies]
+    slot_usage:
+      qualifies: {range: string}
   Loop:
     is_a: Knot
     attributes:
@@ -3841,14 +3968,81 @@ classes:
     }
 
     #[test]
-    fn a_single_class_range_is_not_branch_checked() {
-        // Branch checking is a union concern. A slot with one declared class
-        // range keeps the behaviour it had before unions were understood, so
-        // a mismatch there is not reported by this check.
+    fn a_reference_outside_a_single_class_range_is_a_violation() {
         let v = union_violations("notes:\n  - {id: n1, about: q1}\nquestions:\n  - {id: q1}\n");
-        assert!(
-            v.is_empty(),
-            "a single class range is out of scope for branch checking; got: {v:?}"
+        assert_eq!(
+            v.into_iter().map(|v| v.kind).collect::<Vec<_>>(),
+            [ViolationKind::ReferenceOutsideRange {
+                class: "Note".to_string(),
+                slot: "about".to_string(),
+                target: "q1".to_string(),
+                actual: "Question".to_string(),
+                range: "Claim".to_string(),
+            }],
+            "a Question is not a Claim, as the slot's `sh:class` says"
+        );
+        assert_eq!(
+            v_detail("notes:\n  - {id: n1, about: q1}\nquestions:\n  - {id: q1}\n"),
+            ["slot `about` (class `Note`) references `q1`, a `Question`, which is not a `Claim`"],
+        );
+    }
+
+    fn v_detail(yaml: &str) -> Vec<String> {
+        union_violations(yaml)
+            .iter()
+            .map(Violation::detail)
+            .collect()
+    }
+
+    /// The loader reads a reference wherever the OWL declares the slot an
+    /// object property: where its binding range is a class, or it has none
+    /// and its branches name only classes, a default range beside a union
+    /// left out. A record whose identifier is an integer is cited by one.
+    /// A class branch beside the range is met by the record's class, as its
+    /// `sh:class` member asks, and any other branch by the value citing the
+    /// record, as written: a quoted `'7'` is a string, which a record whose
+    /// identifier is an integer is not cited by. A record whose class takes
+    /// a mixin is a record of the mixin, as the OWL's `rdfs:subClassOf`
+    /// says. The verdicts at `numbered`, `lettered`, `ticket`, and `counted`
+    /// are the ones `conformance/probe_property_shapes.py` records from
+    /// LinkML; the class checks are panschema's own.
+    #[test]
+    fn a_slot_holds_references_wherever_it_binds_a_class() {
+        let v = union_violations(
+            "claims:\n  - {id: c1}\n  - {id: x1}\nquestions:\n  - {id: q1}\n\
+             tags:\n  - {id: t1, qualifies: c1}\n  - {id: t2, qualifies: q1}\n  - {id: t3, qualifies: zz}\n\
+             notes:\n  - {id: n1, boxed: c1}\n  - {id: n2, boxed: q1}\n\
+             \x20 - {id: n3, numbered: c1}\n  - {id: n4, lettered: c1}\n  - {id: n5, lettered: x1}\n\
+             \x20 - {id: n6, counted: 7}\n  - {id: n7, ticket: 7}\n  - {id: n8, ticket: 8}\n\
+             \x20 - {id: n9, parceled: c1}\n  - {id: n10, drawn: s1}\n  - {id: n11, filed: c1}\n\
+             \x20 - {id: n12, authored: p1}\n  - {id: n13, signed: p1}\n  - {id: n14, authored: c1}\n\
+             \x20 - {id: n15, ticket: '7'}\n  - {id: n16, counted: '7'}\n\
+             tickets:\n  - {id: 7}\nsquares:\n  - {id: s1}\npersons:\n  - {id: p1}\n",
+        );
+        let mut found: Vec<_> = v
+            .iter()
+            .map(|v| (v.record.clone(), v.kind.kind()))
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                ("n11".to_string(), kind::REFERENCE_OUTSIDE_UNION),
+                ("n14".to_string(), kind::REFERENCE_OUTSIDE_RANGE),
+                ("n15".to_string(), kind::VALUE_SHAPE_OUTSIDE_RANGE),
+                ("n16".to_string(), kind::VALUE_SHAPE_OUTSIDE_RANGE),
+                ("n2".to_string(), kind::REFERENCE_OUTSIDE_RANGE),
+                ("n3".to_string(), kind::SCALAR_KIND_OUTSIDE_RANGE),
+                ("n4".to_string(), kind::VALUE_OUTSIDE_UNION),
+                ("n8".to_string(), kind::DANGLING_REFERENCE),
+                ("n9".to_string(), kind::REFERENCE_OUTSIDE_UNION),
+                ("t2".to_string(), kind::REFERENCE_OUTSIDE_UNION),
+                ("t3".to_string(), kind::DANGLING_REFERENCE),
+            ],
+            "each value is a reference, checked against the class it binds and against \
+             the union beside that class, a class branch by class and any other by the \
+             value citing the record; got: {:?}",
+            v.iter().map(|v| v.to_string()).collect::<Vec<_>>()
         );
     }
 
@@ -3965,6 +4159,7 @@ classes:
         let one_ref = [InstanceValue::Reference {
             target: "r1".to_string(),
             held: false,
+            written: ValueShape::String,
         }];
         assert_eq!(
             equals_failure(&one_ref, "`cited`"),
@@ -3974,6 +4169,7 @@ classes:
             InstanceValue::Reference {
                 target: "r1".to_string(),
                 held: false,
+                written: ValueShape::String,
             },
             InstanceValue::Scalar(ScalarValue::String("reviewed".to_string())),
         ];
@@ -4906,6 +5102,16 @@ classes:
                     slot: slot(),
                 },
                 "conformance/value-not-a-list",
+            ),
+            (
+                ViolationKind::ReferenceOutsideRange {
+                    class: class(),
+                    slot: slot(),
+                    target: "w1".to_string(),
+                    actual: "Wine".to_string(),
+                    range: "Winery".to_string(),
+                },
+                "conformance/reference-outside-range",
             ),
             (
                 ViolationKind::ReferenceOutsideUnion {
@@ -5977,7 +6183,8 @@ classes:
             (
                 Some(vec![InstanceValue::Reference {
                     target: "p9".into(),
-                    held: true
+                    held: true,
+                    written: ValueShape::Object,
                 }]),
                 Some(vec![InstanceValue::Unexpected(ValueShape::UnusableEntry)])
             ),

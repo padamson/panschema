@@ -183,19 +183,51 @@ record that passes `verify` passes the shapes.
 
 ### Slice 4: references where the RDF declares an object property
 
-**Status:** Not started
+**Status:** Complete
 
 **User Value:** A record's reference at a union slot is written as the
 record's IRI wherever the OWL declares the slot an object property, so
-it meets the shape written for it.
+it meets the shape written for it, and `verify` checks it as the shape
+does.
 
 **Acceptance Criteria:**
-- [ ] The loader reads a string as a reference where the slot's binding
+- [x] The loader reads a string as a reference where the slot's binding
       range is a class, or where it has none and the slot's branches name
-      only classes, with a `default_range` beside a union left out.
-- [ ] `verify` rejects a reference whose target's class the binding range
-      does not admit, as it does one outside the union.
-- [ ] Records at both kinds of slot meet their property shapes.
+      only classes, with a `default_range` beside a union left out: a
+      class range beside `integer | string`, and a union of classes a
+      `slot_usage` restates as the default range, both hold references
+      (`a_slot_holds_references_wherever_it_binds_a_class`).
+- [x] `verify` rejects a reference whose target's class the binding range
+      does not admit, a single class range included, as
+      `conformance/reference-outside-range`, and one outside a union of
+      classes as before; a record of a class taking the range as a mixin
+      is a record of the range
+      (`a_reference_outside_a_single_class_range_is_a_violation`, same
+      test).
+- [x] Beside a class range, a union is checked branch by branch: a
+      class branch by the record's class, any other by the value that
+      cites the record, as LinkML's validator does: `Crate` beside
+      `integer` rejects `c1`, and beside `{string, ^x}` rejects `c1` and
+      takes `x1`. A record whose identifier is an integer is cited by an
+      unquoted integer and not by a quoted one, at a class range as
+      beside one, and a bare integer expands against an `expand_against`
+      base as a string does (same test, and
+      `bare_values_at_a_class_ranged_anchor_slot_expand_to_external_references`).
+- [x] Records at both kinds of slot are stated as the record's IRI and
+      meet their property shapes: a scalar branch that admits the citing
+      value, its own `any_of` included, is a member naming the class, so
+      `c1` meets `Crate` beside `integer | string` and breaks it beside
+      `integer`, and a class or enum branch keeps its own member
+      (`a_union_slot_is_declared_stated_and_shaped_as_one_kind_of_value`).
+      A rule whose condition tests the value citing a record there is
+      skipped and reported
+      (`a_rule_testing_the_value_citing_a_record_is_skipped`).
+- [x] The class card and the graph still show a slot's union where a
+      range beside it binds, and where a `slot_usage` restates the
+      default range beside it
+      (`the_induced_ranges_keep_the_union_and_the_values_bind_the_range_beside_it`).
+- [x] The CHANGELOG says where a slot now holds references, and that
+      `verify` checks a reference's class at every class range.
 
 ---
 
@@ -234,15 +266,27 @@ it meets the shape written for it.
   datatype property holds a node, which OWL 2 DL does not allow. The
   shapes take it: the class is a member of its own beside the literal
   that cites a record.
-- The loader reads a slot's values under the nearest declaration's
-  ranges: its `any_of` branches, or else its `range`, and not a branch's
-  own `any_of`. The OWL declaration and the shapes follow it for a nested
-  union, by letting only the branches that name a range decide what the
-  slot holds. Two cases still disagree, both where the loader departs
-  from LinkML: a class range with a union beside it that names a scalar,
-  and a union of classes under a `slot_usage` that restates the default
-  range. The loader keeps a string there as a literal, and the shapes ask
-  for a reference.
+- The loader, the OWL declaration, and the shapes read a slot's values
+  under one set of ranges: the slot's binding range, or with none, the
+  ranges its top-level branches name, and not a branch's own `any_of`.
+  A nested union of classes therefore holds literals.
+- A branch's `pattern` or bounds beside a class range apply to the
+  value that cites the record, which the record's IRI does not spell,
+  so the member a reference meets carries none of them: the shapes take
+  `c1` at `Crate` beside `{string, ^x}`, which `verify` and LinkML's
+  validator reject.
+- A rule condition's `equals_string`, `equals_number`, `pattern`, or
+  bounds at a slot whose records are stated as IRIs tests the value that
+  cites the record. No shape can state it: the IRI does not spell the
+  value, and a record's IRI depends on the dataset it is in. The SHACL
+  writer skips such a rule and reports it, and `verify` checks it.
+- A class whose records an integer cites is read from the slot's range
+  class, by the loader, `verify`, and the shapes alike. A range class
+  with no identifier is cited by a string, whatever its subclasses'
+  identifiers are.
+- `verify` reports a reference once: one outside the slot's class range
+  is not also checked against the union beside it, where LinkML's
+  validator reports both.
 - A property is declared once, from the slot's own definition. A class
   whose `slot_usage` changes what the slot holds (a string slot made a
   class reference) writes records the declaration does not describe, as

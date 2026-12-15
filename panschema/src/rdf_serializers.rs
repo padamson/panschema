@@ -1108,6 +1108,11 @@ struct ValueTyping<'a> {
     /// is cited by the identifier the data gave, as `linkml-convert`
     /// writes both; a record inlined there is still a node.
     literal: bool,
+    /// The class whose records the property's IRIs are, where the slot's
+    /// own range is that class, and whether an integer cites them: a
+    /// branch beside it is met by the value citing the record, which the
+    /// IRI stands for.
+    cites: Option<(&'a str, bool)>,
 }
 
 impl<'a> ValueTyping<'a> {
@@ -1128,15 +1133,15 @@ impl<'a> ValueTyping<'a> {
             }
         }
         let own = crate::linkml_resolve::binding_range(slot, schema);
-        let named: Vec<&str> = match own {
-            Some(range) => vec![range],
-            None => slot
-                .any_of
-                .iter()
-                .filter_map(|branch| branch.range.as_deref())
-                .collect(),
-        };
-        let literal = !holds_iris(&named, schema);
+        let literal = !holds_iris(&crate::linkml_resolve::value_ranges(slot, schema), schema);
+        let cites = own
+            .filter(|range| schema.classes.contains_key(*range))
+            .map(|class| {
+                (
+                    class,
+                    crate::linkml_resolve::cited_by_integer(class, schema),
+                )
+            });
         let mut ranged: Vec<_> = own.map(|range| (range, Vec::new())).into_iter().collect();
         branches(slot, &[], &mut ranged);
         let candidates = ranged
@@ -1150,6 +1155,7 @@ impl<'a> ValueTyping<'a> {
         Self {
             candidates,
             literal,
+            cites,
         }
     }
 
@@ -1405,15 +1411,14 @@ pub fn build_shacl_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
         // writer emits. Pre/post are node shapes built from the same
         // `slot_conditions` field set (with `equals_string`/`equals_number`
         // → `sh:hasValue`).
-        let slot_names: std::collections::BTreeSet<&str> =
-            effective.keys().map(String::as_str).collect();
         for rule in &class_def.rules {
             // Skip a rule that can't be a conditional shape — one-sided, an
-            // empty condition side, or a condition naming a slot the class
-            // doesn't have. Never fabricate a property IRI for a missing
-            // slot (that would emit a shape rejecting all valid data); the
-            // omission is surfaced by `shacl_skipped_rules` on the CLI path.
-            if shacl_rule_skip_reason(rule, &slot_names).is_some() {
+            // empty condition side, a condition naming a slot the class
+            // doesn't have, or one testing a value no shape can state.
+            // Never fabricate a property IRI for a missing slot (that would
+            // emit a shape rejecting all valid data); the omission is
+            // surfaced by `shacl_skipped_rules` on the CLI path.
+            if shacl_rule_skip_reason(rule, effective, schema).is_some() {
                 continue;
             }
             let pre = rule.preconditions.as_ref().unwrap();
@@ -1636,9 +1641,10 @@ pub struct ShaclSkippedRule {
 
 /// Rules the SHACL writer can't emit as a conditional shape, with a
 /// diagnostic naming each. A rule is skipped when it has only one of
-/// pre/postconditions, an empty condition side, or a condition naming a
-/// slot the class doesn't have (which would otherwise fabricate a property
-/// IRI for a nonexistent slot). Shares [`shacl_rule_skip_reason`] with
+/// pre/postconditions, an empty condition side, a condition naming a slot
+/// the class doesn't have (which would otherwise fabricate a property IRI
+/// for a nonexistent slot), or a condition testing the value that cites a
+/// record at a slot whose records the shapes state as IRIs. Shares [`shacl_rule_skip_reason`] with
 /// `build_shacl_graph`, so it reports exactly the rules the writer drops.
 pub fn shacl_skipped_rules(schema: &SchemaDefinition) -> Vec<ShaclSkippedRule> {
     let mut out = Vec::new();
@@ -1647,10 +1653,8 @@ pub fn shacl_skipped_rules(schema: &SchemaDefinition) -> Vec<ShaclSkippedRule> {
             continue;
         }
         let effective = crate::linkml_resolve::resolve_effective_slots(class, schema);
-        let slot_names: std::collections::BTreeSet<&str> =
-            effective.keys().map(String::as_str).collect();
         for (i, rule) in class.rules.iter().enumerate() {
-            if let Some(reason) = shacl_rule_skip_reason(rule, &slot_names) {
+            if let Some(reason) = shacl_rule_skip_reason(rule, &effective, schema) {
                 out.push(ShaclSkippedRule {
                     class: class_name.clone(),
                     rule: crate::rules::rule_label(rule, i),
@@ -1702,16 +1706,31 @@ fn emit_condition_shape(
 }
 
 /// Why the SHACL writer skips `rule`, or `None` if it emits a conditional
-/// shape. `slot_names` is the class's effective slot set. Shared by
+/// shape. `effective` is the class's effective slots. Shared by
 /// `build_shacl_graph` (skip decision) and [`shacl_skipped_rules`]
 /// (diagnostic), so the two can't disagree.
+///
+/// A condition testing the value that cites a record (its `equals_*`,
+/// `pattern`, or bounds) has no shape where the record is stated as its
+/// IRI: the IRI does not spell that value, and depends on the dataset the
+/// record is in.
 fn shacl_rule_skip_reason(
     rule: &crate::linkml::ClassRule,
-    slot_names: &std::collections::BTreeSet<&str>,
+    effective: &std::collections::BTreeMap<String, SlotDefinition>,
+    schema: &SchemaDefinition,
 ) -> Option<String> {
+    fn tests_value(condition: &crate::linkml::SlotCondition) -> bool {
+        condition.equals_string.is_some()
+            || condition.equals_number.is_some()
+            || condition.pattern.is_some()
+            || condition.minimum_value.is_some()
+            || condition.maximum_value.is_some()
+            || condition.any_of.iter().any(tests_value)
+    }
     fn side_reason(
         conditions: &crate::linkml::RuleConditions,
-        slot_names: &std::collections::BTreeSet<&str>,
+        effective: &std::collections::BTreeMap<String, SlotDefinition>,
+        schema: &SchemaDefinition,
     ) -> Option<String> {
         if conditions.slot_conditions.is_empty() && conditions.any_of.is_empty() {
             return Some(
@@ -1719,22 +1738,31 @@ fn shacl_rule_skip_reason(
                     .to_string(),
             );
         }
-        for slot in conditions.slot_conditions.keys() {
-            if !slot_names.contains(slot.as_str()) {
+        for (slot, condition) in &conditions.slot_conditions {
+            let Some(def) = effective.get(slot) else {
                 return Some(format!(
                     "references slot `{slot}`, which the class does not have"
+                ));
+            };
+            let ranges = crate::linkml_resolve::value_ranges(def, schema);
+            let holds_records =
+                !ranges.is_empty() && ranges.iter().all(|r| schema.classes.contains_key(*r));
+            if holds_records && tests_value(condition) {
+                return Some(format!(
+                    "tests the value citing a record at slot `{slot}`, whose records the \
+                         shapes state as IRIs"
                 ));
             }
         }
         conditions
             .any_of
             .iter()
-            .find_map(|alt| side_reason(alt, slot_names))
+            .find_map(|alt| side_reason(alt, effective, schema))
     }
 
     match (&rule.preconditions, &rule.postconditions) {
         (Some(pre), Some(post)) => {
-            side_reason(pre, slot_names).or_else(|| side_reason(post, slot_names))
+            side_reason(pre, effective, schema).or_else(|| side_reason(post, effective, schema))
         }
         _ => Some(
             "a SHACL conditional shape needs both preconditions and postconditions".to_string(),
@@ -1901,6 +1929,21 @@ fn emit_constraint_fields(
     let mut members = FastGraph::new();
     let mut alts = Vec::new();
     for alt in &c.any_of {
+        // Where the property holds IRIs for its own class range, a scalar
+        // branch is met by the record whose citing value it admits, as
+        // LinkML's validator reads that value. The branch's facets apply
+        // to the value, which the IRI does not spell, so they are left to
+        // `verify`.
+        if let Some((class, by_integer)) = above.typing.cites
+            && admits_citation(alt, by_integer, schema)
+        {
+            let member = fresh_node();
+            let target = &schema.classes[class];
+            let target_iri = make_iri(&class_iri_string(class, target, schema))?;
+            triple(&mut members, &member, &t.class, &target_iri)?;
+            alts.push(member);
+            continue;
+        }
         // Where the property holds literals, a class branch is met by a
         // record inlined there, which is a node, or by the literal that
         // cites one, so it is a member for each.
@@ -1939,6 +1982,37 @@ fn emit_constraint_fields(
             .map_err(|e| IoError::Write(e.to_string()))?;
     }
     emit_rdf_list(graph, prop_shape, &t.or_, alts)
+}
+
+/// Whether a scalar branch admits the kind of value citing a record, an
+/// integer where `by_integer` and a string otherwise: its range is none,
+/// one nothing types, or one of that kind, and one of its own `any_of`
+/// admits it too. A class or an enum is no scalar branch.
+fn admits_citation(
+    branch: &PropertyConstraints,
+    by_integer: bool,
+    schema: &SchemaDefinition,
+) -> bool {
+    use crate::instances::ScalarValue;
+    let citation = if by_integer {
+        ScalarValue::Integer(0)
+    } else {
+        ScalarValue::String(String::new())
+    };
+    let admits_kind = match branch.range {
+        None => true,
+        Some(range) if schema.classes.contains_key(range) || schema.enums.contains_key(range) => {
+            false
+        }
+        Some(range) => crate::primitives::effective_primitive(schema, range)
+            .is_none_or(|primitive| crate::primitives::kind_matches(primitive, &citation)),
+    };
+    admits_kind
+        && (branch.any_of.is_empty()
+            || branch
+                .any_of
+                .iter()
+                .any(|within| admits_citation(within, by_integer, schema)))
 }
 
 /// `n` as data spells it: a whole number is an integer, as far as an
@@ -3823,24 +3897,39 @@ types:
   Count: {typeof: integer}
 slots:
   state: {range: Mood}
+  held: {any_of: [{range: Crate}, {range: Parcel}]}
 classes:
   Box:
     tree_root: true
     attributes:
       parcels: {range: Parcel, multivalued: true, inlined_as_list: true}
       crates: {range: Crate, multivalued: true, inlined_as_list: true}
+      tickets: {range: Ticket, multivalued: true, inlined_as_list: true}
   Crate:
     attributes:
       id: {identifier: true}
+  Ticket:
+    attributes:
+      id: {identifier: true, range: integer}
   Load:
     attributes:
       weight: {range: integer}
   Parcel:
-    slots: [state]
+    slots: [state, held]
     slot_usage:
       state: {any_of: [{range: Mood}, {range: string}]}
+      held: {range: string}
     attributes:
       id: {identifier: true}
+      boxed: {range: Crate, any_of: [{range: integer}, {range: string}]}
+      numbered: {range: Crate, any_of: [{range: integer}]}
+      lettered: {range: Crate, any_of: [{range: string, pattern: '^x'}]}
+      counted: {range: Ticket, any_of: [{range: integer}]}
+      parceled: {range: Crate, any_of: [{range: Parcel}]}
+      filed: {range: Crate, any_of: [{range: Parcel}, {range: integer}]}
+      ranked: {range: Crate, any_of: [{range: Grade}]}
+      marked: {range: Crate, any_of: [{pattern: '^c'}]}
+      knotted: {range: Crate, any_of: [{range: string, any_of: [{range: integer}]}]}
       size: {any_of: [{range: decimal}, {range: date}, {range: string}]}
       grade: {any_of: [{range: Grade}, {range: integer}]}
       rank: {range: string, any_of: [{range: Grade}, {range: integer}]}
@@ -3870,6 +3959,8 @@ classes:
 ",
             "crates:
   - {id: c1}
+tickets:
+  - {id: 7}
 parcels:
   - id: p1
     size: 2.5
@@ -3887,6 +3978,16 @@ parcels:
     capped: 50
     scored: 2
     measure: '2024-01-02'
+    boxed: c1
+    held: c1
+    numbered: c1
+    lettered: c1
+    counted: 7
+    parceled: c1
+    filed: c1
+    ranked: c1
+    marked: c1
+    knotted: c1
   - {id: p2, size: '2024-01-02', grade: 3, when: 5, amount: 5, count: 5, load: heavy}
   - {id: p3, size: big, grade: 7, keeper: good}
 ",
@@ -3909,21 +4010,31 @@ parcels:
             [
                 format!("amount 5 {xsd}integer"),
                 format!("amount 50 {xsd}float"),
+                format!("boxed {u}c1"),
                 format!("capped 50 {xsd}decimal"),
                 format!("count 5 {xsd}integer"),
+                format!("counted {u}7"),
+                format!("filed {u}c1"),
                 format!("grade 3 {xsd}string"),
                 format!("grade 7 {xsd}integer"),
                 format!("grade good {xsd}string"),
+                format!("held {u}c1"),
                 format!("holder c1 {xsd}string"),
                 format!("keeper c1 {xsd}string"),
                 format!("keeper good {xsd}string"),
+                format!("knotted {u}c1"),
+                format!("lettered {u}c1"),
                 "load a node".to_string(),
                 format!("load heavy {xsd}string"),
+                format!("marked {u}c1"),
                 format!("measure 2024-01-02 {xsd}date"),
                 format!("mood {u}Mood#calm"),
+                format!("numbered {u}c1"),
                 format!("owner c1 {xsd}string"),
+                format!("parceled {u}c1"),
                 format!("pick {u}Grade#good"),
                 format!("rank good {xsd}string"),
+                format!("ranked {u}c1"),
                 format!("scored 2 {xsd}decimal"),
                 format!("size 2.5 {xsd}decimal"),
                 format!("size 2024-01-02 {xsd}date"),
@@ -3949,7 +4060,10 @@ parcels:
                      BIND(STRAFTER(STR(?p), \"{u}\") AS ?v) }}"
                 )
             ),
-            ["crates", "mood", "parcels", "pick", "state"],
+            [
+                "boxed", "counted", "crates", "filed", "held", "knotted", "lettered", "marked",
+                "mood", "numbered", "parceled", "parcels", "pick", "ranked", "state", "tickets"
+            ],
             "a slot is an object property when its own range is a class or an enum, or its \
              branches name only classes or only enums, and a `slot_usage` that puts a union \
              over an enum range leaves it one; got:\n{graph}"
@@ -4014,10 +4128,20 @@ parcels:
                     breaks("?property"),
                 )
             ),
-            ["capped 50"],
+            [
+                "capped 50".to_string(),
+                format!("filed {u}c1"),
+                format!("knotted {u}c1"),
+                format!("numbered {u}c1"),
+                format!("parceled {u}c1"),
+                format!("ranked {u}c1"),
+            ],
             "every value under a union must meet one of its members and what its property \
-             shape states beside them, and only the value above its branch's bound breaks \
-             one; got:\n{graph}\n{shapes}"
+             shape states beside them: a record's IRI meets a scalar branch that admits the \
+             value citing it, and a class or enum branch as its own member asks, as `verify` \
+             reads them, so only the value above its branch's bound and the records no branch \
+             admits break one. A citing branch's facets are left to `verify`, so `lettered` \
+             meets its shape where `verify` rejects it; got:\n{graph}\n{shapes}"
         );
         assert_eq!(
             oracle::select(
@@ -4028,8 +4152,9 @@ parcels:
                 )
             ),
             [
-                "amount", "capped", "grade", "holder", "keeper", "load", "measure", "mood",
-                "owner", "pick", "rank", "scored", "size", "state", "when"
+                "amount", "boxed", "capped", "counted", "filed", "grade", "held", "holder",
+                "keeper", "knotted", "lettered", "load", "marked", "measure", "mood", "numbered",
+                "owner", "parceled", "pick", "rank", "ranked", "scored", "size", "state", "when"
             ],
             "each union the values were checked against is written; got:\n{shapes}"
         );
@@ -4965,6 +5090,66 @@ parcels:
         assert!(
             has_external_subclass,
             "expected rdfs:subClassOf <cco:ont00000005> triple for external grounding"
+        );
+    }
+
+    /// A rule condition that tests the value citing a record, at a slot
+    /// whose records are stated as IRIs, has no SHACL form: the IRI does
+    /// not spell that value, and a record's IRI depends on the dataset it
+    /// is in. Such a rule is skipped and reported, not written as a
+    /// condition that always or never holds.
+    #[test]
+    fn a_rule_testing_the_value_citing_a_record_is_skipped() {
+        let (schema, _) = abox(
+            "id: https://example.org/u
+name: u
+default_range: string
+classes:
+  Crate:
+    attributes:
+      id: {identifier: true}
+  Parcel:
+    attributes:
+      id: {identifier: true}
+      boxed: {range: Crate, any_of: [{range: integer}, {range: string}]}
+      plain: {range: Crate}
+      note: {}
+    rules:
+      - title: branch equals
+        preconditions: {slot_conditions: {boxed: {any_of: [{range: string, equals_string: c1}]}}}
+        postconditions: {slot_conditions: {note: {required: true}}}
+      - title: range equals
+        preconditions: {slot_conditions: {plain: {equals_string: c1}}}
+        postconditions: {slot_conditions: {note: {required: true}}}
+      - title: pattern after
+        preconditions: {slot_conditions: {note: {equals_string: x}}}
+        postconditions: {slot_conditions: {plain: {pattern: '^c'}}}
+      - title: branch bound
+        preconditions: {slot_conditions: {boxed: {any_of: [{range: integer, maximum_value: 5}]}}}
+        postconditions: {slot_conditions: {note: {required: true}}}
+      - title: presence
+        preconditions: {slot_conditions: {plain: {value_presence: PRESENT}}}
+        postconditions: {slot_conditions: {note: {required: true}}}
+",
+            "",
+        );
+        let skipped: Vec<String> = shacl_skipped_rules(&schema)
+            .into_iter()
+            .map(|s| format!("{}: {}", s.rule, s.reason))
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                "branch equals: tests the value citing a record at slot `boxed`, \
+                 whose records the shapes state as IRIs",
+                "range equals: tests the value citing a record at slot `plain`, \
+                 whose records the shapes state as IRIs",
+                "pattern after: tests the value citing a record at slot `plain`, \
+                 whose records the shapes state as IRIs",
+                "branch bound: tests the value citing a record at slot `boxed`, \
+                 whose records the shapes state as IRIs",
+            ],
+            "a condition on whether the slot has a record at all stays"
         );
     }
 }

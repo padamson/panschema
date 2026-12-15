@@ -88,6 +88,10 @@ pub struct InducedRange {
     /// scalar range, several for an `any_of` union, empty when the
     /// slot is suppressed or names no resolvable range.
     pub ranges: Vec<String>,
+    /// The ranges a value at the slot is read under: the merged
+    /// definition's [`value_ranges`], where a range beside the union binds
+    /// unless it is the default range. Empty when the slot is suppressed.
+    pub values: Vec<String>,
     /// `maximum_cardinality: 0` — the class declares the slot but
     /// permits no value. Renderers show "has no value" and draw
     /// no range edge; `ranges` is empty in this case.
@@ -106,15 +110,15 @@ pub struct ResolvedSlot {
 }
 
 impl ResolvedSlot {
-    /// The ranges a value at this slot is read under: the induced set
-    /// when the schema supplies one (an `any_of` union replaces a
-    /// scalar `range:`), else the declared scalar range — the one
-    /// definition the loader and the declaration checks share.
-    pub fn effective_ranges(&self) -> Vec<&String> {
-        if self.induced.ranges.is_empty() {
-            self.definition.range.iter().collect()
+    /// The ranges a value at this slot is read under: the induced
+    /// [`InducedRange::values`] when the schema supplies them, else the
+    /// declared scalar range — the one definition the loader, `verify`,
+    /// and the declaration checks share.
+    pub fn effective_ranges(&self) -> &[String] {
+        if self.induced.values.is_empty() {
+            self.definition.range.as_slice()
         } else {
-            self.induced.ranges.iter().collect()
+            &self.induced.values
         }
     }
 }
@@ -178,6 +182,16 @@ pub fn class_satisfies(schema: &SchemaDefinition, class: &str, target: &str) -> 
             None => return false,
         }
     }
+}
+
+/// Whether a record of `class` is a record of `target`: the same class,
+/// or a descendant through `is_a` or `mixins`, which the OWL states alike
+/// as `rdfs:subClassOf`, so a reference meets the shapes' `sh:class` here.
+pub fn record_is_a(schema: &SchemaDefinition, class: &str, target: &str) -> bool {
+    class == target
+        || class_ancestors(schema, class)
+            .iter()
+            .any(|(ancestor, _)| *ancestor == target)
 }
 
 /// [`resolve_effective_slots`] plus per-slot [`Provenance`], answering
@@ -322,9 +336,10 @@ pub(crate) fn declarations_in<'a>(
 /// The induced range is the nearest declaration's that names one, per
 /// LinkML's induced-slot semantics: an `any_of` union's member ranges, else
 /// the single `range`. So a `slot_usage` naming a scalar `range` narrows an
-/// inherited union to that member (the wide union, still on the merged
-/// definition, no longer applies), and one that names neither (only
-/// tightening `required`, say) leaves a farther narrowing standing.
+/// inherited union to that member, and one that names neither (only
+/// tightening `required`, say) leaves a farther narrowing standing. The
+/// ranges a value is read under are the merged definition's
+/// [`value_ranges`], where a range beside the union binds as well.
 /// `maximum_cardinality: 0` suppresses it: the class permits no value.
 fn induced_slot(
     ancestors: &[(&str, &ClassDefinition)],
@@ -339,18 +354,31 @@ fn induced_slot(
     let mut ranges = declared_ranges(base);
     for (_, usage) in declarations {
         merge_slot_override(&mut definition, usage);
-        if let Some(narrowed) = declared_ranges(usage) {
+        // The default range restated beside a union narrows nothing, as
+        // LinkML leaves it out there ([`binding_range`]).
+        let restates_default = usage.any_of.is_empty()
+            && !definition.any_of.is_empty()
+            && usage.range.is_some()
+            && usage.range == schema.default_range;
+        if let Some(narrowed) = declared_ranges(usage).filter(|_| !restates_default) {
             ranges = Some(narrowed);
         }
     }
     let suppressed = definition.maximum_cardinality == Some(0);
-    let induced = InducedRange {
-        ranges: if suppressed {
-            Vec::new()
-        } else {
-            ranges.unwrap_or_default()
-        },
-        suppressed,
+    let induced = if suppressed {
+        InducedRange {
+            suppressed,
+            ..InducedRange::default()
+        }
+    } else {
+        InducedRange {
+            ranges: ranges.unwrap_or_default(),
+            values: value_ranges(&definition, schema)
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            suppressed,
+        }
     };
     (definition, induced)
 }
@@ -358,8 +386,6 @@ fn induced_slot(
 /// The range `slot` states beside its `any_of`, which binds as well as
 /// the union, as LinkML's validator reads it: its `range`, unless that is
 /// the schema's `default_range`, which LinkML leaves out beside a union.
-/// The loader does not read a slot this way yet: it takes the nearest
-/// declaration's union, or else its range.
 pub fn binding_range<'a>(slot: &'a SlotDefinition, schema: &SchemaDefinition) -> Option<&'a str> {
     slot.range
         .as_deref()
@@ -373,6 +399,22 @@ fn declared_ranges(def: &SlotDefinition) -> Option<Vec<String>> {
         Some(def.any_of.iter().filter_map(|m| m.range.clone()).collect())
     } else {
         def.range.clone().map(|range| vec![range])
+    }
+}
+
+/// The ranges `slot`'s values are read under: its [`binding_range`], or
+/// with none, the ranges its `any_of` branches name. A value is a
+/// reference where these are all classes, and an enum value an IRI where
+/// they are all enums; the loader and the RDF writers read a slot
+/// through this, so a value and its property's declaration agree.
+pub fn value_ranges<'a>(slot: &'a SlotDefinition, schema: &SchemaDefinition) -> Vec<&'a str> {
+    match binding_range(slot, schema) {
+        Some(range) => vec![range],
+        None => slot
+            .any_of
+            .iter()
+            .filter_map(|branch| branch.range.as_deref())
+            .collect(),
     }
 }
 
@@ -850,6 +892,27 @@ pub fn cited_by_range(class: &ClassDefinition, schema: &SchemaDefinition) -> Opt
             .clone()
             .unwrap_or_else(|| "string".to_string()),
     )
+}
+
+/// Whether a record of the class named `class` is cited by an integer:
+/// its identifier is integer-ranged, as LinkML reads an integer there
+/// (`conformance/probe_property_shapes.py`). Otherwise a string cites it.
+pub fn cited_by_integer(class: &str, schema: &SchemaDefinition) -> bool {
+    schema.classes.get(class).is_some_and(|class| {
+        let slots = resolve_effective_slots(class, schema);
+        cited_by_integer_in(&slots, schema)
+    })
+}
+
+/// [`cited_by_integer`] for a class whose effective `slots` are in hand.
+pub fn cited_by_integer_in<'a>(
+    slots: impl IntoIterator<Item = (&'a String, &'a SlotDefinition)>,
+    schema: &SchemaDefinition,
+) -> bool {
+    record_id_slot(slots)
+        .and_then(|(_, identifier)| identifier.range.as_deref())
+        .and_then(|range| crate::primitives::effective_primitive(schema, range))
+        == Some("integer")
 }
 
 /// The slot that names a class's records: its `identifier` if it has one,
@@ -2529,9 +2592,52 @@ classes:
             induced_of(&schema, "Lifted", "hasInput"),
             InducedRange {
                 ranges: vec!["Dataset".into()],
+                values: vec!["Dataset".into()],
                 suppressed: false,
             }
         );
+    }
+
+    /// The card and the graph show a slot's union, which LinkML reads with
+    /// the range beside it binding as well, unless that is the default. A
+    /// `slot_usage` restating the default range beside an inherited union
+    /// narrows nothing, so they show the union there too.
+    #[test]
+    fn the_induced_ranges_keep_the_union_and_the_values_bind_the_range_beside_it() {
+        let schema: SchemaDefinition = serde_norway::from_str(
+            "
+name: s
+default_range: string
+slots:
+  mood: {range: Mood}
+  held: {any_of: [{range: Claim}, {range: Method}]}
+classes:
+  Claim: {}
+  Method: {}
+  Mood: {}
+  Note:
+    slots: [mood, held]
+    slot_usage:
+      mood: {any_of: [{range: Mood}, {range: string}]}
+      held: {range: string}
+",
+        )
+        .expect("parse schema");
+        for (slot, ranges, values) in [
+            ("mood", ["Mood", "string"].as_slice(), ["Mood"].as_slice()),
+            (
+                "held",
+                ["Claim", "Method"].as_slice(),
+                ["Claim", "Method"].as_slice(),
+            ),
+        ] {
+            let induced = induced_of(&schema, "Note", slot);
+            assert_eq!(induced.ranges, ranges, "{slot}: the union the card shows");
+            assert_eq!(
+                induced.values, values,
+                "{slot}: the ranges a value is read under"
+            );
+        }
     }
 
     #[test]

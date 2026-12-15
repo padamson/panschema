@@ -79,6 +79,8 @@ pub mod kind {
         VALUE_SHAPE_OUTSIDE_RANGE = "conformance/value-shape-outside-range";
         /// One value where the slot holds a list.
         VALUE_NOT_A_LIST = "conformance/value-not-a-list";
+        /// A reference whose target's class is not the slot's class range.
+        REFERENCE_OUTSIDE_RANGE = "conformance/reference-outside-range";
         /// A reference whose target's class is no member of the union range.
         REFERENCE_OUTSIDE_UNION = "conformance/reference-outside-union";
         /// A scalar of a kind the range's primitives do not include.

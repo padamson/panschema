@@ -50,16 +50,20 @@ pub enum InstanceValue {
     /// follows the record-level rules). A held edge is still a reference
     /// for range and integrity checks; consumers asking "who cites this
     /// record" skip held edges. Restating an already-materialized record
-    /// as an inline mapping is a citation, not containment.
+    /// as an inline mapping is a citation, not containment. `written` is
+    /// how the data gave it: a string or a number cites the record, which
+    /// LinkML's validator reads as that value; an object is the record.
     Reference {
         target: String,
         held: bool,
+        written: ValueShape,
     },
     Unexpected(ValueShape),
 }
 
-/// How a value a slot could not take was written, or what stands in a
-/// slot whose authored value loaded nothing. Its display is the phrase a
+/// How a value was written: one a slot could not take, or a reference
+/// ([`InstanceValue::Reference`]); or what stands in a slot whose
+/// authored value loaded nothing. Its display is the phrase a
 /// message names it by ("an object").
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,7 +375,15 @@ fn attach_contained(
             push_slot_value(
                 &mut inst.slot_values,
                 &slot,
-                InstanceValue::Reference { target: id, held },
+                InstanceValue::Reference {
+                    target: id,
+                    held,
+                    written: if held {
+                        ValueShape::Object
+                    } else {
+                        ValueShape::String
+                    },
+                },
             );
         }
     }
@@ -835,11 +847,7 @@ impl InstanceSet {
             // A slot with no range (none declared, none defaulted at load)
             // is still a scalar for metadata purposes — skipping it would
             // drop both the root's id and any such scalar from the metadata.
-            let ranges: Vec<String> = if resolved.induced.ranges.is_empty() {
-                slot.range.clone().into_iter().collect()
-            } else {
-                resolved.induced.ranges.clone()
-            };
+            let ranges = resolved.effective_ranges().to_vec();
             let (class_targets, all_classes) = class_targets_of(schema, &ranges);
             // Class-ranged container slots hold instance records; the
             // container's scalar attributes (a catalog title, a
@@ -1392,6 +1400,17 @@ impl<'a> LinkmlLoader<'a> {
         std::rc::Rc::clone(&self.effective_slots_by_class[class_name])
     }
 
+    /// Whether an integer cites a record of `class_name`
+    /// ([`cited_by_integer`](crate::linkml_resolve::cited_by_integer)), read
+    /// from its cached slots.
+    fn cited_by_integer(&mut self, class_name: &str) -> bool {
+        let slots = self.resolved_slots(class_name);
+        crate::linkml_resolve::cited_by_integer_in(
+            slots.iter().map(|(name, rs)| (name, &rs.definition)),
+            self.schema,
+        )
+    }
+
     /// The slot a compact SimpleDict entry fills for `class_name`
     /// ([`compact_dict_slot`](crate::linkml_resolve::compact_dict_slot)).
     fn simple_dict_slot(&mut self, class_name: &str) -> Option<String> {
@@ -1521,7 +1540,7 @@ impl<'a> LinkmlLoader<'a> {
             resolved.get(*name).is_some_and(|rs| {
                 !rs.effective_ranges()
                     .iter()
-                    .any(|r| self.schema.classes.contains_key(*r))
+                    .any(|r| self.schema.classes.contains_key(r))
             })
         })
     }
@@ -2411,9 +2430,9 @@ impl<'a> LinkmlLoader<'a> {
             .flat_map(|(_, copy)| &copy.slot_values)
             .flat_map(|sv| {
                 sv.values.iter().filter_map(move |v| match v {
-                    InstanceValue::Reference { target, held: true } => {
-                        Some((sv.slot.as_str(), target.as_str()))
-                    }
+                    InstanceValue::Reference {
+                        target, held: true, ..
+                    } => Some((sv.slot.as_str(), target.as_str())),
                     _ => None,
                 })
             })
@@ -2421,7 +2440,7 @@ impl<'a> LinkmlLoader<'a> {
         for sv in &mut kept.slot_values {
             let slot = sv.slot.as_str();
             for value in &mut sv.values {
-                if let InstanceValue::Reference { target, held } = value
+                if let InstanceValue::Reference { target, held, .. } = value
                     && held_by_copies.contains(&(slot, target.as_str()))
                 {
                     *held = true;
@@ -2543,18 +2562,12 @@ impl<'a> LinkmlLoader<'a> {
             if field_value.is_null() && !slot.is_some_and(|s| s.designates_type) {
                 continue;
             }
-            // The slot's range targets: the induced set when the schema
-            // supplies one (a union contributes every member), else the
-            // declared scalar range.
-            let induced = resolved
+            // The slot's range targets: the ranges its values are read
+            // under, else the declared scalar range.
+            let ranges: Vec<String> = resolved
                 .get(field)
-                .map(|rs| rs.induced.ranges.clone())
+                .map(|rs| rs.effective_ranges().to_vec())
                 .unwrap_or_default();
-            let ranges: Vec<String> = if induced.is_empty() {
-                slot.and_then(|s| s.range.clone()).into_iter().collect()
-            } else {
-                induced
-            };
             let property = slot
                 .map(|s| s.annotations.label_or(field))
                 .unwrap_or_else(|| field.to_string());
@@ -2735,6 +2748,7 @@ impl<'a> LinkmlLoader<'a> {
 
         let reference_to = |target: String,
                             held: bool,
+                            written: ValueShape,
                             external: bool,
                             references: &mut Vec<Reference>,
                             slot_values: &mut Vec<SlotValue>| {
@@ -2744,6 +2758,7 @@ impl<'a> LinkmlLoader<'a> {
                 InstanceValue::Reference {
                     target: target.clone(),
                     held,
+                    written,
                 },
             );
             if display {
@@ -2796,7 +2811,14 @@ impl<'a> LinkmlLoader<'a> {
                 }
                 for (target, materialized) in entries {
                     let external = self.leaves_dataset(&target);
-                    reference_to(target, materialized, external, references, slot_values);
+                    reference_to(
+                        target,
+                        materialized,
+                        ValueShape::Object,
+                        external,
+                        references,
+                        slot_values,
+                    );
                 }
             }
             // An inlined mapping is its own record; recurse and edge to it.
@@ -2822,7 +2844,14 @@ impl<'a> LinkmlLoader<'a> {
                                 );
                             }
                             let external = self.leaves_dataset(&target);
-                            reference_to(target, materialized, external, references, slot_values);
+                            reference_to(
+                                target,
+                                materialized,
+                                ValueShape::Object,
+                                external,
+                                references,
+                                slot_values,
+                            );
                         }
                     }
                     ClassChoice::Ambiguous => push_slot_value(
@@ -2854,9 +2883,41 @@ impl<'a> LinkmlLoader<'a> {
                     .expand_bare(expand, slot, &record, text, true)
                     .unwrap_or_else(|| text.clone());
                 let external = self.leaves_dataset(&target);
-                reference_to(target, false, external, references, slot_values);
+                reference_to(
+                    target,
+                    false,
+                    ValueShape::String,
+                    external,
+                    references,
+                    slot_values,
+                );
             }
-            // A number or boolean can never be a reference — record the
+            // An integer cites a record whose identifier is an integer, as
+            // LinkML reads it (`conformance/probe_property_shapes.py`), and
+            // expands as a bare string would.
+            serde_norway::Value::Number(n)
+                if all_classes
+                    && !n.is_f64()
+                    && class_targets
+                        .iter()
+                        .all(|class| self.cited_by_integer(class)) =>
+            {
+                let text = n.to_string();
+                let record = self.holder_in_findings();
+                let target = self
+                    .expand_bare(expand, slot, &record, &text, true)
+                    .unwrap_or(text);
+                let external = self.leaves_dataset(&target);
+                reference_to(
+                    target,
+                    false,
+                    ValueShape::Number,
+                    external,
+                    references,
+                    slot_values,
+                );
+            }
+            // Any other number, or a boolean, is no reference — record the
             // mismatch rather than dropping it, keeping the display
             // references well-formed.
             other if all_classes => push_slot_value(
@@ -2976,7 +3037,7 @@ fn id_range<'r>(
     resolved: &'r std::collections::BTreeMap<String, crate::linkml_resolve::ResolvedSlot>,
     id_name: &str,
 ) -> Option<&'r str> {
-    match resolved.get(id_name)?.effective_ranges().as_slice() {
+    match resolved.get(id_name)?.effective_ranges() {
         [one] => Some(one.as_str()),
         _ => None,
     }
@@ -3448,15 +3509,20 @@ mod tests {
             "id: https://example.org/cqa\nname: cqa\ndefault_range: string\nprefixes:\n  cat: \
              https://example.org/catalog/\nclasses:\n  Benchmark:\n    tree_root: true\n    \
              slots: [id, questions]\n  CompetencyQuestionAnswer:\n    slots: [id, target_schema, \
-             expected_anchors]\n  DomainRecord:\n    slots: [id]\nslots:\n  id: {identifier: \
+             expected_anchors, numbered_anchors]\n  DomainRecord:\n    slots: [id]\n  \
+             NumberedRecord:\n    attributes:\n      code: {identifier: true, range: integer}\n\
+             slots:\n  id: {identifier: \
              true}\n  target_schema: {range: uri}\n  questions: {range: CompetencyQuestionAnswer, \
              multivalued: true}\n  expected_anchors:\n    range: DomainRecord\n    multivalued: \
-             true\n    annotations:\n      expand_against: target_schema\n",
+             true\n    annotations:\n      expand_against: target_schema\n  numbered_anchors:\n    \
+             range: NumberedRecord\n    multivalued: true\n    annotations:\n      \
+             expand_against: target_schema\n",
         )
         .expect("schema");
         let data: serde_norway::Value = serde_norway::from_str(
             "id: b1\nquestions:\n  - id: q1\n    target_schema: https://ns.example/wine/\n    \
-             expected_anchors:\n      - cabernet\n      - cat:aws\n      - https://abs.example/x\n",
+             expected_anchors:\n      - cabernet\n      - cat:aws\n      - https://abs.example/x\n    \
+             numbered_anchors:\n      - 42\n",
         )
         .expect("data");
         let set = InstanceSet::from_linkml_data(&schema, &data);
@@ -3468,8 +3534,10 @@ mod tests {
             .map(|r| r.target.as_str())
             .collect();
         assert!(
-            external.contains(&"https://ns.example/wine/cabernet"),
-            "the bare anchor expands into the declared namespace; got: {external:?}"
+            external.contains(&"https://ns.example/wine/cabernet")
+                && external.contains(&"https://ns.example/wine/42"),
+            "a bare anchor, a string or an integer, expands into the declared namespace; \
+             got: {external:?}"
         );
         assert!(
             external.contains(&"cat:aws") && external.contains(&"https://abs.example/x"),
@@ -3640,7 +3708,8 @@ mod tests {
             vessel.values_at("pick").collect::<Vec<_>>(),
             vec![&InstanceValue::Reference {
                 target: "https://ns.example/cabernet".into(),
-                held: false
+                held: false,
+                written: ValueShape::String,
             }],
             "a bare id at the container's union expands against its base"
         );
@@ -4938,7 +5007,8 @@ classes:
             values("shelves"),
             vec![InstanceValue::Reference {
                 target: "s1".into(),
-                held: true
+                held: true,
+                written: ValueShape::Object,
             }],
             "a collection's record is held by the container"
         );
@@ -4946,7 +5016,8 @@ classes:
             values("pick"),
             vec![InstanceValue::Reference {
                 target: "s1".into(),
-                held: false
+                held: false,
+                written: ValueShape::String,
             }],
             "an id at a union of classes cites its record"
         );
@@ -4978,7 +5049,8 @@ classes:
                 .map(|v| v.values_at("pick").cloned().collect::<Vec<_>>()),
             Some(vec![InstanceValue::Reference {
                 target: "c1".into(),
-                held: true
+                held: true,
+                written: ValueShape::Object,
             }]),
             "a record at a union of classes is held by the container"
         );
@@ -4995,7 +5067,8 @@ classes:
                 .map(|v| v.values_at("featured").cloned().collect::<Vec<_>>()),
             Some(vec![InstanceValue::Reference {
                 target: "7".into(),
-                held: false
+                held: false,
+                written: ValueShape::String,
             }]),
             "a number at a single class range cites the record it names, as an id it names"
         );
@@ -5009,7 +5082,8 @@ classes:
                 InstanceValue::Unexpected(ValueShape::UnusableEntry),
                 InstanceValue::Reference {
                     target: "s1".into(),
-                    held: true
+                    held: true,
+                    written: ValueShape::Object,
                 }
             ]),
             "a dict of two entries is two values of its collection: the one built and the \
@@ -5101,7 +5175,8 @@ classes:
                         Some("Outer"),
                         Some(vec![InstanceValue::Reference {
                             target: "p1".into(),
-                            held: false
+                            held: false,
+                            written: ValueShape::Object,
                         }]),
                         Vec::<String>::new()
                     ),
@@ -5187,7 +5262,8 @@ classes:
                 Some("Outer"),
                 Some(vec![InstanceValue::Reference {
                     target: "p1".into(),
-                    held: false
+                    held: false,
+                    written: ValueShape::Object,
                 }]),
                 vec![]
             ),
@@ -5221,7 +5297,8 @@ classes:
                 vec!["p1.sender"],
                 Some(vec![InstanceValue::Reference {
                     target: "c1".into(),
-                    held: true
+                    held: true,
+                    written: ValueShape::Object,
                 }])
             ),
             "the copy is kept for checking under its place, and c1, built first inside the \
@@ -5975,6 +6052,7 @@ wineries:
                     values: vec![InstanceValue::Reference {
                         target: "morgonEstate".to_string(),
                         held: false,
+                        written: ValueShape::String,
                     }],
                 },
             ]
@@ -6533,14 +6611,17 @@ nodes:
                 InstanceValue::Reference {
                     target: "b".to_string(),
                     held: false,
+                    written: ValueShape::String,
                 },
                 InstanceValue::Reference {
                     target: "c".to_string(),
                     held: false,
+                    written: ValueShape::String,
                 },
                 InstanceValue::Reference {
                     target: "d".to_string(),
                     held: true,
+                    written: ValueShape::Object,
                 },
             ],
             "an inlined element's edge is containment; by-id elements are citations"
@@ -6572,6 +6653,7 @@ nodes:
             [InstanceValue::Reference {
                 target: "s1".to_string(),
                 held: true,
+                written: ValueShape::Object,
             }],
             "the container's edge to the record it materialized is containment"
         );
@@ -6592,6 +6674,7 @@ nodes:
             [InstanceValue::Reference {
                 target: "s1".to_string(),
                 held: false,
+                written: ValueShape::String,
             }],
             "citing an existing record by id is not containment"
         );
@@ -7374,6 +7457,7 @@ classes:
             [InstanceValue::Reference {
                 target: "s1".to_string(),
                 held: true,
+                written: ValueShape::Object,
             }]
         );
 
@@ -7518,6 +7602,7 @@ classes:
                 things.values.contains(&InstanceValue::Reference {
                     target: id.to_string(),
                     held: true,
+                    written: ValueShape::Object,
                 }),
                 "the container holds `{id}` by role; got: {:?}",
                 things.values
@@ -7822,6 +7907,7 @@ classes:
             [InstanceValue::Reference {
                 target: "s1".to_string(),
                 held: true,
+                written: ValueShape::Object,
             }]
         );
     }
@@ -7993,6 +8079,7 @@ stamps: [[{name: nested}]]
                     values: vec![InstanceValue::Reference {
                         target: "p1.size".to_string(),
                         held: true,
+                        written: ValueShape::Object,
                     }],
                 },
             ]

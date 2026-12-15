@@ -72,6 +72,9 @@ classes:
   Bin:
     attributes:
       id: {{identifier: true, any_of: [{{range: integer}}]}}
+  Ticket:
+    attributes:
+      id: {{identifier: true, range: integer}}
   Parcel:
     attributes:
       id: {{identifier: true}}
@@ -98,6 +101,10 @@ classes:
       leveled: {{any_of: [{{range: Level}}, {{range: integer, minimum_value: 10}}]}}
       where: {{any_of: [{{range: Bin}}, {{range: boolean}}]}}
       boxed: {{range: Crate, any_of: [{{range: integer}}, {{range: string}}]}}
+      numbered: {{range: Crate, any_of: [{{range: integer}}]}}
+      ticket: {{range: Ticket}}
+      counted: {{range: Ticket, any_of: [{{range: integer}}]}}
+      lettered: {{range: Crate, any_of: [{{range: string, pattern: '^x'}}]}}
       nested:
         any_of:
           - any_of: [{{range: integer, maximum_value: 9}}, {{range: date}}]
@@ -185,6 +192,13 @@ VERDICTS = (
     ("Parcel", "where", "b1"),
     ("Parcel", "boxed", 42),
     ("Parcel", "boxed", "c1"),
+    ("Parcel", "numbered", "c1"),
+    ("Parcel", "lettered", "c1"),
+    ("Parcel", "lettered", "x1"),
+    ("Parcel", "ticket", 7),
+    ("Parcel", "ticket", "7"),
+    ("Parcel", "counted", 7),
+    ("Parcel", "counted", "7"),
     ("Narrow", "ranged", 4),
     ("Narrow", "ranged", "abc"),
     ("Narrow", "unioned", 4),

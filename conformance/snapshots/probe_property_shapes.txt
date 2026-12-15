@@ -2,6 +2,7 @@ gen-shacl: Parcel's property shapes
   ex:bounded: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:string; sh:nodeKind sh:Literal ] )
   ex:boxed: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:string; sh:nodeKind sh:Literal ] )
   ex:capped: sh:maxCount "1"^^xsd:integer; sh:maxInclusive "100"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:string; sh:nodeKind sh:Literal ] )
+  ex:counted: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] )
   ex:either: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:class ex:Crate ] [ sh:class ex:Parcel ] )
   ex:grade: sh:in ( "good" schema:Poor ); sh:maxCount "1"^^xsd:integer
   ex:grades: sh:in ( "good" schema:Poor )
@@ -9,17 +10,20 @@ gen-shacl: Parcel's property shapes
   ex:holders: sh:class ex:Crate; sh:nodeKind sh:IRI
   ex:id: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
   ex:label: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:minCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:lettered: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:string; sh:nodeKind sh:Literal ] )
   ex:level: sh:in ( "1" "2" ); sh:maxCount "1"^^xsd:integer
   ex:leveled: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:in ( "1" "2" ) ] [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] )
   ex:many_either: sh:or ( [ sh:class ex:Crate ] [ sh:class ex:Parcel ] )
   ex:mixed: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:class ex:Crate ] [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:in ( "good" schema:Poor ) ] )
   ex:nested: sh:maxCount "1"^^xsd:integer; sh:or ( [  ] [ sh:datatype xsd:boolean; sh:nodeKind sh:Literal ] )
   ex:note: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:numbered: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] )
   ex:pair: sh:datatype xsd:string; sh:maxCount "2"^^xsd:integer; sh:minCount "2"^^xsd:integer; sh:nodeKind sh:Literal
   ex:scalar_either: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:string; sh:nodeKind sh:Literal ] )
   ex:shaped: sh:maxCount "1"^^xsd:integer; sh:or ( [  ] [  ] )
   ex:stamps: sh:datatype xsd:string; sh:maxCount "3"^^xsd:integer; sh:nodeKind sh:Literal
   ex:tags: sh:datatype xsd:string; sh:nodeKind sh:Literal
+  ex:ticket: sh:class ex:Ticket; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:IRI
   ex:weight: sh:datatype xsd:integer; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
   ex:where: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:class ex:Bin ] [ sh:datatype xsd:boolean; sh:nodeKind sh:Literal ] )
 gen-shacl: Narrow's property shapes
@@ -71,6 +75,13 @@ linkml.validator: one value at a union slot (Thing's under `default_range: integ
   Parcel.where = "b1": valid
   Parcel.boxed = 42: rejected
   Parcel.boxed = "c1": valid
+  Parcel.numbered = "c1": rejected
+  Parcel.lettered = "c1": rejected
+  Parcel.lettered = "x1": valid
+  Parcel.ticket = 7: valid
+  Parcel.ticket = "7": rejected
+  Parcel.counted = 7: valid
+  Parcel.counted = "7": rejected
   Narrow.ranged = 4: rejected
   Narrow.ranged = "abc": rejected
   Narrow.unioned = 4: valid
