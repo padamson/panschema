@@ -838,6 +838,20 @@ pub fn effective_cardinality(slot: &SlotDefinition) -> Cardinality {
     }
 }
 
+/// The range of the identifier a record of `class` is cited by, `string`
+/// when it states none; `None` for a class with no identifier or key,
+/// whose records nothing cites.
+pub fn cited_by_range(class: &ClassDefinition, schema: &SchemaDefinition) -> Option<String> {
+    let slots = resolve_effective_slots(class, schema);
+    let (_, identifier) = record_id_slot(&slots)?;
+    Some(
+        identifier
+            .range
+            .clone()
+            .unwrap_or_else(|| "string".to_string()),
+    )
+}
+
 /// The slot that names a class's records: its `identifier` if it has one,
 /// else a `key`, whatever their names. Every output that names or scopes a
 /// record decides it here, so they agree on which slot that is.

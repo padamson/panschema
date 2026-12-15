@@ -58,6 +58,8 @@ enums:
     permissible_values:
       good: {{}}
       poor: {{meaning: schema:Poor}}
+  Level:
+    permissible_values: {{'1': {{}}, '2': {{}}}}
 classes:
   Box:
     tree_root: true
@@ -67,6 +69,9 @@ classes:
   Crate:
     attributes:
       id: {{identifier: true}}
+  Bin:
+    attributes:
+      id: {{identifier: true, any_of: [{{range: integer}}]}}
   Parcel:
     attributes:
       id: {{identifier: true}}
@@ -88,6 +93,15 @@ classes:
           - {{range: integer, minimum_value: 1, maximum_value: 9}}
           - {{range: string, pattern: "^x"}}
       shaped: {{any_of: [{{pattern: "^a"}}, {{pattern: "^b"}}]}}
+      capped: {{maximum_value: 100, any_of: [{{range: integer}}, {{range: string}}]}}
+      level: {{range: Level}}
+      leveled: {{any_of: [{{range: Level}}, {{range: integer, minimum_value: 10}}]}}
+      where: {{any_of: [{{range: Bin}}, {{range: boolean}}]}}
+      boxed: {{range: Crate, any_of: [{{range: integer}}, {{range: string}}]}}
+      nested:
+        any_of:
+          - any_of: [{{range: integer, maximum_value: 9}}, {{range: date}}]
+          - {{range: boolean}}
       note: {{}}
     rules:
       - preconditions: {{slot_conditions: {{grade: {{equals_string: poor}}}}}}
@@ -120,6 +134,7 @@ parcels:
     mixed: good
     bounded: x1
     shaped: b2
+    nested: "2024-01-02"
     tags: [a, b]
     note: n
 """
@@ -149,6 +164,27 @@ VERDICTS = (
     ("Parcel", "bounded", "y1"),
     ("Parcel", "shaped", "a1"),
     ("Parcel", "shaped", "c3"),
+    ("Parcel", "nested", 5),
+    ("Parcel", "nested", 50),
+    ("Parcel", "nested", "2024-01-02"),
+    ("Parcel", "nested", True),
+    ("Parcel", "nested", "abc"),
+    ("Parcel", "nested", 4.5),
+    ("Parcel", "mixed", "c9"),
+    ("Parcel", "mixed", 4.5),
+    ("Parcel", "mixed", True),
+    ("Parcel", "mixed", "good"),
+    ("Parcel", "capped", "abc"),
+    ("Parcel", "capped", 500),
+    ("Parcel", "level", 2),
+    ("Parcel", "level", "2"),
+    ("Parcel", "leveled", 2),
+    ("Parcel", "leveled", "2"),
+    ("Parcel", "leveled", 12),
+    ("Parcel", "where", 42),
+    ("Parcel", "where", "b1"),
+    ("Parcel", "boxed", 42),
+    ("Parcel", "boxed", "c1"),
     ("Narrow", "ranged", 4),
     ("Narrow", "ranged", "abc"),
     ("Narrow", "unioned", 4),
@@ -157,7 +193,14 @@ VERDICTS = (
     ("Narrow", "narrowed", 4),
     ("Narrow", "narrowed", "abc"),
 )
-REQUIRED = {"Parcel": {"id": "ex:p", "label": "L"}, "Narrow": {}}
+REQUIRED = {"Parcel": {"id": "ex:p", "label": "L"}, "Narrow": {}, "Thing": {}}
+# The same under `default_range: integer`.
+DEFAULTED_VERDICTS = (
+    ("Thing", "restated", 4),
+    ("Thing", "restated", "abc"),
+    ("Thing", "stated", 4),
+    ("Thing", "stated", "abc"),
+)
 
 PREFIXES = ((NS, "ex:"), (SDO, "schema:"), (str(SH), "sh:"), (str(RDF), "rdf:"), (str(XSD), "xsd:"), (str(OWL), "owl:"))
 
@@ -201,6 +244,10 @@ def main() -> None:
         defaulted = Path(tmp) / "d.schema.yaml"
         defaulted.write_text(DEFAULTED)
         defaulted_json = json.loads(JsonSchemaGenerator(str(defaulted)).serialize())
+        verdicts += [
+            (cls, slot, value, validate({**REQUIRED[cls], slot: value}, str(defaulted), cls).results)
+            for cls, slot, value in DEFAULTED_VERDICTS
+        ]
         data = Path(tmp) / "d.yaml"
         data.write_text(DATA)
         out = Path(tmp) / "d.ttl"
@@ -221,13 +268,13 @@ def main() -> None:
             rows.append(f"  {path}: {'; '.join(held(shapes, prop, unlisted)) or 'nothing'}")
         print("\n".join(sorted(rows)))
     print("gen-json-schema: each union slot")
-    for cls, slots in (("Parcel", ("bounded", "shaped")), ("Narrow", ("ranged", "unioned", "filled", "narrowed"))):
+    for cls, slots in (("Parcel", ("bounded", "shaped", "nested", "capped", "level", "leveled", "where", "boxed")), ("Narrow", ("ranged", "unioned", "filled", "narrowed"))):
         for slot in slots:
             print(f"  {cls}.{slot}: {json.dumps(json_schema['$defs'][cls]['properties'][slot], sort_keys=True)}")
     print("gen-json-schema: a union slot under `default_range: integer`")
     for slot in ("restated", "stated"):
         print(f"  Thing.{slot}: {json.dumps(defaulted_json['$defs']['Thing']['properties'][slot], sort_keys=True)}")
-    print("linkml.validator: one value at a union slot")
+    print("linkml.validator: one value at a union slot (Thing's under `default_range: integer`)")
     for cls, slot, value, results in verdicts:
         print(f"  {cls}.{slot} = {json.dumps(value)}: {'rejected' if results else 'valid'}")
     parcel = URIRef(NS + "Parcel")
@@ -236,7 +283,7 @@ def main() -> None:
     print(f"gen-shacl: anything on Parcel's node shape for the rule: {', '.join(others) or 'nothing'}")
 
     print("gen-owl: each union attribute's kind and range")
-    for slot in ("either", "scalar_either", "mixed", "many_either", "bounded", "shaped"):
+    for slot in ("either", "scalar_either", "mixed", "many_either", "bounded", "shaped", "nested"):
         prop = URIRef(NS + slot)
         kinds = sorted(name(owl, kind) for kind in owl.objects(prop, RDF.type))
         ranges = sorted(name(owl, r) for r in owl.objects(prop, RDFS.range))

@@ -83,6 +83,9 @@ pub mod kind {
         REFERENCE_OUTSIDE_UNION = "conformance/reference-outside-union";
         /// A scalar of a kind the range's primitives do not include.
         SCALAR_KIND_OUTSIDE_RANGE = "conformance/scalar-kind-outside-range";
+        /// A value none of the slot's `any_of` branches accepts, though
+        /// one admits its kind.
+        VALUE_OUTSIDE_UNION = "conformance/value-outside-union";
         /// A value the slot's range enum does not permit.
         NOT_A_PERMISSIBLE_VALUE = "conformance/not-a-permissible-value";
         /// A string the slot's pattern does not match.

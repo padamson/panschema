@@ -131,6 +131,72 @@ record panschema writes for a union-ranged slot conforms.
 - [x] The CHANGELOG says a value outside a slot's `any_of` now fails the
       shapes.
 
+### Slice 3: `verify` checks a union as LinkML does
+
+**Status:** Complete
+
+**User Value:** `verify` rejects the union values the shapes reject, so a
+record that passes `verify` passes the shapes.
+
+**Acceptance Criteria:**
+- [x] A value at a slot with an `any_of` passes `verify` only when one
+      branch accepts it: the branch's range, its `pattern` and bounds,
+      and its own `any_of`. As LinkML's validator rules: `{integer, 1 to
+      9} | {string, ^x}` takes `5` and `x1` and rejects `50` and `y1`;
+      `{^a} | {^b}` rejects `c3`; `{{integer, to 9} | date} | boolean`
+      takes `5`, a date, and `true` and rejects `50` and `4.5`; a class
+      branch admits what the class's identifier admits, so `Crate |
+      integer | Grade` takes `c9` and `good` and rejects `4.5` and `true`,
+      and it is cited by a string whatever its identifier's own `any_of`
+      says, so `Bin | boolean` takes `b1` and rejects `42`
+      (`a_value_at_a_union_meets_verify_exactly_where_linkml_accepts_it`).
+- [x] A `range` beside a union binds as well, unless it is the schema's
+      `default_range`: an integer slot a `slot_usage` makes `boolean |
+      string` rejects `4` and `abc`, a union a `slot_usage` narrows to
+      `integer` rejects `abc`, and under `default_range: integer` a
+      restated `integer` beside `boolean | string` takes `abc`. A class
+      range there admits what its identifier admits: `Crate` beside
+      `integer | string` takes `c1` and rejects `42`. The slot's own bound
+      beside a union applies to a number and passes a string: `{to 100,
+      integer | string}` takes `abc` and rejects `500` (same test).
+- [x] A value at an enum is a string, at an enum-ranged slot as at an
+      enum branch: `2` at an enum of `'1'` and `'2'` is the wrong kind and
+      `'2'` passes, and `Level | {integer, from 10}` rejects `2` and takes
+      `12` (same test).
+- [x] A value whose kind a branch admits but whose facets or enum
+      values no branch accepts is reported once, as
+      `conformance/value-outside-union`, naming each branch it was
+      checked against; one whose kind no branch admits is
+      `conformance/scalar-kind-outside-range`, naming every range; and a
+      branch `pattern` that does not compile is
+      `conformance/invalid-pattern`, once however many places state it
+      (`a_value_outside_a_union_is_reported_once_naming_the_branches_it_missed`).
+- [x] The JSON Schema and OpenAPI projections take a union value where
+      LinkML's validator does: the slot's range (unless it is the default
+      range) and its facets bind beside its `anyOf`, and an optional slot
+      still takes `null`
+      (`a_union_slots_own_range_and_facets_bind_beside_its_branches`).
+- [x] The CHANGELOG says `verify` now rejects a value outside a union's
+      branches or beside it, and a number at an enum, and accepts a value
+      a branch's own `any_of` admits; and that the JSON Schema keeps the
+      slot's own range and facets beside its `anyOf`.
+
+### Slice 4: references where the RDF declares an object property
+
+**Status:** Not started
+
+**User Value:** A record's reference at a union slot is written as the
+record's IRI wherever the OWL declares the slot an object property, so
+it meets the shape written for it.
+
+**Acceptance Criteria:**
+- [ ] The loader reads a string as a reference where the slot's binding
+      range is a class, or where it has none and the slot's branches name
+      only classes, with a `default_range` beside a union left out.
+- [ ] `verify` rejects a reference whose target's class the binding range
+      does not admit, as it does one outside the union.
+- [ ] Records at both kinds of slot meet their property shapes.
+
 ---
 
 ## Notes
@@ -148,14 +214,11 @@ record panschema writes for a union-ranged slot conforms.
   empty member any value meets. LinkML's validator applies them per
   branch (the probe has it reject `50` at `{range: integer,
   maximum_value: 9}` or `{range: string, pattern: "^x"}`), so panschema
-  keeps them on the member. `verify` does not check them yet.
+  keeps them on the member, and `verify` checks them.
 - LinkML keeps both a `range` and an `any_of` on a slot whose
   `slot_usage` adds one over the other, and its validator checks both,
   leaving out a range equal to the `default_range`. `gen-shacl` writes
-  only the union. `verify` reads the nearer declaration's alone, so
-  where the two disagree (an integer slot a `slot_usage` makes a union
-  of boolean or string, which no value meets) `verify` passes a value
-  the shapes reject.
+  only the union. `verify` checks both, as LinkML's validator does.
 - The reference gives no reading of a union that mixes kinds. `gen-owl`
   declares every union slot an `owl:ObjectProperty` with no range, a
   union of scalars included, and `linkml-convert` writes a value under a
@@ -214,6 +277,17 @@ record panschema writes for a union-ranged slot conforms.
 - Two permissible values with the same `meaning` are one IRI in a record,
   so a rule condition naming one holds for a record carrying the other,
   where `verify` compares the values as written.
+- The RDF writer and `verify` each walk a slot's `any_of`. For a branch
+  with both a range and its own `any_of`, `verify` asks that the value
+  meet both, and the writer may type a value under the branch's range
+  alone, so a record can be written under a branch `verify` rejects.
+  Building the writer's typing on `verify`'s reading of the union would
+  leave one walk.
+- `verify` checks a value's kind against a `date`, `datetime`, or
+  `time` range, not its lexical form, at a union branch as at any slot.
+  LinkML's validator rejects `abc` at a date, the RDF writes it as a
+  plain string, and the shapes reject that, so `verify` passes a value
+  the shapes reject there.
 - The checks in the tests ask for the shape triples and compare a
   record's terms with them. No SHACL engine is a dependency, so no test
   runs a validator over a passing and a failing record.

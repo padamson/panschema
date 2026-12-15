@@ -1,5 +1,7 @@
 gen-shacl: Parcel's property shapes
   ex:bounded: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:string; sh:nodeKind sh:Literal ] )
+  ex:boxed: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:string; sh:nodeKind sh:Literal ] )
+  ex:capped: sh:maxCount "1"^^xsd:integer; sh:maxInclusive "100"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:string; sh:nodeKind sh:Literal ] )
   ex:either: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:class ex:Crate ] [ sh:class ex:Parcel ] )
   ex:grade: sh:in ( "good" schema:Poor ); sh:maxCount "1"^^xsd:integer
   ex:grades: sh:in ( "good" schema:Poor )
@@ -7,8 +9,11 @@ gen-shacl: Parcel's property shapes
   ex:holders: sh:class ex:Crate; sh:nodeKind sh:IRI
   ex:id: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
   ex:label: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:minCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:level: sh:in ( "1" "2" ); sh:maxCount "1"^^xsd:integer
+  ex:leveled: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:in ( "1" "2" ) ] [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] )
   ex:many_either: sh:or ( [ sh:class ex:Crate ] [ sh:class ex:Parcel ] )
   ex:mixed: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:class ex:Crate ] [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:in ( "good" schema:Poor ) ] )
+  ex:nested: sh:maxCount "1"^^xsd:integer; sh:or ( [  ] [ sh:datatype xsd:boolean; sh:nodeKind sh:Literal ] )
   ex:note: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
   ex:pair: sh:datatype xsd:string; sh:maxCount "2"^^xsd:integer; sh:minCount "2"^^xsd:integer; sh:nodeKind sh:Literal
   ex:scalar_either: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:string; sh:nodeKind sh:Literal ] )
@@ -16,6 +21,7 @@ gen-shacl: Parcel's property shapes
   ex:stamps: sh:datatype xsd:string; sh:maxCount "3"^^xsd:integer; sh:nodeKind sh:Literal
   ex:tags: sh:datatype xsd:string; sh:nodeKind sh:Literal
   ex:weight: sh:datatype xsd:integer; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:where: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:class ex:Bin ] [ sh:datatype xsd:boolean; sh:nodeKind sh:Literal ] )
 gen-shacl: Narrow's property shapes
   ex:filled: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:boolean; sh:nodeKind sh:Literal ] )
   ex:narrowed: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:string; sh:nodeKind sh:Literal ] )
@@ -24,6 +30,12 @@ gen-shacl: Narrow's property shapes
 gen-json-schema: each union slot
   Parcel.bounded: {"anyOf": [{"maximum": 9, "minimum": 1, "type": "integer"}, {"pattern": "^x", "type": "string"}, {"type": "null"}]}
   Parcel.shaped: {"anyOf": [{"pattern": "^a"}, {"pattern": "^b"}, {"type": "null"}]}
+  Parcel.nested: {"anyOf": [{"anyOf": [{"maximum": 9, "type": "integer"}, {"format": "date", "type": "string"}]}, {"type": "boolean"}, {"type": "null"}]}
+  Parcel.capped: {"anyOf": [{"type": "integer"}, {"type": "string"}, {"type": "null"}], "maximum": 100}
+  Parcel.level: {"anyOf": [{"$ref": "#/$defs/Level"}, {"type": "null"}]}
+  Parcel.leveled: {"anyOf": [{"$ref": "#/$defs/Level"}, {"minimum": 10, "type": "integer"}, {"type": "null"}]}
+  Parcel.where: {"anyOf": [{"type": "string"}, {"type": "boolean"}, {"type": "null"}]}
+  Parcel.boxed: {"anyOf": [{"type": "integer"}, {"type": "string"}, {"type": "null"}], "type": "string"}
   Narrow.ranged: {"anyOf": [{"type": "boolean"}, {"type": "string"}, {"type": "null"}], "type": "integer"}
   Narrow.unioned: {"anyOf": [{"type": "integer"}, {"type": "string"}, {"type": "null"}]}
   Narrow.filled: {"anyOf": [{"type": "integer"}, {"type": "boolean"}, {"type": "null"}]}
@@ -31,13 +43,34 @@ gen-json-schema: each union slot
 gen-json-schema: a union slot under `default_range: integer`
   Thing.restated: {"anyOf": [{"type": "boolean"}, {"type": "string"}, {"type": "null"}]}
   Thing.stated: {"anyOf": [{"type": "boolean"}, {"type": "integer"}, {"type": "null"}], "type": "string"}
-linkml.validator: one value at a union slot
+linkml.validator: one value at a union slot (Thing's under `default_range: integer`)
   Parcel.bounded = 5: valid
   Parcel.bounded = 50: rejected
   Parcel.bounded = "x1": valid
   Parcel.bounded = "y1": rejected
   Parcel.shaped = "a1": valid
   Parcel.shaped = "c3": rejected
+  Parcel.nested = 5: valid
+  Parcel.nested = 50: rejected
+  Parcel.nested = "2024-01-02": valid
+  Parcel.nested = true: valid
+  Parcel.nested = "abc": rejected
+  Parcel.nested = 4.5: rejected
+  Parcel.mixed = "c9": valid
+  Parcel.mixed = 4.5: rejected
+  Parcel.mixed = true: rejected
+  Parcel.mixed = "good": valid
+  Parcel.capped = "abc": valid
+  Parcel.capped = 500: rejected
+  Parcel.level = 2: rejected
+  Parcel.level = "2": valid
+  Parcel.leveled = 2: rejected
+  Parcel.leveled = "2": valid
+  Parcel.leveled = 12: valid
+  Parcel.where = 42: rejected
+  Parcel.where = "b1": valid
+  Parcel.boxed = 42: rejected
+  Parcel.boxed = "c1": valid
   Narrow.ranged = 4: rejected
   Narrow.ranged = "abc": rejected
   Narrow.unioned = 4: valid
@@ -45,6 +78,10 @@ linkml.validator: one value at a union slot
   Narrow.filled = "abc": rejected
   Narrow.narrowed = 4: valid
   Narrow.narrowed = "abc": rejected
+  Thing.restated = 4: rejected
+  Thing.restated = "abc": valid
+  Thing.stated = 4: rejected
+  Thing.stated = "abc": rejected
 gen-shacl: anything on Parcel's node shape for the rule: nothing
 gen-owl: each union attribute's kind and range
   either: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
@@ -53,6 +90,7 @@ gen-owl: each union attribute's kind and range
   many_either: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
   bounded: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
   shaped: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  nested: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
 linkml-convert: the record ex:p1
   ex:bounded "x1"
   ex:either "ex:c1"
@@ -62,6 +100,7 @@ linkml-convert: the record ex:p1
   ex:holder ex:c1
   ex:label "L"
   ex:mixed "good"
+  ex:nested "2024-01-02"
   ex:note "n"
   ex:pair "a"
   ex:pair "b"

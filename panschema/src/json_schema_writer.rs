@@ -227,7 +227,9 @@ fn slot_property(
 fn or_null(property: Value) -> Value {
     match property {
         Value::Object(mut obj) => {
-            if let Some(kind @ Value::String(_)) = obj.get_mut("type") {
+            if !obj.contains_key("anyOf")
+                && let Some(kind @ Value::String(_)) = obj.get_mut("type")
+            {
                 *kind = json!([kind.take(), "null"]);
                 return Value::Object(obj);
             }
@@ -281,14 +283,37 @@ fn bare_value_schema(slot: &SlotDefinition, schema: &SchemaDefinition) -> Option
 /// scalar type with any value constraints (`pattern`, numeric bounds) applied.
 fn slot_value_schema(slot: &SlotDefinition, schema: &SchemaDefinition) -> Value {
     // A polymorphic `any_of` range: the value must satisfy at least one branch,
-    // which is JSON Schema `anyOf` over each branch's value schema.
+    // which is JSON Schema `anyOf` over each branch's value schema. The
+    // slot's own range binds beside it unless it is the default range, and
+    // so do its facets, as `gen-json-schema` writes them.
     if !slot.any_of.is_empty() {
         let branches: Vec<Value> = slot
             .any_of
             .iter()
             .map(|branch| slot_value_schema(branch, schema))
             .collect();
-        return json!({ "anyOf": branches });
+        // A class there is cited by its identifier's range, as LinkML's
+        // validator reads a value beside a union.
+        let bound = crate::linkml_resolve::binding_range(slot, schema).map(|range| {
+            let mut alone = SlotDefinition::new(&slot.name);
+            alone.range = Some(
+                schema
+                    .classes
+                    .get(range)
+                    .and_then(|class| crate::linkml_resolve::cited_by_range(class, schema))
+                    .unwrap_or_else(|| range.to_string()),
+            );
+            slot_value_schema(&alone, schema)
+        });
+        let mut value = match bound {
+            Some(Value::Object(mut bound)) => {
+                bound.insert("anyOf".to_string(), json!(branches));
+                Value::Object(bound)
+            }
+            _ => json!({ "anyOf": branches }),
+        };
+        apply_value_constraints(&mut value, slot);
+        return value;
     }
 
     // A slot that reaches a writer still rangeless (an OWL/Turtle property
@@ -661,6 +686,55 @@ enums:
         assert!(
             !v.is_valid(&json!({ "name": "x", "region": "not-an-object" })),
             "a scalar where a class ref is declared should fail"
+        );
+    }
+
+    /// The verdicts `conformance/probe_property_shapes.py` records from
+    /// LinkML's validator: a union slot's own facets, and a range other
+    /// than the default, bind beside its branches.
+    #[test]
+    fn a_union_slots_own_range_and_facets_bind_beside_its_branches() {
+        let schema: SchemaDefinition = serde_norway::from_str(
+            "\
+name: u
+default_range: string
+classes:
+  Crate:
+    attributes:
+      id: {identifier: true}
+  Parcel:
+    tree_root: true
+    attributes:
+      capped: {maximum_value: 100, any_of: [{range: integer}, {range: string}]}
+      boxed: {range: Crate, any_of: [{range: integer}, {range: string}]}
+      narrowed: {range: integer, any_of: [{range: integer}, {range: string}]}
+      restated: {range: string, any_of: [{range: integer}, {range: boolean}]}
+",
+        )
+        .expect("parse schema");
+        let doc = build_json_schema(&schema);
+        let v = jsonschema::validator_for(&doc).expect("document compiles");
+        let wrong: Vec<String> = [
+            ("capped", json!("abc"), true),
+            ("capped", json!(50), true),
+            ("capped", json!(500), false),
+            ("boxed", json!("c1"), true),
+            ("boxed", json!(42), false),
+            ("narrowed", json!(4), true),
+            ("narrowed", json!("abc"), false),
+            ("restated", json!(4), true),
+            ("narrowed", Value::Null, true),
+        ]
+        .into_iter()
+        .filter(|(slot, value, valid)| v.is_valid(&json!({ *slot: value })) != *valid)
+        .map(|(slot, value, valid)| format!("{slot} = {value}: expected valid={valid}"))
+        .collect();
+        assert!(
+            wrong.is_empty(),
+            "the projected schema takes a union value exactly where LinkML's validator does; \
+             wrong:\n{}\nproperties: {:#}",
+            wrong.join("\n"),
+            doc["$defs"]["Parcel"]["properties"]
         );
     }
 

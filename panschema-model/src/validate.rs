@@ -131,6 +131,15 @@ pub enum ViolationKind {
         ranges: Vec<String>,
         primitives: Vec<String>,
     },
+    /// A value whose kind one of the slot's `any_of` branches admits, but
+    /// which no branch accepts once each branch's own facets apply.
+    ValueOutsideUnion {
+        class: String,
+        slot: String,
+        value: ScalarValue,
+        /// Each branch, as `verify` read it: its range and facets.
+        branches: Vec<String>,
+    },
     /// A value the slot's range enum does not permit.
     NotAPermissibleValue {
         class: String,
@@ -248,6 +257,7 @@ impl ViolationKind {
             Self::ValueNotAList { .. } => kind::VALUE_NOT_A_LIST,
             Self::ReferenceOutsideUnion { .. } => kind::REFERENCE_OUTSIDE_UNION,
             Self::ScalarKindOutsideRange { .. } => kind::SCALAR_KIND_OUTSIDE_RANGE,
+            Self::ValueOutsideUnion { .. } => kind::VALUE_OUTSIDE_UNION,
             Self::NotAPermissibleValue { .. } => kind::NOT_A_PERMISSIBLE_VALUE,
             Self::PatternMismatch { .. } => kind::PATTERN_MISMATCH,
             Self::BelowMinimum { .. } => kind::BELOW_MINIMUM,
@@ -337,6 +347,16 @@ impl ViolationKind {
             } => format!(
                 "slot `{slot}` (class `{class}`) references `{target}`, a `{actual}`, which is none of `{}`",
                 ranges.join("`, `")
+            ),
+            Self::ValueOutsideUnion {
+                class,
+                slot,
+                value,
+                branches,
+            } => format!(
+                "slot `{slot}` (class `{class}`) value `{}` meets none of its `any_of` branches: {}",
+                scalar_to_display(value),
+                branches.join(", ")
             ),
             Self::ScalarKindOutsideRange {
                 class,
@@ -628,6 +648,21 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
         }
     }
 
+    // What each slot asks of a value, built once per class and slot.
+    let checks_by_class: std::collections::BTreeMap<
+        &str,
+        std::collections::BTreeMap<&str, SlotCheck<'_>>,
+    > = resolved_by_class
+        .iter()
+        .map(|(class, resolved)| {
+            let checks = resolved
+                .iter()
+                .map(|(slot, rs)| (slot.as_str(), SlotCheck::of(&rs.definition, schema)))
+                .collect();
+            (*class, checks)
+        })
+        .collect();
+
     for inst in set.checked_records() {
         // A record's class is the collection slot's range that produced it.
         let Some(class_name) = inst.types.first() else {
@@ -637,6 +672,7 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
             continue;
         };
         let resolved = &resolved_by_class[class_name.as_str()];
+        let checks = &checks_by_class[class_name.as_str()];
         for (slot_name, rs) in resolved {
             let slot = &rs.definition;
             // A union slot has several range targets and no scalar `range:`.
@@ -729,42 +765,18 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
             }
 
             // Per-value constraints: enum membership, numeric bounds, pattern.
-            let range_enum = slot
-                .range
-                .as_deref()
-                .and_then(|r| schema.enums.get(r).map(|e| (r, e)));
+            let check = &checks[slot_name.as_str()];
             let has_bound = slot.minimum_value.is_some() || slot.maximum_value.is_some();
-            // Compile the slot's pattern once (not per value); an invalid regex
-            // in the schema is reported here rather than crashing the validator.
-            let pattern = match slot.pattern.as_deref() {
-                Some(p) => match Regex::new(p) {
-                    Ok(re) => Some((re, p)),
-                    Err(_) => {
-                        let (class, slot) = here();
-                        push(ViolationKind::InvalidPattern {
-                            class,
-                            slot,
-                            pattern: p.to_string(),
-                        });
-                        None
-                    }
-                },
-                None => None,
-            };
-            // The primitive kind each range target demands, resolved once per
-            // slot. Kind-checking applies only when *every* target resolves
-            // to a known primitive: enums have their own check, class ranges
-            // are the reference machinery's, and an unresolvable name is the
-            // dangling diagnostic's — never a typing guess here.
-            let expected_primitives: Vec<&'static str> = if range_enum.is_none() {
-                ranges
-                    .iter()
-                    .map(|r| crate::primitives::effective_primitive(schema, r))
-                    .collect::<Option<Vec<_>>>()
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            // An invalid regex in the schema is reported here rather than
+            // crashing the validator.
+            for pattern in &check.invalid_patterns {
+                let (class, slot) = here();
+                push(ViolationKind::InvalidPattern {
+                    class,
+                    slot,
+                    pattern: (*pattern).to_string(),
+                });
+            }
             for value in authored.map(|sv| sv.values.as_slice()).unwrap_or_default() {
                 let scalar = match value {
                     InstanceValue::Scalar(s) => s,
@@ -829,29 +841,31 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
                         continue;
                     }
                 };
-                // Scalar kind vs the range's primitive(s), matching the JSON
-                // Schema this same schema projects: `type: string` there
-                // rejects `42`, so the native validator must too. A union
-                // conforms when any branch's kind matches, mirroring `anyOf`.
-                if !expected_primitives.is_empty()
-                    && !expected_primitives.iter().any(|p| kind_matches(p, scalar))
+                // Scalar kind vs the binding range, as LinkML's validator
+                // reads it: a string range rejects `42`, an enum a number,
+                // and a class any scalar but its identifier's kind.
+                if let Some((range, admits)) = &check.binding
+                    && !admits.admits_kind(scalar)
                 {
                     let (class, slot) = here();
                     push(ViolationKind::ScalarKindOutsideRange {
                         class,
                         slot,
                         value: scalar.clone(),
-                        ranges: ranges.clone(),
-                        primitives: expected_primitives
-                            .iter()
-                            .map(|p| (*p).to_string())
-                            .collect(),
+                        ranges: vec![range.to_string()],
+                        primitives: admits.primitive().into_iter().map(String::from).collect(),
                     });
                     // A wrong-kinded value can't be meaningfully pattern- or
                     // bounds-checked; one problem yields one report.
                     continue;
                 }
-                if let Some((enum_name, enum_def)) = range_enum
+                if let Some(union) = &check.union
+                    && let Some(violation) = union.violation(scalar, here)
+                {
+                    push(violation);
+                    continue;
+                }
+                if let Some((enum_name, Admits::Enum(enum_def))) = &check.binding
                     && !enum_permits(enum_def, scalar)
                 {
                     let (class, slot) = here();
@@ -865,7 +879,7 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
                 // Pattern: partial match (unanchored `find`), matching the
                 // semantics panschema's SHACL `sh:pattern` and Postgres `~`
                 // projections use.
-                if let Some((re, source)) = &pattern
+                if let Some((Some(re), source)) = &check.pattern
                     && let ScalarValue::String(s) = scalar
                     && !re.is_match(s)
                 {
@@ -901,6 +915,9 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
                                 });
                             }
                         }
+                        // Beside a union a bound reads as JSON Schema's
+                        // does: it applies to a number and passes the rest.
+                        None if check.union.is_some() => {}
                         None => {
                             let (class, slot) = here();
                             push(ViolationKind::NotNumericUnderBound {
@@ -1433,6 +1450,265 @@ fn numeric(scalar: &ScalarValue) -> Option<f64> {
     }
 }
 
+/// What a slot asks of each scalar value, read once per class and slot.
+struct SlotCheck<'s> {
+    /// The range a value must meet and what it admits: the slot's own,
+    /// beside any union, which binds as well unless it is the default range.
+    binding: Option<(&'s str, Admits<'s>)>,
+    /// The slot's own pattern, compiled; `None` where it does not compile.
+    pattern: Option<(Option<Regex>, &'s str)>,
+    union: Option<UnionCheck<'s>>,
+    /// Every pattern the slot and its branches state that does not compile.
+    invalid_patterns: Vec<&'s str>,
+}
+
+impl<'s> SlotCheck<'s> {
+    fn of(slot: &'s crate::linkml::SlotDefinition, schema: &'s SchemaDefinition) -> Self {
+        let binding = crate::linkml_resolve::binding_range(slot, schema)
+            .map(|range| (range, Admits::of(range, schema)));
+        let pattern = slot.pattern.as_deref().map(|p| (Regex::new(p).ok(), p));
+        let union = UnionCheck::of(slot, schema);
+        let mut invalid_patterns: Vec<&str> = pattern
+            .iter()
+            .filter(|(re, _)| re.is_none())
+            .map(|(_, p)| *p)
+            .collect();
+        if let Some(union) = &union {
+            union.invalid_patterns(&mut invalid_patterns);
+        }
+        Self {
+            binding,
+            pattern,
+            union,
+            invalid_patterns,
+        }
+    }
+}
+
+/// A slot's `any_of` as LinkML's validator reads it: a value meets the
+/// union when one branch accepts it, which means the branch's range admits
+/// it, it meets the branch's facets, and one of the branch's own `any_of`
+/// accepts it when the branch has one.
+struct UnionCheck<'s> {
+    branches: Vec<UnionBranch<'s>>,
+}
+
+struct UnionBranch<'s> {
+    range: Option<&'s str>,
+    admits: Admits<'s>,
+    /// The branch's facets, less a pattern that does not compile, which
+    /// is reported once as the schema's fault ([`UnionCheck::invalid_patterns`]).
+    facets: ValueFacets,
+    invalid_pattern: Option<&'s str>,
+    within: UnionCheck<'s>,
+    description: String,
+}
+
+/// What a branch's range admits of a scalar.
+enum Admits<'s> {
+    /// No range, or one that resolves to nothing to check against: an
+    /// unresolvable name is the dangling diagnostic's, never a typing guess.
+    Anything,
+    /// A value of the primitive's kind: a primitive range, or a class
+    /// cited by an identifier of that primitive.
+    Kind(&'static str),
+    /// A string the enum permits.
+    Enum(&'s crate::linkml::EnumDefinition),
+    /// No scalar: a class with no identifier to cite it by.
+    Nothing,
+}
+
+impl<'s> UnionCheck<'s> {
+    /// `None` for a slot with no `any_of`.
+    fn of(slot: &'s crate::linkml::SlotDefinition, schema: &'s SchemaDefinition) -> Option<Self> {
+        (!slot.any_of.is_empty()).then(|| Self::over(&slot.any_of, schema))
+    }
+
+    fn over(branches: &'s [crate::linkml::SlotDefinition], schema: &'s SchemaDefinition) -> Self {
+        Self {
+            branches: branches
+                .iter()
+                .map(|branch| UnionBranch::of(branch, schema))
+                .collect(),
+        }
+    }
+
+    /// What `scalar` breaks: no branch admits its kind, or one does and no
+    /// branch accepts it once the facets apply. `here` names the record's
+    /// class and slot.
+    fn violation(
+        &self,
+        scalar: &ScalarValue,
+        here: impl FnOnce() -> (String, String),
+    ) -> Option<ViolationKind> {
+        if self.accepts(scalar) {
+            return None;
+        }
+        let (class, slot) = here();
+        Some(if self.admits_kind(scalar) {
+            ViolationKind::ValueOutsideUnion {
+                class,
+                slot,
+                value: scalar.clone(),
+                branches: self
+                    .branches
+                    .iter()
+                    .map(|b| b.description.clone())
+                    .collect(),
+            }
+        } else {
+            let mut leaves = Vec::new();
+            self.leaves(&mut leaves);
+            ViolationKind::ScalarKindOutsideRange {
+                class,
+                slot,
+                value: scalar.clone(),
+                ranges: leaves
+                    .iter()
+                    .filter_map(|b| b.range.map(str::to_string))
+                    .collect(),
+                primitives: leaves
+                    .iter()
+                    .filter_map(|b| b.admits.primitive().map(String::from))
+                    .collect(),
+            }
+        })
+    }
+
+    /// The branches that name a range, a branch's own `any_of` after it.
+    fn leaves<'a>(&'a self, into: &mut Vec<&'a UnionBranch<'s>>) {
+        for branch in &self.branches {
+            if branch.range.is_some() {
+                into.push(branch);
+            }
+            branch.within.leaves(into);
+        }
+    }
+
+    /// The branch patterns that do not compile, a branch's own `any_of`'s
+    /// after its own.
+    fn invalid_patterns(&self, into: &mut Vec<&'s str>) {
+        for branch in &self.branches {
+            if let Some(pattern) = branch.invalid_pattern
+                && !into.contains(&pattern)
+            {
+                into.push(pattern);
+            }
+            branch.within.invalid_patterns(into);
+        }
+    }
+
+    /// Whether some branch's range admits `scalar`'s kind, whatever its
+    /// facets and enum values say.
+    fn admits_kind(&self, scalar: &ScalarValue) -> bool {
+        self.branches.is_empty()
+            || self.branches.iter().any(|branch| {
+                branch.admits.admits_kind(scalar) && branch.within.admits_kind(scalar)
+            })
+    }
+
+    fn accepts(&self, scalar: &ScalarValue) -> bool {
+        self.branches.is_empty()
+            || self.branches.iter().any(|branch| {
+                branch.admits.permits(scalar)
+                    && branch.facets.meets(scalar)
+                    && branch.within.accepts(scalar)
+            })
+    }
+}
+
+impl<'s> UnionBranch<'s> {
+    fn of(branch: &'s crate::linkml::SlotDefinition, schema: &'s SchemaDefinition) -> Self {
+        let range = branch.range.as_deref();
+        let within = UnionCheck::over(&branch.any_of, schema);
+        let mut parts: Vec<String> = range.map(|r| format!("`{r}`")).into_iter().collect();
+        if let Some(min) = branch.minimum_value {
+            parts.push(format!("from {min}"));
+        }
+        if let Some(max) = branch.maximum_value {
+            parts.push(format!("to {max}"));
+        }
+        if let Some(pattern) = &branch.pattern {
+            parts.push(format!("matching `{pattern}`"));
+        }
+        if !within.branches.is_empty() {
+            let inner: Vec<_> = within
+                .branches
+                .iter()
+                .map(|b| b.description.as_str())
+                .collect();
+            parts.push(format!("one of ({})", inner.join(", ")));
+        }
+        let mut facets = ValueFacets::of(branch);
+        let invalid_pattern = if facets.drop_invalid_pattern() {
+            branch.pattern.as_deref()
+        } else {
+            None
+        };
+        Self {
+            range,
+            admits: range.map_or(Admits::Anything, |range| Admits::of(range, schema)),
+            facets,
+            invalid_pattern,
+            within,
+            description: if parts.is_empty() {
+                "any value".to_string()
+            } else {
+                parts.join(" ")
+            },
+        }
+    }
+}
+
+impl<'s> Admits<'s> {
+    fn of(range: &'s str, schema: &'s SchemaDefinition) -> Self {
+        if let Some(enum_def) = schema.enums.get(range) {
+            return Self::Enum(enum_def);
+        }
+        let Some(class) = schema.classes.get(range) else {
+            return crate::primitives::effective_primitive(schema, range)
+                .map_or(Self::Anything, Self::Kind);
+        };
+        // A class is cited by its identifier, as LinkML's validator reads a
+        // string there: whether it names a record is the reference check's.
+        match crate::linkml_resolve::cited_by_range(class, schema) {
+            None => Self::Nothing,
+            Some(cited) => crate::primitives::effective_primitive(schema, &cited)
+                .map_or(Self::Anything, Self::Kind),
+        }
+    }
+
+    /// The primitive kind the range demands, where it demands one.
+    fn primitive(&self) -> Option<&'static str> {
+        match self {
+            Self::Kind(primitive) => Some(primitive),
+            Self::Enum(_) => Some("string"),
+            Self::Anything | Self::Nothing => None,
+        }
+    }
+
+    /// Whether the range admits `scalar`'s kind, whatever an enum permits.
+    fn admits_kind(&self, scalar: &ScalarValue) -> bool {
+        match self {
+            Self::Anything => true,
+            Self::Nothing => false,
+            Self::Kind(_) | Self::Enum(_) => self
+                .primitive()
+                .is_some_and(|primitive| kind_matches(primitive, scalar)),
+        }
+    }
+
+    /// Whether the range admits `scalar`: its kind, and for an enum one of
+    /// its values.
+    fn permits(&self, scalar: &ScalarValue) -> bool {
+        self.admits_kind(scalar)
+            && match self {
+                Self::Enum(enum_def) => enum_permits(enum_def, scalar),
+                _ => true,
+            }
+    }
+}
+
 /// A slot's `pattern` and value bounds, read once to check many values.
 #[derive(Debug, Clone)]
 pub struct ValueFacets {
@@ -1449,6 +1725,16 @@ impl ValueFacets {
             maximum: slot.maximum_value,
             pattern: slot.pattern.as_deref().map(|p| Regex::new(p).ok()),
         }
+    }
+
+    /// Leave out a pattern that does not compile, saying whether there was
+    /// one: a caller that reports the schema's fault checks the rest.
+    pub(crate) fn drop_invalid_pattern(&mut self) -> bool {
+        let invalid = matches!(self.pattern, Some(None));
+        if invalid {
+            self.pattern = None;
+        }
+        invalid
     }
 
     /// Whether `scalar` meets the facets: a pattern applies to a string
@@ -1717,6 +2003,254 @@ pets:
             "a fractional value at an integer slot is a violation; got: {:?}",
             violations.iter().map(|v| v.to_string()).collect::<Vec<_>>()
         );
+    }
+
+    const UNIONS: &str = "
+name: u
+id: https://example.org/u
+default_range: string
+enums:
+  Grade: {permissible_values: {good: {}}}
+  Mood: {permissible_values: {calm: {}}}
+  Level: {permissible_values: {'1': {}, '2': {}}}
+slots:
+  ranged: {range: integer}
+  unioned: {any_of: [{range: integer}, {range: string}]}
+  filled: {}
+  narrowed: {any_of: [{range: integer}, {range: string}]}
+classes:
+  Crate:
+    attributes:
+      id: {identifier: true}
+  Bin:
+    attributes:
+      id: {identifier: true, any_of: [{range: integer}]}
+  Parcel:
+    attributes:
+      bounded:
+        any_of:
+          - {range: integer, minimum_value: 1, maximum_value: 9}
+          - {range: string, pattern: '^x'}
+      shaped: {any_of: [{pattern: '^a'}, {pattern: '^b'}]}
+      nested:
+        any_of:
+          - any_of: [{range: integer, maximum_value: 9}, {range: date}]
+          - {range: boolean}
+      mixed: {any_of: [{range: Crate}, {range: integer}, {range: Grade}]}
+      graded: {any_of: [{range: Grade}, {range: Mood}]}
+      capped: {maximum_value: 100, any_of: [{range: integer}, {range: string}]}
+      clamped: {maximum_value: 100, any_of: [{range: integer, maximum_value: 9}]}
+      coded: {any_of: [{range: string, pattern: '^(x'}]}
+      recoded: {pattern: '^(x', any_of: [{range: string, pattern: '^(x'}]}
+      level: {range: Level}
+      leveled: {any_of: [{range: Level}, {range: integer, minimum_value: 10}]}
+      where: {any_of: [{range: Bin}, {range: boolean}]}
+      boxed: {range: Crate, any_of: [{range: integer}, {range: string}]}
+  Narrow:
+    slots: [ranged, unioned, filled, narrowed]
+    slot_usage:
+      ranged: {any_of: [{range: boolean}, {range: string}]}
+      unioned: {range: string}
+      filled: {any_of: [{range: integer}, {range: boolean}]}
+      narrowed: {range: integer}
+";
+
+    fn unions() -> SchemaDefinition {
+        let mut schema: SchemaDefinition = serde_norway::from_str(UNIONS).expect("parse schema");
+        crate::linkml_resolve::materialize_default_range(&mut schema);
+        schema
+    }
+
+    /// The verdicts `conformance/probe_property_shapes.py` records from
+    /// LinkML's validator, one value at a union slot each.
+    #[test]
+    fn a_value_at_a_union_meets_verify_exactly_where_linkml_accepts_it() {
+        let unions = unions();
+        let load = |yaml: &str| {
+            let mut schema: SchemaDefinition = serde_norway::from_str(yaml).expect("parse schema");
+            crate::linkml_resolve::materialize_default_range(&mut schema);
+            schema
+        };
+        let defaulted = load(
+            "
+name: d
+id: https://example.org/d
+default_range: integer
+classes:
+  Thing:
+    attributes:
+      restated: {range: integer, any_of: [{range: boolean}, {range: string}]}
+      stated: {range: string, any_of: [{range: boolean}, {range: integer}]}
+",
+        );
+        let mut wrong = Vec::new();
+        for (schema, class, slot, value, valid) in [
+            (&unions, "Parcel", "bounded", "5", true),
+            (&unions, "Parcel", "bounded", "50", false),
+            (&unions, "Parcel", "bounded", "x1", true),
+            (&unions, "Parcel", "bounded", "y1", false),
+            (&unions, "Parcel", "shaped", "a1", true),
+            (&unions, "Parcel", "shaped", "c3", false),
+            (&unions, "Parcel", "nested", "5", true),
+            (&unions, "Parcel", "nested", "50", false),
+            (&unions, "Parcel", "nested", "'2024-01-02'", true),
+            (&unions, "Parcel", "nested", "true", true),
+            (&unions, "Parcel", "nested", "4.5", false),
+            // LinkML rejects it: `verify` checks a date's kind and not its
+            // lexical form, at a branch as at any slot.
+            (&unions, "Parcel", "nested", "abc", true),
+            (&unions, "Parcel", "mixed", "c9", true),
+            (&unions, "Parcel", "mixed", "4.5", false),
+            (&unions, "Parcel", "mixed", "true", false),
+            (&unions, "Parcel", "mixed", "good", true),
+            (&unions, "Parcel", "capped", "abc", true),
+            (&unions, "Parcel", "capped", "500", false),
+            (&unions, "Parcel", "level", "2", false),
+            (&unions, "Parcel", "level", "'2'", true),
+            (&unions, "Parcel", "leveled", "2", false),
+            (&unions, "Parcel", "leveled", "'2'", true),
+            (&unions, "Parcel", "leveled", "12", true),
+            // A class is cited by a string: LinkML reads the identifier's
+            // own `any_of` no deeper than its range.
+            (&unions, "Parcel", "where", "42", false),
+            (&unions, "Parcel", "where", "b1", true),
+            (&unions, "Parcel", "boxed", "42", false),
+            (&unions, "Parcel", "boxed", "c1", true),
+            (&unions, "Narrow", "ranged", "4", false),
+            (&unions, "Narrow", "ranged", "abc", false),
+            (&unions, "Narrow", "unioned", "4", true),
+            (&unions, "Narrow", "filled", "4", true),
+            (&unions, "Narrow", "filled", "abc", false),
+            (&unions, "Narrow", "narrowed", "4", true),
+            (&unions, "Narrow", "narrowed", "abc", false),
+            (&defaulted, "Thing", "restated", "4", false),
+            (&defaulted, "Thing", "restated", "abc", true),
+            (&defaulted, "Thing", "stated", "4", false),
+            (&defaulted, "Thing", "stated", "abc", false),
+        ] {
+            let found = validate_record(schema, class, &data(&format!("{slot}: {value}")))
+                .expect("the class is declared");
+            if found.is_empty() != valid {
+                wrong.push(format!(
+                    "{class}.{slot} = {value}: {:?}",
+                    found.iter().map(|v| v.to_string()).collect::<Vec<_>>()
+                ));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "verify takes a union value exactly where LinkML's validator does; wrong:\n{}",
+            wrong.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_value_outside_a_union_is_reported_once_naming_the_branches_it_missed() {
+        let unions = unions();
+        let text = |s: &str| ScalarValue::String(s.to_string());
+        let outside = |slot: &str, value: ScalarValue, branches: &[&str]| {
+            vec![ViolationKind::ValueOutsideUnion {
+                class: "Parcel".to_string(),
+                slot: slot.to_string(),
+                value,
+                branches: branches.iter().map(|b| b.to_string()).collect(),
+            }]
+        };
+        for (record, expected) in [
+            (
+                "bounded: 50",
+                outside(
+                    "bounded",
+                    ScalarValue::Integer(50),
+                    &["`integer` from 1 to 9", "`string` matching `^x`"],
+                ),
+            ),
+            (
+                "nested: 50",
+                outside(
+                    "nested",
+                    ScalarValue::Integer(50),
+                    &["one of (`integer` to 9, `date`)", "`boolean`"],
+                ),
+            ),
+            (
+                "shaped: c3",
+                outside("shaped", text("c3"), &["matching `^a`", "matching `^b`"]),
+            ),
+            (
+                "graded: bogus",
+                outside("graded", text("bogus"), &["`Grade`", "`Mood`"]),
+            ),
+            // The slot's own bound fails too; one problem yields one report.
+            (
+                "clamped: 500",
+                outside("clamped", ScalarValue::Integer(500), &["`integer` to 9"]),
+            ),
+            (
+                "leveled: 2",
+                outside(
+                    "leveled",
+                    ScalarValue::Integer(2),
+                    &["`Level`", "`integer` from 10"],
+                ),
+            ),
+            (
+                "level: 2",
+                vec![ViolationKind::ScalarKindOutsideRange {
+                    class: "Parcel".to_string(),
+                    slot: "level".to_string(),
+                    value: ScalarValue::Integer(2),
+                    ranges: vec!["Level".to_string()],
+                    primitives: vec!["string".to_string()],
+                }],
+            ),
+            (
+                "boxed: 42",
+                vec![ViolationKind::ScalarKindOutsideRange {
+                    class: "Parcel".to_string(),
+                    slot: "boxed".to_string(),
+                    value: ScalarValue::Integer(42),
+                    ranges: vec!["Crate".to_string()],
+                    primitives: vec!["string".to_string()],
+                }],
+            ),
+            (
+                "nested: 4.5",
+                vec![ViolationKind::ScalarKindOutsideRange {
+                    class: "Parcel".to_string(),
+                    slot: "nested".to_string(),
+                    value: ScalarValue::Float(4.5),
+                    ranges: ["integer", "date", "boolean"].map(String::from).to_vec(),
+                    primitives: ["integer", "date", "boolean"].map(String::from).to_vec(),
+                }],
+            ),
+            (
+                "coded: x1",
+                vec![ViolationKind::InvalidPattern {
+                    class: "Parcel".to_string(),
+                    slot: "coded".to_string(),
+                    pattern: "^(x".to_string(),
+                }],
+            ),
+            (
+                "recoded: x1",
+                vec![ViolationKind::InvalidPattern {
+                    class: "Parcel".to_string(),
+                    slot: "recoded".to_string(),
+                    pattern: "^(x".to_string(),
+                }],
+            ),
+        ] {
+            let found =
+                validate_record(&unions, "Parcel", &data(record)).expect("the class is declared");
+            assert_eq!(
+                found.into_iter().map(|v| v.kind).collect::<Vec<_>>(),
+                expected,
+                "{record}: a value whose kind a branch admits is outside the union, one no branch \
+                 admits is the wrong kind, and a branch pattern that does not compile is the \
+                 schema's fault"
+            );
+        }
     }
 
     /// A union of scalar ranges is kind-checked against every branch: a
@@ -4392,6 +4926,15 @@ classes:
                     primitives: vec!["integer".to_string()],
                 },
                 "conformance/scalar-kind-outside-range",
+            ),
+            (
+                ViolationKind::ValueOutsideUnion {
+                    class: class(),
+                    slot: slot(),
+                    value: text("ten"),
+                    branches: vec!["`string` matching `^x`".to_string()],
+                },
+                "conformance/value-outside-union",
             ),
             (
                 ViolationKind::NotAPermissibleValue {

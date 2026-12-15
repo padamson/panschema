@@ -1255,15 +1255,7 @@ fn literal_range<'a>(
     if !cited {
         return None;
     }
-    let slots = crate::linkml_resolve::resolve_effective_slots(class, schema);
-    let (_, identifier) = crate::linkml_resolve::record_id_slot(&slots)?;
-    Some(
-        identifier
-            .range
-            .clone()
-            .unwrap_or_else(|| "string".to_string())
-            .into(),
-    )
+    crate::linkml_resolve::cited_by_range(class, schema).map(Into::into)
 }
 
 /// Build a SHACL shapes graph from the LinkML IR: each class is its own

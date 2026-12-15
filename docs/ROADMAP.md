@@ -188,7 +188,7 @@ Input → Reader → LinkML IR → [Filters] → Writer → Output
 | 58 | [Structural Nodes as Blank Nodes](features/58-structural-nodes-as-blank-nodes.md) | OWL and SHACL write list cells, a union's range, property shapes, and rule shapes as blank nodes, so the schema's namespace names only its own terms | **Complete; ships in the next release** |
 | 59 | [Classes as Their Own Node Shapes](features/59-classes-as-their-own-node-shapes.md) | Each class's SHACL node shape is the class IRI, as `gen-shacl` writes it, so the shapes mint no IRI of their own | **Complete; ships in the next release** |
 | 60 | [Closed Node Shapes](features/60-closed-node-shapes.md) | Concrete classes' shapes are closed as `gen-shacl` closes them, and records' RDF carries no `rdfs:label`, so panschema's records pass its shapes | **Complete; ships in the next release** |
-| 62 | [Property Shapes That Match `verify`](features/62-property-shapes-that-match-verify.md) | SHACL property shapes bound a single-valued slot with `sh:maxCount 1`, apply a rule triggered by an enum value, and constrain an `any_of` union | **Complete; ships in the next release** |
+| 62 | [Property Shapes That Match `verify`](features/62-property-shapes-that-match-verify.md) | SHACL property shapes bound a single-valued slot with `sh:maxCount 1`, apply a rule triggered by an enum value, and constrain an `any_of` union; `verify` checks a union as the shapes do | **In progress** (slices 1–3 complete) |
 
 ## Delivery Approach
 
