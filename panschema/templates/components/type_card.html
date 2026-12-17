@@ -44,6 +44,13 @@
             <dd><code class="mono pattern-value" title="{{ pat }}">{{ pat }}</code></dd>
         </div>
 {%- endif %}
+{%- if let Some(b) = bounds %}
+        <div class="detail-row">
+            <dt>Bounds</dt>
+            <dd>{{ b }}</dd>
+        </div>
+{%- endif %}
+{%- include "components/mappings_row.html" %}
 {%- if !aliases.is_empty() %}
         <div class="detail-row">
             <dt>Aliases</dt>

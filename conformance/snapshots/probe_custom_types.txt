@@ -24,6 +24,8 @@ gen-owl: each slot's kind and range
   stamp: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
   root: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
   port: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  either: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  measure: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
   datatype restrictions: [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "1"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "20"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:minInclusive "0"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^1" ] ); rdf:type rdfs:Datatype ]
 gen-owl --no-type-objects --no-metaclasses: each type
   Zip: owl:equivalentClass [ owl:intersectionOf ( xsd:string xsd:string [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^[0-9]{5}$" ] ); rdf:type rdfs:Datatype ] ) ]; rdf:type rdfs:Datatype
@@ -51,10 +53,14 @@ gen-owl --no-type-objects --no-metaclasses: each slot's kind and range
   stamp: owl:DatatypeProperty; range none
   root: owl:DatatypeProperty; range none
   port: owl:DatatypeProperty; range none
+  either: owl:DatatypeProperty; range none
+  measure: owl:DatatypeProperty; range none
   datatype restrictions: [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "1"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "10"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "20"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "20"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:minInclusive "0"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:minInclusive "1"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:minInclusive "1"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^1" ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^9" ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^[0-9]{4}$" ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^[0-9]{5}$" ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^[0-9]{5}$" ] ); rdf:type rdfs:Datatype ]
 gen-shacl: Widget's property shapes
   ex:code: sh:datatype ex:Code; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:either: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:date; sh:nodeKind sh:Literal ] )
   ex:local: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal; sh:pattern "^9"
+  ex:measure: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:decimal; sh:nodeKind sh:Literal ] )
   ex:ones: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal; sh:pattern "^1"; sh:pattern "^[0-9]{5}$"
   ex:plain: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal; sh:pattern "^[0-9]{5}$"
   ex:port: sh:datatype xsd:integer; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal; sh:pattern "^[0-9]{4}$"
@@ -93,6 +99,11 @@ linkml.validator: one value at a typed slot
   root = 5: rejected
   port = 8080: valid
   port = 80: valid
+  either = 5: valid
+  either = 11: rejected
+  either = "2024-01-01": valid
+  measure = 5: valid
+  measure = 11: valid
 linkml.validator: a union branch naming a type, with a union of its own
   nested = "91234": valid
   nested = "9abc": rejected
@@ -100,9 +111,13 @@ linkml.validator: a union branch naming a type, with a union of its own
   nested_plain = "91234": valid
   nested_plain = "9abc": rejected
   nested_plain = "51234": rejected
+  nested_kind = "12345": valid
+  nested_kind = 12345: valid
 linkml-convert: the record ex:w1
   ex:code "c-1"^^ex:Code
+  ex:either "5"^^xsd:integer
   ex:local "91234"
+  ex:measure "11"^^xsd:integer
   ex:ones "12345"
   ex:plain "12345"
   ex:port "8080"^^xsd:integer

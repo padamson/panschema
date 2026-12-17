@@ -278,19 +278,6 @@ pub fn effective_primitive(
     }
 }
 
-/// The pattern a value under `range` meets by its type, after the name of
-/// the type that states it: the nearest one up the type's `typeof` chain,
-/// as LinkML's validator reads it (`conformance/probe_custom_types.py`).
-/// `None` for a built-in.
-pub fn type_pattern<'a>(
-    schema: &'a crate::linkml::SchemaDefinition,
-    range: &str,
-) -> Option<(&'a str, &'a str)> {
-    type_chain(schema, range)
-        .into_iter()
-        .find_map(|(name, type_def)| Some((name, type_def.pattern.as_deref()?)))
-}
-
 /// How a value under a range is written as a typed literal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiteralType {
@@ -660,18 +647,6 @@ types:
                 literal.map(|(primitive, local)| (primitive, format!("{XSD_NS}{local}"))),
                 "`{range}` takes the nearest `uri` naming an XSD datatype a value can be \
                  checked against, else its primitive's, and nothing where it reaches no primitive"
-            );
-        }
-        for (range, pattern) in [
-            ("Count", Some(("Count", "^c"))),
-            ("Short", Some(("Count", "^c"))),
-            ("Tally", Some(("Tally", "^t"))),
-            ("string", None),
-        ] {
-            assert_eq!(
-                type_pattern(&schema, range),
-                pattern,
-                "nearest pattern at `{range}`, after the type stating it"
             );
         }
         assert_eq!(

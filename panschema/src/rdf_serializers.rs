@@ -1579,24 +1579,36 @@ impl<'a> PropertyConstraints<'a> {
             // A single-valued slot holds at most one value, as `gen-shacl`
             // bounds it.
             max_cardinality: cardinality.max.or(single_valued.then_some(1)),
-            pattern: crate::linkml_resolve::slot_pattern(slot, schema).map(|stated| stated.pattern),
-            ..Self::from_branch(slot, schema)
+            ..Self::from_branch(
+                slot,
+                crate::linkml_resolve::slot_facets(slot, schema),
+                schema,
+            )
         }
     }
 
     /// A slot's value constraints apart from its count, or one branch of
     /// its `any_of`, whose range and facets LinkML binds per branch.
-    fn from_branch(branch: &'a SlotDefinition, schema: &'a SchemaDefinition) -> Self {
+    fn from_branch(
+        branch: &'a SlotDefinition,
+        facets: crate::linkml_resolve::StatedFacets<'a>,
+        schema: &'a SchemaDefinition,
+    ) -> Self {
         Self {
-            range: branch.range.as_deref(),
-            pattern: crate::linkml_resolve::branch_pattern(branch, schema)
-                .map(|stated| stated.pattern),
-            min_value: branch.minimum_value,
-            max_value: branch.maximum_value,
+            range: crate::linkml_resolve::binding_range(branch, schema),
+            pattern: facets.pattern.map(|stated| stated.value),
+            min_value: facets.bounds().0,
+            max_value: facets.bounds().1,
             any_of: branch
                 .any_of
                 .iter()
-                .map(|branch| Self::from_branch(branch, schema))
+                .map(|branch| {
+                    Self::from_branch(
+                        branch,
+                        crate::linkml_resolve::branch_facets(branch, schema),
+                        schema,
+                    )
+                })
                 .collect(),
             close_enum_range: true,
             ..Default::default()
@@ -5194,6 +5206,8 @@ types:
   Moment: {typeof: string, uri: xsd:dateTime}
   Port: {typeof: integer, pattern: '^[0-9]{4}$'}
   Stamp: {typeof: string}
+  Small: {typeof: integer, minimum_value: 1, maximum_value: 10}
+  Wider: {typeof: Small, maximum_value: 20}
 classes:
   Box:
     tree_root: true
@@ -5215,12 +5229,17 @@ classes:
       port: {range: Port}
       gated: {range: integer, any_of: [{pattern: '^9'}, {pattern: '^1'}]}
       dated: {any_of: [{range: Stamp, any_of: [{range: decimal}, {range: date}]}]}
+      small: {range: Small}
+      wider: {range: Wider}
+      raised: {range: Small, maximum_value: 20}
+      either: {any_of: [{range: Small}, {range: date}]}
+      measure: {any_of: [{range: Small}, {range: decimal}]}
 ",
         "widgets:
   - {id: w1, zip: '12345', local: '91234', plain: '12345', tally: 5, code: c-1, ones: '12345',
      count: 3, year: 2024, ratio: 0.5, moment: '2024-01-01T00:00:00', port: 80,
-     dated: '2024-01-01'}
-  - {id: w2, tally: -1, moment: tomorrow}
+     dated: '2024-01-01', measure: 5}
+  - {id: w2, tally: -1, moment: tomorrow, measure: 11}
 ",
     );
 
@@ -5265,14 +5284,19 @@ classes:
                 format!("code {xsd}string -"),
                 format!("count {xsd}nonNegativeInteger -"),
                 "dated - -".to_string(),
+                "either - -".to_string(),
                 format!("gated {xsd}integer -"),
                 format!("local {xsd}string ^9"),
+                "measure - -".to_string(),
                 format!("moment {xsd}dateTime -"),
                 format!("ones {xsd}string ^1"),
                 format!("plain {xsd}string ^[0-9]{{5}}$"),
                 format!("port {xsd}integer -"),
+                format!("raised {xsd}integer -"),
                 format!("ratio {xsd}double -"),
+                format!("small {xsd}integer -"),
                 format!("tally {xsd}nonNegativeInteger -"),
+                format!("wider {xsd}integer -"),
                 format!("year {xsd}integer -"),
                 format!("zip {xsd}string ^[0-9]{{5}}$"),
             ],
@@ -5320,6 +5344,7 @@ classes:
       id: {identifier: true, range: string}
       zip: {}
       beside_union: {any_of: [{range: string}, {range: integer}]}
+      nested_kind: {any_of: [{range: Zip, any_of: [{range: integer}, {range: string}]}]}
     slot_usage:
       beside_union: {range: Zip}
 ",
@@ -5333,6 +5358,53 @@ classes:
         assert!(
             !states_a_pattern(&shapes, "beside_union"),
             "a default range restated beside a union brings no pattern of its type"
+        );
+        assert!(
+            states_a_pattern(&shapes, "nested_kind")
+                && !oracle::ask(
+                    &shapes,
+                    &format!(
+                        "ASK {{ ?s <{SH_NS}path> <{t}nested_kind> . \
+                         ?s <{SH_NS}or>/<{RDF_NS}rest>*/<{RDF_NS}first> ?m . \
+                         ?m <{SH_NS}datatype> ?d }}"
+                    ),
+                ),
+            "a branch naming the default range beside its own union takes the type's \
+             pattern but not its datatype"
+        );
+    }
+
+    #[test]
+    fn a_custom_type_s_bounds_are_stated_unless_a_nearer_one_replaces_them() {
+        let (schema, _) = abox(CUSTOM_TYPES.0, "{}");
+        let shapes = oracle::load(oxigraph::io::RdfFormat::Turtle, &shapes_turtle(&schema));
+        let t = "https://example.org/t/";
+        let xsd = XSD_NS;
+        assert_eq!(
+            oracle::select(
+                &shapes,
+                &format!(
+                    "SELECT ?v WHERE {{ <{t}Widget> <{SH_NS}property> ?s . ?s <{SH_NS}path> ?p . \
+                     ?s (<{SH_NS}or>/<{RDF_NS}rest>*/<{RDF_NS}first>)* ?m . \
+                     OPTIONAL {{ ?m <{SH_NS}minInclusive> ?lo }} \
+                     OPTIONAL {{ ?m <{SH_NS}maxInclusive> ?hi }} \
+                     FILTER(BOUND(?lo) || BOUND(?hi)) \
+                     BIND(CONCAT(STRAFTER(STR(?p), \"{t}\"), \" \", \
+                          IF(?m = ?s, \"shape\", \"member\"), \" \", \
+                          COALESCE(STR(<{xsd}integer>(?lo)), \"-\"), \" \", \
+                          COALESCE(STR(<{xsd}integer>(?hi)), \"-\")) AS ?v) }}"
+                )
+            ),
+            [
+                "either member 1 10",
+                "measure member 1 10",
+                "raised shape 1 20",
+                "ratio shape 0 1",
+                "small shape 1 10",
+                "wider shape 1 20",
+            ],
+            "a slot's shape, or the member of its union naming the type, states each \
+             bound the nearest declaration states: the slot's, then each type up the chain"
         );
     }
 
@@ -5348,6 +5420,7 @@ classes:
                 format!("count>\t\"3\"^^<{xsd}nonNegativeInteger>\t."),
                 "dated>\t\"2024-01-01\"\t.".to_string(),
                 "local>\t\"91234\"\t.".to_string(),
+                format!("measure>\t\"5\"^^<{xsd}integer>\t."),
                 format!("moment>\t\"2024-01-01T00:00:00\"^^<{xsd}dateTime>\t."),
                 "ones>\t\"12345\"\t.".to_string(),
                 "plain>\t\"12345\"\t.".to_string(),
@@ -5362,10 +5435,12 @@ classes:
         assert_eq!(
             custom_typed_literals(&graph, "w2"),
             [
+                format!("measure>\t\"11\"^^<{xsd}decimal>\t."),
                 "moment>\t\"tomorrow\"\t.".to_string(),
                 format!("tally>\t\"-1\"^^<{xsd}integer>\t."),
             ],
-            "a value the stated datatype cannot hold stays as authored"
+            "a value the stated datatype cannot hold stays as authored, and a union \
+             value takes the first branch whose type's bounds it meets"
         );
     }
 }

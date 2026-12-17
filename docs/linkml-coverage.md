@@ -62,7 +62,7 @@ slot, enum, type, and permissible-value alike. panschema models only a few:
 | `description` | ● | ● | ● | ● | ● | ✗ | markdown + `[[xref]]` in HTML; tooltip in graph; `rdfs:comment`; doc-comment; not emitted as `COMMENT ON` |
 | `annotations` | ● | ◐ | ◐ | ◐ | ○ | ✗ | tag→value map, values of any shape (LinkML 1.6+); compact, expanded-map, and list spellings all load, validated as the reference implementation reads them (structured values under `value:`; foreign body keys and contradicting tags refused); bare scalars read lexically as strings; `panschema:*` keys consumed (label, individuals, owl_property_type), all string-valued, plus the six schema-declared slot semantics `asserts_absence` (narrowed by a connecting class with `via_slot`, and by the joining record's values with `narrowed_by`), `asserts_empty`, `asserts_value`, `bounds_count_of`, `expand_against`, and `records_version_of` (structured values, read by the loader and enforced by the strict gate); a value panschema does not read is preserved but projected nowhere; nested annotations on an annotation warn and drop |
 | `title` | ◐ | ● | ◐ | ● | ✗ | ✗ | modeled on schema only; `rdfs:label` on the ontology |
-| `exact_mappings` `close_mappings` `related_mappings` `narrow_mappings` `broad_mappings` | ● | ● | ○ | ● | ○ | ✗ | modeled on class + slot; HTML "Mappings" row; RDF `skos:*Match` (round-trips: OWL reader reads them back); graph/Rust/postgres ignore |
+| `exact_mappings` `close_mappings` `related_mappings` `narrow_mappings` `broad_mappings` | ● | ● | ○ | ● | ○ | ✗ | modeled on class + slot + type (a type's in HTML only, until the OWL declares types); HTML "Mappings" row; RDF `skos:*Match` (round-trips: OWL reader reads them back); graph/Rust/postgres ignore |
 | `deprecated` | ● | ● | — | ● | — | ✗ | modeled on schema/class/slot/enum/type; HTML "Deprecated" badge + note; `owl:deprecated true` on class/slot IRI (round-trips as a boolean — OWL reader reads it back into the flag; the note text is RDF-lossy); graph/Rust/postgres ignore |
 | `aliases` `see_also` | ● | ● | — | ● | — | ✗ | modeled on schema/class/slot/enum/type; HTML "Aliases" row + "See also" CURIE-expanded links; RDF `skos:altLabel` + `rdfs:seeAlso` on class/slot IRI (round-trips: OWL reader reads them back); graph/Rust/postgres ignore |
 | `examples` | ● | ● | — | n/a | — | ✗ | modeled on schema/class/slot/enum/type; HTML "Examples" section listing each `value`, or `object` as YAML, + optional `description`; no standard RDF predicate; graph/Rust/postgres ignore |
@@ -169,13 +169,15 @@ The HTML **Types** section ([feature 02 slice 18](features/02-core-ontology-docu
 renders a type card per type; the graph hover reuses it. A slot ranged on
 a custom type takes the type's datatype (the nearest `uri` up its
 `typeof` chain that names an XSD datatype, else its base primitive's) in
-the SHACL shapes and the records' literals, and its nearest `pattern`
-(the slot's own first) in `verify`, the shapes, and JSON Schema, all
-read through the model
-([feature 63](features/63-custom-types-in-rdf-and-verify.md)). A `uri`
-outside XSD types no literal, where `linkml-convert` writes one. The OWL
-declares no type yet, and the Postgres writer takes only the base
-primitive, with no `CHECK` for the type's pattern.
+the SHACL shapes and the records' literals, and its nearest `pattern`,
+`minimum_value`, and `maximum_value` (the slot's own first, each read on
+its own) in `verify`, the shapes, and JSON Schema, all read through the
+model ([feature 63](features/63-custom-types-in-rdf-and-verify.md)). A
+`uri` outside XSD types no literal, where `linkml-convert` writes one. The
+OWL declares no type yet, and the Postgres writer takes only the base
+primitive, with no `CHECK` for the type's pattern or bounds. A key on a
+type that panschema does not model is reported, as one on a class is,
+and fails `--strict`.
 
 | Metaslot | IR | HTML | Graph | RDF | Rust | Postgres | Notes |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|---|
@@ -184,7 +186,9 @@ primitive, with no `CHECK` for the type's pattern.
 | `typeof` | ● | ● | ● | ◐ | ○ | ✗ | "Type of" row; `type_of` edge in graph; SHACL and the records read the chain's base and datatype |
 | `uri` | ● | ● | ● | ◐ | ○ | ✗ | card URI row; node URI; the nearest one up the chain that names an XSD datatype is a typed slot's `sh:datatype` and its records' literal datatype, and one outside XSD is neither |
 | `pattern` | ● | ● | ○ | ◐ | ○ | ✗ | card Pattern row; the nearest one binds a typed slot's text values in `verify` and its `sh:pattern`, unless the slot states its own |
-| `base` `repr` `type_uri` `minimum_value` `maximum_value` `union_of` | ✗ | — | — | — | — | — | not modeled. LinkML's validator reads a root type's `base` as its primitive; panschema reads a root type's XSD `uri` instead, and a root type with neither reaches no primitive |
+| `minimum_value` `maximum_value` | ● | ● | ○ | ◐ | ○ | ✗ | card Bounds row; the nearest of each binds a typed slot's numbers in `verify`, its `sh:minInclusive`/`sh:maxInclusive`, and JSON Schema's `minimum`/`maximum`, unless the slot states its own, which replaces the type's rather than tightening it (`conformance/probe_custom_types.py`; `gen-shacl` states neither) |
+| `exact_mappings` `close_mappings` `related_mappings` `narrow_mappings` `broad_mappings` | ● | ● | ○ | ✗ | ✗ | ✗ | card Mappings row, as on a class card; the OWL declares no type yet, so none is emitted |
+| `base` `repr` `type_uri` `union_of` | ✗ | — | — | — | — | — | not modeled, and reported as such. LinkML's validator reads a root type's `base` as its primitive; panschema reads a root type's XSD `uri` instead, and a root type with neither reaches no primitive |
 
 ---
 

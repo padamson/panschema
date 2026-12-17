@@ -113,23 +113,37 @@ literal of the XSD datatype the type states.
 
 ### Slice 2: A type's value bounds
 
-**Status:** Not Started
+**Status:** Complete
 
 **User Value:** A type's `minimum_value` and `maximum_value` bind every
 slot ranged on it, and a key panschema does not model on a type is
 reported, not dropped.
 
 **Acceptance Criteria:**
-- [ ] A type's `minimum_value` and `maximum_value` load, and `verify`
+- [x] A type's `minimum_value` and `maximum_value` load, and `verify`
       checks each at every slot ranged on the type, taking the nearest
       bound stated: `small: 0` and `small: 11` are rejected, `wider: 15`
-      taken and `wider: 0` rejected, and `raised: 15` taken.
-- [ ] The property shape states them as `sh:minInclusive` and
-      `sh:maxInclusive`, and the JSON Schema writer as `minimum` and
-      `maximum`.
-- [ ] A key on a type that panschema parses but does not model is
-      reported as one is on a class, and fails `--strict`.
-- [ ] The CHANGELOG says a type's bounds now bind.
+      taken and `wider: 0` rejected, and `raised: 15` taken. A union
+      branch ranged on the type takes its bounds too (`either: 11`
+      rejected), and a violation names the type whose bound it breaks
+      (`a_custom_type_s_bounds_bind_unless_a_nearer_one_replaces_them`).
+- [x] The property shape states them as `sh:minInclusive` and
+      `sh:maxInclusive`, at the slot's shape or at the member of its
+      `sh:or` naming the type
+      (`a_custom_type_s_bounds_are_stated_unless_a_nearer_one_replaces_them`).
+      A union value is a literal of the first branch whose type's bounds
+      it meets, so it conforms to that `sh:or`
+      (`a_custom_typed_value_is_a_literal_of_its_type_s_xsd_datatype`).
+      The JSON Schema writer states them as `minimum` and `maximum`, taking the
+      values LinkML's validator takes
+      (`a_custom_type_s_bounds_bind_unless_a_nearer_one_replaces_them`).
+- [x] A key on a type that panschema parses but does not model is
+      reported as one is on a class, and fails `--strict`. A type's
+      mappings are modeled, as a class's are, so they draw no warning
+      (`a_type_s_unmodeled_key_is_reported_and_its_bounds_and_mappings_are_not`).
+- [x] The type's card states its bounds and lists its mappings
+      (`html_writer_renders_enum_and_type_sections`).
+- [x] The CHANGELOG says a type's bounds now bind.
 
 ### Slice 3: A root type's `base`
 
@@ -223,6 +237,22 @@ its own OWL back with the type intact.
 - A `uri` may name a term that is already a class (a unit ontology's
   `ratio`). OWL 2 DL does not let one IRI be a class and a datatype, so
   slice 4 has to decide what such a type's datatype IRI is.
+- A branch naming the default range beside a union of its own binds no
+  kind, as at a slot, while its type's facets still bind: the probe
+  takes the number `12345` at such a branch naming the string type
+  `Zip`. `verify` and the shapes bound the kind there and now read the
+  branch's range as JSON Schema already did
+  (`a_custom_type_s_pattern_binds_unless_a_nearer_one_replaces_it`,
+  `a_custom_typed_slot_is_shaped_as_its_type`).
+- A union value takes the first branch whose facets it meets, its type's
+  bounds included, as feature 62 types a value by a branch's own bounds:
+  `11` under `{any_of: [{range: Small}, {range: decimal}]}` is an
+  `xsd:decimal`, where `linkml-convert` writes an `xsd:integer` that the
+  shape's `sh:or` rejects.
+- A bound is read as a number, on a type as on a slot, so a schema that
+  bounds a type or a slot with a date (`minimum_value: '2020-01-01'`)
+  does not load. LinkML allows any value there; reading a non-numeric
+  bound is its own construct.
 - Not in this feature: the Postgres writer still writes a custom-typed
   column as its base type with no `CHECK` for the type's pattern or
   bounds, and the Rust writer still writes the base type.

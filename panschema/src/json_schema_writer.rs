@@ -282,6 +282,20 @@ fn bare_value_schema(slot: &SlotDefinition, schema: &SchemaDefinition) -> Option
 /// values as a JSON `enum`, a class range as a `$ref` to its `$def`, or a
 /// scalar type with any value constraints (`pattern`, numeric bounds) applied.
 fn slot_value_schema(slot: &SlotDefinition, schema: &SchemaDefinition) -> Value {
+    value_schema(
+        slot,
+        crate::linkml_resolve::slot_facets(slot, schema),
+        schema,
+    )
+}
+
+/// [`slot_value_schema`] for a slot or a union branch, given the facets its
+/// values meet, which a slot and a branch read differently.
+fn value_schema(
+    slot: &SlotDefinition,
+    facets: crate::linkml_resolve::StatedFacets<'_>,
+    schema: &SchemaDefinition,
+) -> Value {
     // A polymorphic `any_of` range: the value must satisfy at least one branch,
     // which is JSON Schema `anyOf` over each branch's value schema. The
     // slot's own range binds beside it unless it is the default range, and
@@ -290,7 +304,13 @@ fn slot_value_schema(slot: &SlotDefinition, schema: &SchemaDefinition) -> Value 
         let branches: Vec<Value> = slot
             .any_of
             .iter()
-            .map(|branch| slot_value_schema(branch, schema))
+            .map(|branch| {
+                value_schema(
+                    branch,
+                    crate::linkml_resolve::branch_facets(branch, schema),
+                    schema,
+                )
+            })
             .collect();
         // A class there is cited by its identifier's range, as LinkML's
         // validator reads a value beside a union.
@@ -312,7 +332,7 @@ fn slot_value_schema(slot: &SlotDefinition, schema: &SchemaDefinition) -> Value 
             }
             _ => json!({ "anyOf": branches }),
         };
-        apply_value_constraints(&mut value, slot);
+        apply_value_constraints(&mut value, facets);
         return value;
     }
 
@@ -337,48 +357,44 @@ fn slot_value_schema(slot: &SlotDefinition, schema: &SchemaDefinition) -> Value 
     if schema.classes.contains_key(range) {
         return json!({ "$ref": format!("#/$defs/{range}") });
     }
-    // A custom `types:` entry resolves to its base scalar + facets; a built-in
-    // scalar maps directly. Slot-level constraints layer on top of either.
+    // A custom `types:` entry resolves to its base scalar; a built-in scalar
+    // maps directly. The facets, the slot's own or its type's, go on either.
     let mut base = if schema.types.contains_key(range) {
         resolve_type_schema(schema, range)
     } else {
         scalar_json_type(range)
     };
-    apply_value_constraints(&mut base, slot);
+    apply_value_constraints(&mut base, facets);
     base
 }
 
-/// Resolve a range naming a schema `types:` entry to a JSON Schema: the
-/// base scalar its `typeof` chain (or root `uri`) reaches, and the nearest
-/// `pattern` up that chain, as the model reads them for every output. A
-/// chain that reaches no primitive (a `typeof` cycle, a type with neither
-/// `typeof` nor a known `uri`) is a string.
+/// Resolve a range naming a schema `types:` entry to the JSON Schema of the
+/// base scalar its `typeof` chain (or root `uri`) reaches, as the model
+/// reads it for every output; its facets come from the slot's
+/// [`slot_facets`](crate::linkml_resolve::slot_facets). A chain that
+/// reaches no primitive (a `typeof` cycle, a type with neither `typeof` nor
+/// a known `uri`) is a string.
 fn resolve_type_schema(schema: &SchemaDefinition, name: &str) -> Value {
-    let mut base = crate::primitives::effective_primitive(schema, name)
-        .map_or_else(|| json!({ "type": "string" }), scalar_json_type);
-    if let Some((_, pattern)) = crate::primitives::type_pattern(schema, name)
-        && let Some(obj) = base.as_object_mut()
-    {
-        obj.insert("pattern".to_string(), json!(pattern));
-    }
-    base
+    crate::primitives::effective_primitive(schema, name)
+        .map_or_else(|| json!({ "type": "string" }), scalar_json_type)
 }
 
 /// Add a slot's value constraints to its scalar schema: `pattern` for strings,
-/// `minimum`/`maximum` for numbers. A permissive (`true`) base has no object to
-/// attach to, so it's left as-is.
-fn apply_value_constraints(base: &mut Value, slot: &SlotDefinition) {
+/// `minimum`/`maximum` for numbers, each the nearest stated, the slot's own
+/// before its type's. A permissive (`true`) base has no object to attach to,
+/// so it's left as-is.
+fn apply_value_constraints(base: &mut Value, facets: crate::linkml_resolve::StatedFacets<'_>) {
     let Some(obj) = base.as_object_mut() else {
         return;
     };
-    if let Some(pattern) = &slot.pattern {
-        obj.insert("pattern".to_string(), json!(pattern));
+    if let Some(stated) = facets.pattern {
+        obj.insert("pattern".to_string(), json!(stated.value));
     }
-    if let Some(min) = slot.minimum_value {
-        obj.insert("minimum".to_string(), json!(min));
+    if let Some(min) = facets.minimum {
+        obj.insert("minimum".to_string(), json!(min.value));
     }
-    if let Some(max) = slot.maximum_value {
-        obj.insert("maximum".to_string(), json!(max));
+    if let Some(max) = facets.maximum {
+        obj.insert("maximum".to_string(), json!(max.value));
     }
 }
 
@@ -701,6 +717,59 @@ classes:
              wrong:\n{}\nproperties: {:#}",
             wrong.join("\n"),
             doc["$defs"]["Parcel"]["properties"]
+        );
+    }
+
+    /// The verdicts `conformance/probe_custom_types.py` records from
+    /// LinkML's validator for a type's bounds.
+    #[test]
+    fn a_custom_type_s_bounds_bind_unless_a_nearer_one_replaces_them() {
+        let schema: SchemaDefinition = serde_norway::from_str(
+            "\
+name: u
+default_range: Small
+types:
+  Small: {typeof: integer, minimum_value: 1, maximum_value: 10}
+  Wider: {typeof: Small, maximum_value: 20}
+classes:
+  Widget:
+    tree_root: true
+    attributes:
+      small: {range: Small}
+      wider: {range: Wider}
+      raised: {range: Small, maximum_value: 20}
+      either: {any_of: [{range: Small}, {range: date}]}
+      nested: {any_of: [{range: Small, any_of: [{range: integer}, {range: string}]}]}
+",
+        )
+        .expect("parse schema");
+        let doc = build_json_schema(&schema);
+        let v = jsonschema::validator_for(&doc).expect("document compiles");
+        let wrong: Vec<String> = [
+            ("small", json!(5), true),
+            ("small", json!(0), false),
+            ("small", json!(11), false),
+            ("wider", json!(15), true),
+            ("wider", json!(0), false),
+            ("raised", json!(15), true),
+            ("raised", json!(0), false),
+            ("either", json!(5), true),
+            ("either", json!(11), false),
+            ("either", json!("2024-01-01"), true),
+            ("nested", json!(5), true),
+            ("nested", json!(0), false),
+            ("nested", json!("abc"), true),
+        ]
+        .into_iter()
+        .filter(|(slot, value, valid)| v.is_valid(&json!({ *slot: value })) != *valid)
+        .map(|(slot, value, valid)| format!("{slot} = {value}: expected valid={valid}"))
+        .collect();
+        assert!(
+            wrong.is_empty(),
+            "the projected schema takes a value under a bounded type exactly where \
+             LinkML's validator does; wrong:\n{}\nproperties: {:#}",
+            wrong.join("\n"),
+            doc["$defs"]["Widget"]["properties"]
         );
     }
 
@@ -1150,8 +1219,10 @@ types:
             resolve_type_schema(&schema, "Loopy"),
             json!({ "type": "string" })
         );
+        let mut dangling = SlotDefinition::new("dangling");
+        dangling.range = Some("Dangling".to_string());
         assert_eq!(
-            resolve_type_schema(&schema, "Dangling"),
+            slot_value_schema(&dangling, &schema),
             json!({ "type": "string", "pattern": "^x" }),
             "a `typeof` naming no type keeps the type's own pattern"
         );

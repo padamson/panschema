@@ -1135,9 +1135,33 @@ pub struct TypeDefinition {
     /// Regular expression pattern for validation
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
+    /// The least value a slot ranged on this type takes, unless a slot or
+    /// a type nearer it states its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_value: Option<f64>,
+    /// The greatest value a slot ranged on this type takes, unless a slot
+    /// or a type nearer it states its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum_value: Option<f64>,
+    /// Cross-ontology mappings; see [`ClassDefinition::exact_mappings`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exact_mappings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub close_mappings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related_mappings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub narrow_mappings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub broad_mappings: Vec<String>,
     /// Format-specific annotations
     #[serde(default, skip_serializing_if = "Annotations::is_empty")]
     pub annotations: Annotations,
+    /// LinkML keys present on this type in the source but not modeled by
+    /// panschema, kept so the load diagnostics can report them; see
+    /// [`ClassDefinition::unmodeled`].
+    #[serde(flatten, default)]
+    pub unmodeled: BTreeMap<String, serde_norway::Value>,
 }
 
 impl TypeDefinition {
@@ -1153,7 +1177,15 @@ impl TypeDefinition {
             typeof_: None,
             uri: None,
             pattern: None,
+            minimum_value: None,
+            maximum_value: None,
+            exact_mappings: Vec::new(),
+            close_mappings: Vec::new(),
+            related_mappings: Vec::new(),
+            narrow_mappings: Vec::new(),
+            broad_mappings: Vec::new(),
             annotations: Annotations::default(),
+            unmodeled: BTreeMap::new(),
         }
     }
 }

@@ -383,53 +383,88 @@ fn induced_slot(
     (definition, induced)
 }
 
-/// A pattern a value meets, and the type that states it where the slot or
+/// A facet a value meets, and the type that states it where the slot or
 /// union branch it is read at states none of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StatedPattern<'a> {
-    pub pattern: &'a str,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stated<'a, T> {
+    pub value: T,
     pub of_type: Option<&'a str>,
 }
 
-/// `def`'s own pattern, else the nearest one up the `typeof` chain of the
-/// type `range` names, as LinkML's validator reads a pattern
-/// (`conformance/probe_custom_types.py`).
-fn pattern_at<'a>(
-    def: &'a SlotDefinition,
-    range: Option<&str>,
-    schema: &'a SchemaDefinition,
-) -> Option<StatedPattern<'a>> {
-    if let Some(pattern) = def.pattern.as_deref() {
-        return Some(StatedPattern {
-            pattern,
-            of_type: None,
-        });
+/// A pattern a value meets ([`Stated`]).
+pub type StatedPattern<'a> = Stated<'a, &'a str>;
+
+/// A bound a value meets ([`Stated`]).
+pub type StatedBound<'a> = Stated<'a, f64>;
+
+/// The facets a value at a slot or a union branch meets, each the nearest
+/// one stated: the declaration's own, else the nearest up the `typeof`
+/// chain of the type its range names, as LinkML's validator reads them
+/// (`conformance/probe_custom_types.py`). A type's bound is replaced, not
+/// tightened, by one a nearer type or the slot states.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct StatedFacets<'a> {
+    pub pattern: Option<StatedPattern<'a>>,
+    pub minimum: Option<StatedBound<'a>>,
+    pub maximum: Option<StatedBound<'a>>,
+}
+
+impl<'a> StatedFacets<'a> {
+    fn at(def: &'a SlotDefinition, range: Option<&str>, schema: &'a SchemaDefinition) -> Self {
+        let chain = range
+            .map(|range| crate::primitives::type_chain(schema, range))
+            .unwrap_or_default();
+        Self {
+            pattern: nearest(def.pattern.as_deref(), &chain, |t| t.pattern.as_deref()),
+            minimum: nearest(def.minimum_value, &chain, |t| t.minimum_value),
+            maximum: nearest(def.maximum_value, &chain, |t| t.maximum_value),
+        }
     }
-    let (of_type, pattern) = crate::primitives::type_pattern(schema, range?)?;
-    Some(StatedPattern {
-        pattern,
-        of_type: Some(of_type),
+
+    /// The minimum and maximum values alone.
+    pub fn bounds(&self) -> (Option<f64>, Option<f64>) {
+        (
+            self.minimum.map(|bound| bound.value),
+            self.maximum.map(|bound| bound.value),
+        )
+    }
+}
+
+/// `own`, else the nearest value `facet` reads up `chain`.
+fn nearest<'a, T>(
+    own: Option<T>,
+    chain: &[(&'a str, &'a crate::linkml::TypeDefinition)],
+    facet: impl Fn(&'a crate::linkml::TypeDefinition) -> Option<T>,
+) -> Option<Stated<'a, T>> {
+    own.map(|value| Stated {
+        value,
+        of_type: None,
+    })
+    .or_else(|| {
+        chain.iter().find_map(|&(name, type_def)| {
+            Some(Stated {
+                value: facet(type_def)?,
+                of_type: Some(name),
+            })
+        })
     })
 }
 
-/// The pattern a value at `slot` meets: its own, else its type's, the type
+/// The facets a value at `slot` meets: its own, else its type's, the type
 /// being the one its [`binding_range`] names. A default range beside a
-/// union binds nothing, so its type's pattern does not apply.
-pub fn slot_pattern<'a>(
-    slot: &'a SlotDefinition,
-    schema: &'a SchemaDefinition,
-) -> Option<StatedPattern<'a>> {
-    pattern_at(slot, binding_range(slot, schema), schema)
+/// union binds nothing, so its type's facets do not apply.
+pub fn slot_facets<'a>(slot: &'a SlotDefinition, schema: &'a SchemaDefinition) -> StatedFacets<'a> {
+    StatedFacets::at(slot, binding_range(slot, schema), schema)
 }
 
-/// The pattern a value at a union branch meets: the branch's own, else its
+/// The facets a value at a union branch meets: the branch's own, else its
 /// type's. The range a branch names binds whether or not it is the default
-/// range, so its type's pattern applies either way.
-pub fn branch_pattern<'a>(
+/// range, so its type's facets apply either way.
+pub fn branch_facets<'a>(
     branch: &'a SlotDefinition,
     schema: &'a SchemaDefinition,
-) -> Option<StatedPattern<'a>> {
-    pattern_at(branch, branch.range.as_deref(), schema)
+) -> StatedFacets<'a> {
+    StatedFacets::at(branch, branch.range.as_deref(), schema)
 }
 
 /// The range `slot` states beside its `any_of`, which binds as well as

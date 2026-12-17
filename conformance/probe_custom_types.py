@@ -116,6 +116,8 @@ classes:
       stamp: {{range: Stamp}}
       root: {{range: RootCode}}
       port: {{range: Port}}
+      either: {{any_of: [{{range: Small}}, {{range: date}}]}}
+      measure: {{any_of: [{{range: Small}}, {{range: decimal}}]}}
 """
 
 # A type as the schema's default range, named by a union branch that has a
@@ -140,6 +142,7 @@ classes:
       id: {{identifier: true, range: string}}
       nested: {{any_of: [{{range: Zip, any_of: [{{pattern: '^9'}}, {{pattern: '^1'}}]}}]}}
       nested_plain: {{any_of: [{{range: PlainZip, any_of: [{{pattern: '^9'}}, {{pattern: '^1'}}]}}]}}
+      nested_kind: {{any_of: [{{range: Zip, any_of: [{{range: integer}}, {{range: string}}]}}]}}
 """
 
 DEFAULTED_VERDICTS = (
@@ -149,9 +152,11 @@ DEFAULTED_VERDICTS = (
     ("nested_plain", "91234"),
     ("nested_plain", "9abc"),
     ("nested_plain", "51234"),
+    ("nested_kind", "12345"),
+    ("nested_kind", 12345),
 )
 
-SLOTS = ("zip", "local", "plain", "tally", "small", "wider", "raised", "code", "ones", "ratio", "stamp", "root", "port")
+SLOTS = ("zip", "local", "plain", "tally", "small", "wider", "raised", "code", "ones", "ratio", "stamp", "root", "port", "either", "measure")
 TYPES = ("Zip", "LocalZip", "PlainZip", "Tally", "Small", "Wider", "Code", "Quotient", "Stamp", "RootCode", "Port")
 
 DATA = """widgets:
@@ -167,6 +172,8 @@ DATA = """widgets:
     stamp: tomorrow
     root: r-1
     port: 8080
+    either: 5
+    measure: 11
 """
 
 # One value at one slot; `linkml.validator` says whether it is valid.
@@ -197,6 +204,11 @@ VERDICTS = (
     ("root", 5),
     ("port", 8080),
     ("port", 80),
+    ("either", 5),
+    ("either", 11),
+    ("either", "2024-01-01"),
+    ("measure", 5),
+    ("measure", 11),
 )
 
 PREFIXES = ((NS, "ex:"), (str(SH), "sh:"), (str(RDF), "rdf:"), (str(RDFS), "rdfs:"), (str(XSD), "xsd:"), (str(OWL), "owl:"))

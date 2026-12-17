@@ -205,4 +205,4 @@ enums:
 types:
   email_type:
     description: An email address
-    typeof_: string
+    typeof: string

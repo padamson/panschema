@@ -87,22 +87,7 @@
             </dd>
         </div>
 {%- endif %}
-{%- if !mappings.is_empty() %}
-        <div class="detail-row">
-            <dt>Mappings</dt>
-            <dd>
-{%- for mapping in mappings %}
-                <span class="mapping-kind">{{ mapping.kind }}:</span>
-{%- match mapping.href %}
-{%- when Some with (href) %}
-                <a href="{{ href }}" class="mapping-iri" title="{{ mapping.tooltip() }}">{% match mapping.label %}{% when Some with (label) %}{{ label }}{% when None %}{{ mapping.display }}{% endmatch %}</a>{%- if !loop.last %},{% endif %}
-{%- when None %}
-                <span class="mapping-iri mapping-unresolved" title="prefix not declared in schema.prefixes">{{ mapping.display }}</span>{%- if !loop.last %},{% endif %}
-{%- endmatch %}
-{%- endfor %}
-            </dd>
-        </div>
-{%- endif %}
+{%- include "components/mappings_row.html" %}
 {%- if !aliases.is_empty() %}
         <div class="detail-row">
             <dt>Aliases</dt>

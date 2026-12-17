@@ -295,6 +295,11 @@ pub struct TypeData {
     /// else plain text.
     pub base_type: Option<EntityRef>,
     pub pattern: Option<String>,
+    /// The type's own `minimum_value` and `maximum_value`, written as a
+    /// slot's are (`≥ 1, ≤ 10`), when it states either.
+    pub bounds: Option<String>,
+    /// Cross-ontology mappings; see [`ClassData::mappings`].
+    pub mappings: Vec<Mapping>,
     /// Deprecation note; see [`ClassData::deprecated`].
     pub deprecated: Option<String>,
     /// Alternative names; see [`ClassData::aliases`].
@@ -1369,15 +1374,7 @@ impl HtmlWriter {
             if slot_def.deprecated.is_some() {
                 characteristics.push("Deprecated".to_string());
             }
-            // Numeric value bounds, shown with ≥ / ≤ so they read distinctly
-            // from the `min..max` *cardinality* badge below. `f64` Display
-            // already drops a trailing `.0` (1.0 → "1", 0.5 → "0.5").
-            if let Some(min) = slot_def.minimum_value {
-                characteristics.push(format!("≥ {min}"));
-            }
-            if let Some(max) = slot_def.maximum_value {
-                characteristics.push(format!("≤ {max}"));
-            }
+            characteristics.extend(bound_labels(slot_def.minimum_value, slot_def.maximum_value));
             if cardinality.min.is_some() || cardinality.max.is_some() {
                 let lo = cardinality
                     .min
@@ -1535,7 +1532,11 @@ impl HtmlWriter {
             });
             // A parent type links to its own card when declared here.
             let base_type = type_def.typeof_.as_deref().map(|parent| EntityRef {
-                id: parent.to_string(),
+                id: if schema.types.contains_key(parent) {
+                    parent.to_string()
+                } else {
+                    String::new()
+                },
                 label: parent.to_string(),
             });
             type_data_list.push(TypeData {
@@ -1548,6 +1549,20 @@ impl HtmlWriter {
                     .map(|d| render_description(d, schema)),
                 base_type,
                 pattern: type_def.pattern.clone(),
+                bounds: {
+                    let labels: Vec<_> =
+                        bound_labels(type_def.minimum_value, type_def.maximum_value).collect();
+                    (!labels.is_empty()).then(|| labels.join(", "))
+                },
+                mappings: build_mappings(
+                    &type_def.exact_mappings,
+                    &type_def.close_mappings,
+                    &type_def.related_mappings,
+                    &type_def.narrow_mappings,
+                    &type_def.broad_mappings,
+                    schema,
+                    labels,
+                ),
                 deprecated: type_def.deprecated.clone(),
                 aliases: type_def.aliases.clone(),
                 see_also: build_see_also(&type_def.see_also, schema, labels),
@@ -1970,6 +1985,18 @@ fn range_ref_for(range: &str, schema: &SchemaDefinition) -> RangeRef {
             datatype: range.to_string(),
         }
     }
+}
+
+/// Numeric value bounds as labels, `≥ 1` and `≤ 10`, so they read distinctly
+/// from a `min..max` cardinality. `f64` Display already drops a trailing
+/// `.0` (1.0 → "1", 0.5 → "0.5").
+fn bound_labels(minimum: Option<f64>, maximum: Option<f64>) -> impl Iterator<Item = String> {
+    [
+        minimum.map(|min| format!("≥ {min}")),
+        maximum.map(|max| format!("≤ {max}")),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// Build the rendered mapping list. The emission order (exact →
@@ -2873,6 +2900,17 @@ mod tests {
         phone.uri = Some("xsd:string".into());
         phone.pattern = Some(r"^\+[1-9]\d{1,14}$".into());
         schema.types.insert("PhoneNumber".into(), phone);
+        let mut small = TypeDefinition::new("Small");
+        small.typeof_ = Some("integer".into());
+        small.minimum_value = Some(1.0);
+        small.maximum_value = Some(10.0);
+        small.exact_mappings = vec!["https://schema.org/Integer".into()];
+        small.close_mappings = vec!["https://schema.org/Number".into()];
+        schema.types.insert("Small".into(), small);
+        let mut floor = TypeDefinition::new("Floor");
+        floor.typeof_ = Some("integer".into());
+        floor.minimum_value = Some(0.5);
+        schema.types.insert("Floor".into(), floor);
 
         let writer = HtmlWriter::new();
         let html = render_index(&writer, &schema);
@@ -2894,6 +2932,44 @@ mod tests {
             "type card present"
         );
         assert!(html.contains(r"^\+[1-9]\d{1,14}$"), "type pattern rendered");
+        let type_data = HtmlWriter::build_template_data(&schema).type_data;
+        assert_eq!(
+            type_data
+                .iter()
+                .flat_map(|t| t.mappings.iter().map(move |m| (
+                    t.id.as_str(),
+                    m.kind,
+                    m.display.as_str()
+                )))
+                .collect::<Vec<_>>(),
+            [
+                ("Small", "exact", "https://schema.org/Integer"),
+                ("Small", "close", "https://schema.org/Number"),
+            ],
+            "a type's card lists the mappings it declares"
+        );
+        assert!(
+            html.contains("<dt>Mappings</dt>") && html.contains("https://schema.org/Integer"),
+            "type mappings rendered"
+        );
+        let bounds: Vec<_> = type_data.into_iter().map(|t| (t.id, t.bounds)).collect();
+        assert_eq!(
+            bounds,
+            [
+                ("Floor".to_string(), Some("≥ 0.5".to_string())),
+                ("PhoneNumber".to_string(), None),
+                ("Small".to_string(), Some("≥ 1, ≤ 10".to_string())),
+            ],
+            "a type's card states the bounds the type declares"
+        );
+        assert!(
+            html.contains("<dt>Bounds</dt>") && html.contains("≥ 1, ≤ 10"),
+            "type bounds rendered"
+        );
+        assert!(
+            !html.contains(r##"href="#type-integer""##),
+            "a built-in parent type is plain text, since it has no card to link to"
+        );
 
         // Sidebar nav entries.
         assert!(html.contains(r##"href="#enums""##) && html.contains("Enumerations"));

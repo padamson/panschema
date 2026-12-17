@@ -167,13 +167,19 @@ the `typeof` chain, and to a string alone; it takes each bound from the
 nearest declaration that states it; it reads a root type's `base` as the
 value's kind; and it never reads a type's `uri`, so `-1` is valid under
 `xsd:nonNegativeInteger`. A union branch that names a type takes the
-type's pattern whether or not the type is the default range. `gen-shacl`
+type's pattern whether or not the type is the default range, and takes
+the type's bounds. A branch naming the default range beside its own
+union does not bind that range's kind (`12345` as a number is valid
+under the string type `Zip` there), as a slot's default range beside a
+union does not. `gen-shacl`
 writes the nearest `uri` as `sh:datatype`, drops a type's bounds, and
 writes a slot's pattern beside its type's and an integer type's pattern,
 both of which the validator does not apply. `linkml-convert` writes each
 value as a literal of the nearest `uri`, including one outside XSD
 (`"0.5"^^ex:Quotient`) and one the datatype cannot hold
-(`"tomorrow"^^xsd:dateTime`). `gen-owl` declares a type an `rdfs:Datatype`
+(`"tomorrow"^^xsd:dateTime`), and types a union value by its branches'
+ranges alone, so `11` beyond a bounded type's branch is still an
+`xsd:integer`. `gen-owl` declares a type an `rdfs:Datatype`
 only with types as literals, and gives a typed slot no `rdfs:range`. It
 is what `verify`, the property shapes, and the record RDF are compared
 against for a custom type. `gen-owl` and `gen-shacl` fetch from

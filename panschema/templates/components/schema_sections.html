@@ -185,6 +185,8 @@
         {%- let base_type = ty.base_type.as_ref() %}
         {%- let uri = ty.uri.as_ref() %}
         {%- let pattern = ty.pattern.as_deref() %}
+        {%- let bounds = ty.bounds.as_deref() %}
+        {%- let mappings = ty.mappings.as_slice() %}
         {%- let deprecated = ty.deprecated.as_deref() %}
         {%- let aliases = ty.aliases.as_slice() %}
         {%- let see_also = ty.see_also.as_slice() %}

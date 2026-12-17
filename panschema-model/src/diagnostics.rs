@@ -5,8 +5,9 @@
 //! **Parse → IR.** `serde` silently ignores unknown YAML keys, so a
 //! producer can write a real constraint (a boolean class expression, a
 //! not-yet-modeled metaslot) and ship a schema where it is quietly
-//! dropped. [`ClassDefinition`] captures such keys in its `unmodeled`
-//! catch-all; [`unmodeled_class_constructs`] warns on them.
+//! dropped. [`ClassDefinition`] and [`TypeDefinition`] capture such keys
+//! in their `unmodeled` catch-alls; [`unmodeled_class_constructs`] and
+//! [`unmodeled_type_constructs`] warn on them.
 //!
 //! The guard warns by **default**: the ignore-list starts empty, so every
 //! unmodeled key is reported until a specific one is identified as safe to
@@ -22,6 +23,7 @@
 //! actually requested.
 //!
 //! [`ClassDefinition`]: crate::linkml::ClassDefinition
+//! [`TypeDefinition`]: crate::linkml::TypeDefinition
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,11 +42,31 @@ use crate::linkml::{SchemaDefinition, SlotDefinition};
 /// warn. See `docs/linkml-coverage.md`.
 const IGNORED_CLASS_KEYS: &[&str] = &[];
 
-/// One unmodeled key found on a class: the key and the class carrying it.
+/// Which kind of definition an unmodeled key was written on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Definition {
+    Class,
+    Type,
+}
+
+impl std::fmt::Display for Definition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Class => "class",
+            Self::Type => "type",
+        })
+    }
+}
+
+/// One unmodeled key found on a definition: the key and the definition
+/// carrying it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnmodeledConstruct {
-    /// The class the construct was written on.
-    pub class: String,
+    /// The kind of definition the construct was written on.
+    pub on: Definition,
+    /// The definition's name.
+    pub name: String,
     /// The LinkML key that is parsed but not modeled (and not ignored).
     pub construct: String,
 }
@@ -53,8 +75,8 @@ impl UnmodeledConstruct {
     /// A user-facing warning line.
     pub fn message(&self) -> String {
         format!(
-            "`{}` on class `{}` is parsed but not modeled; it will not render or emit",
-            self.construct, self.class
+            "`{}` on {} `{}` is parsed but not modeled; it will not render or emit",
+            self.construct, self.on, self.name
         )
     }
 }
@@ -64,6 +86,16 @@ impl UnmodeledConstruct {
 /// name, then by key).
 pub fn unmodeled_class_constructs(schema: &SchemaDefinition) -> Vec<UnmodeledConstruct> {
     scan(schema, IGNORED_CLASS_KEYS)
+}
+
+/// Report every type key that panschema parsed but did not model, by type
+/// name, then by key. No type key is ignored.
+pub fn unmodeled_type_constructs(schema: &SchemaDefinition) -> Vec<UnmodeledConstruct> {
+    unmodeled_keys(
+        Definition::Type,
+        schema.types.iter().map(|(name, t)| (name, &t.unmodeled)),
+        &[],
+    )
 }
 
 /// Whether `generate` should fail rather than merely warn: true only
@@ -765,7 +797,10 @@ pub fn schema_load_diagnostics(schema: &SchemaDefinition) -> Vec<SchemaWarning> 
     each(
         &mut out,
         kind::SCHEMA_UNMODELED_CONSTRUCT,
-        unmodeled_class_constructs(schema),
+        unmodeled_class_constructs(schema)
+            .into_iter()
+            .chain(unmodeled_type_constructs(schema))
+            .collect(),
         |u| u.message(),
     );
     each(
@@ -3202,11 +3237,9 @@ pub fn count_bounds_exceeded(
                     .unwrap_or_default()
             });
             if let Some(def) = setter_slots.get(bounding_slot)
-                && crate::validate::outside_value_range(
-                    def.minimum_value,
-                    def.maximum_value,
-                    bound as f64,
-                ) != (None, None)
+                && let (minimum, maximum) = crate::linkml_resolve::slot_facets(def, schema).bounds()
+                && crate::validate::outside_value_range(minimum, maximum, bound as f64)
+                    != (None, None)
             {
                 continue;
             }
@@ -5316,21 +5349,32 @@ pub fn cross_dataset_unintended_splits(
 /// exercise it with fabricated keys decoupled from the real list. Warns
 /// by default: an unmodeled key is reported unless it is in `ignored`.
 fn scan(schema: &SchemaDefinition, ignored: &[&str]) -> Vec<UnmodeledConstruct> {
-    let mut found = Vec::new();
-    // `classes` and each `unmodeled` map are BTreeMaps, so iteration is
-    // name-sorted → a stable report.
-    for (class_name, class) in &schema.classes {
-        for key in class.unmodeled.keys() {
-            if ignored.contains(&key.as_str()) {
-                continue;
-            }
-            found.push(UnmodeledConstruct {
-                class: class_name.clone(),
-                construct: key.clone(),
-            });
-        }
-    }
-    found
+    unmodeled_keys(
+        Definition::Class,
+        schema.classes.iter().map(|(name, c)| (name, &c.unmodeled)),
+        ignored,
+    )
+}
+
+/// Every key in each definition's `unmodeled` map but those `ignored`. The
+/// definitions and each map are BTreeMaps, so the report is name-sorted.
+fn unmodeled_keys<'a>(
+    on: Definition,
+    definitions: impl Iterator<Item = (&'a String, &'a BTreeMap<String, serde_norway::Value>)>,
+    ignored: &[&str],
+) -> Vec<UnmodeledConstruct> {
+    definitions
+        .flat_map(|(name, unmodeled)| {
+            unmodeled
+                .keys()
+                .filter(|key| !ignored.contains(&key.as_str()))
+                .map(|key| UnmodeledConstruct {
+                    on,
+                    name: name.clone(),
+                    construct: key.clone(),
+                })
+        })
+        .collect()
 }
 
 /// One class-level construct that's IR-modeled — so
@@ -6256,7 +6300,8 @@ classes:
         assert_eq!(
             scan(&schema, &[]),
             vec![UnmodeledConstruct {
-                class: "C".to_string(),
+                on: Definition::Class,
+                name: "C".to_string(),
                 construct: UNKNOWN_KEY.to_string(),
             }]
         );
@@ -6276,7 +6321,33 @@ classes:
         let found = unmodeled_class_constructs(&schema);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].construct, UNKNOWN_KEY);
-        assert_eq!(found[0].class, "C");
+        assert_eq!(found[0].name, "C");
+    }
+
+    #[test]
+    fn a_type_s_unmodeled_key_is_reported_and_its_bounds_and_mappings_are_not() {
+        let schema = parse(
+            "name: s\ntypes:\n  Small:\n    typeof: integer\n    minimum_value: 1\n    \
+             maximum_value: 10\n    exact_mappings: [schema:Integer]\n    \
+             close_mappings: [schema:Number]\n    related_mappings: [schema:Quantity]\n    \
+             narrow_mappings: [schema:Count]\n    broad_mappings: [schema:Value]\n    repr: int\n",
+        );
+        assert_eq!(
+            unmodeled_type_constructs(&schema),
+            vec![UnmodeledConstruct {
+                on: Definition::Type,
+                name: "Small".to_string(),
+                construct: "repr".to_string(),
+            }]
+        );
+        let msgs = schema_load_diagnostics(&schema);
+        assert_eq!(
+            msgs.iter()
+                .filter(|m| m.kind == kind::SCHEMA_UNMODELED_CONSTRUCT)
+                .map(|m| m.message.as_str())
+                .collect::<Vec<_>>(),
+            ["`repr` on type `Small` is parsed but not modeled; it will not render or emit"]
+        );
     }
 
     #[test]
@@ -6498,7 +6569,8 @@ classes:
     #[test]
     fn message_names_the_construct_and_class() {
         let msg = UnmodeledConstruct {
-            class: "Deployment".to_string(),
+            on: Definition::Class,
+            name: "Deployment".to_string(),
             construct: "rules".to_string(),
         }
         .message();
@@ -8412,11 +8484,16 @@ classes:
     // one fault two findings.
     #[test]
     fn a_bound_outside_its_slots_value_range_is_unusable() {
+        // The minimum is the slot's type's, the maximum a `slot_usage` one.
         let schema = parse(
             &SHELF
                 .replace(
                     "    range: integer\n    annotations:",
-                    "    range: integer\n    minimum_value: 1\n    annotations:",
+                    "    range: Positive\n    annotations:",
+                )
+                .replace(
+                    "classes:\n",
+                    "types:\n  Positive: {typeof: integer, minimum_value: 1}\nclasses:\n",
                 )
                 .replace(
                     "  Drawer:\n",
