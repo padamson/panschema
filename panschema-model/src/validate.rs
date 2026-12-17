@@ -14,7 +14,9 @@ use crate::instances::{InstanceSet, InstanceValue, ScalarValue, ValueShape, scal
 use crate::linkml::{
     EnumDefinition, RuleConditions, SchemaDefinition, SlotCondition, ValuePresence,
 };
-use crate::linkml_resolve::{effective_cardinality, resolve_effective_slots_with_provenance};
+use crate::linkml_resolve::{
+    StatedPattern, effective_cardinality, resolve_effective_slots_with_provenance,
+};
 use regex::Regex;
 use serde_norway::Value;
 use std::fmt;
@@ -96,6 +98,9 @@ pub enum ViolationKind {
         class: String,
         slot: String,
         pattern: String,
+        /// The type that states the pattern, where the slot reads it from
+        /// its range's type.
+        of_type: Option<String>,
     },
     /// An object at a union of class ranges names none of them by its fields.
     ObjectNamesNoClassRange {
@@ -161,6 +166,9 @@ pub enum ViolationKind {
         slot: String,
         value: String,
         pattern: String,
+        /// The type that states the pattern, where the slot reads it from
+        /// its range's type.
+        of_type: Option<String>,
     },
     /// A number below the slot's declared minimum.
     BelowMinimum {
@@ -320,7 +328,11 @@ impl ViolationKind {
                 class,
                 slot,
                 pattern,
-            } => format!("slot `{slot}` (class `{class}`) has an invalid pattern `{pattern}`"),
+                of_type,
+            } => format!(
+                "slot `{slot}` (class `{class}`) has an invalid pattern `{pattern}`{}",
+                of_type_phrase(of_type)
+            ),
             Self::ObjectNamesNoClassRange {
                 class,
                 slot,
@@ -411,8 +423,10 @@ impl ViolationKind {
                 slot,
                 value,
                 pattern,
+                of_type,
             } => format!(
-                "slot `{slot}` (class `{class}`) value `{value}` does not match pattern `{pattern}`"
+                "slot `{slot}` (class `{class}`) value `{value}` does not match pattern `{pattern}`{}",
+                of_type_phrase(of_type)
             ),
             Self::BelowMinimum {
                 class,
@@ -788,12 +802,13 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
             let has_bound = slot.minimum_value.is_some() || slot.maximum_value.is_some();
             // An invalid regex in the schema is reported here rather than
             // crashing the validator.
-            for pattern in &check.invalid_patterns {
+            for stated in &check.invalid_patterns {
                 let (class, slot) = here();
                 push(ViolationKind::InvalidPattern {
                     class,
                     slot,
-                    pattern: (*pattern).to_string(),
+                    pattern: stated.pattern.to_string(),
+                    of_type: stated.of_type.map(str::to_string),
                 });
             }
             for value in authored.map(|sv| sv.values.as_slice()).unwrap_or_default() {
@@ -918,7 +933,7 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
                 // Pattern: partial match (unanchored `find`), matching the
                 // semantics panschema's SHACL `sh:pattern` and Postgres `~`
                 // projections use.
-                if let Some((Some(re), source)) = &check.pattern
+                if let Some((Some(re), stated)) = &check.pattern
                     && let ScalarValue::String(s) = scalar
                     && !re.is_match(s)
                 {
@@ -927,7 +942,8 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
                         class,
                         slot,
                         value: s.clone(),
-                        pattern: (*source).to_string(),
+                        pattern: stated.pattern.to_string(),
+                        of_type: stated.of_type.map(str::to_string),
                     });
                 }
                 if has_bound {
@@ -1479,6 +1495,15 @@ pub(crate) fn outside_value_range(
     (minimum.filter(|&m| n < m), maximum.filter(|&m| n > m))
 }
 
+/// ` of type `T`` where a type states the pattern a slot reads, else
+/// nothing.
+fn of_type_phrase(of_type: &Option<String>) -> String {
+    of_type
+        .as_ref()
+        .map(|of_type| format!(" of type `{of_type}`"))
+        .unwrap_or_default()
+}
+
 /// The numeric value of a scalar for bound-checking, or `None` for a
 /// non-numeric scalar (a string/bool where a bound was declared).
 fn numeric(scalar: &ScalarValue) -> Option<f64> {
@@ -1504,20 +1529,23 @@ struct SlotCheck<'s> {
     /// The range a value must meet and what it admits: the slot's own,
     /// beside any union, which binds as well unless it is the default range.
     binding: Option<(&'s str, Admits<'s>)>,
-    /// The slot's own pattern, compiled; `None` where it does not compile.
-    pattern: Option<(Option<Regex>, &'s str)>,
+    /// The pattern the slot's values meet
+    /// ([`slot_pattern`](crate::linkml_resolve::slot_pattern)), compiled;
+    /// `None` where it does not compile.
+    pattern: Option<(Option<Regex>, StatedPattern<'s>)>,
     union: Option<UnionCheck<'s>>,
     /// Every pattern the slot and its branches state that does not compile.
-    invalid_patterns: Vec<&'s str>,
+    invalid_patterns: Vec<StatedPattern<'s>>,
 }
 
 impl<'s> SlotCheck<'s> {
     fn of(slot: &'s crate::linkml::SlotDefinition, schema: &'s SchemaDefinition) -> Self {
         let binding = crate::linkml_resolve::binding_range(slot, schema)
             .map(|range| (range, Admits::of(range, schema)));
-        let pattern = slot.pattern.as_deref().map(|p| (Regex::new(p).ok(), p));
+        let pattern = crate::linkml_resolve::slot_pattern(slot, schema)
+            .map(|stated| (Regex::new(stated.pattern).ok(), stated));
         let union = UnionCheck::of(slot, schema);
-        let mut invalid_patterns: Vec<&str> = pattern
+        let mut invalid_patterns: Vec<StatedPattern<'_>> = pattern
             .iter()
             .filter(|(re, _)| re.is_none())
             .map(|(_, p)| *p)
@@ -1548,7 +1576,7 @@ struct UnionBranch<'s> {
     /// The branch's facets, less a pattern that does not compile, which
     /// is reported once as the schema's fault ([`UnionCheck::invalid_patterns`]).
     facets: ValueFacets,
-    invalid_pattern: Option<&'s str>,
+    invalid_pattern: Option<StatedPattern<'s>>,
     within: UnionCheck<'s>,
     description: String,
 }
@@ -1636,7 +1664,7 @@ impl<'s> UnionCheck<'s> {
 
     /// The branch patterns that do not compile, a branch's own `any_of`'s
     /// after its own.
-    fn invalid_patterns(&self, into: &mut Vec<&'s str>) {
+    fn invalid_patterns(&self, into: &mut Vec<StatedPattern<'s>>) {
         for branch in &self.branches {
             if let Some(pattern) = branch.invalid_pattern
                 && !into.contains(&pattern)
@@ -1723,8 +1751,9 @@ impl<'s> UnionBranch<'s> {
         if let Some(max) = branch.maximum_value {
             parts.push(format!("to {max}"));
         }
-        if let Some(pattern) = &branch.pattern {
-            parts.push(format!("matching `{pattern}`"));
+        let stated = crate::linkml_resolve::branch_pattern(branch, schema);
+        if let Some(stated) = stated {
+            parts.push(format!("matching `{}`", stated.pattern));
         }
         if !within.branches.is_empty() {
             let inner: Vec<_> = within
@@ -1734,12 +1763,8 @@ impl<'s> UnionBranch<'s> {
                 .collect();
             parts.push(format!("one of ({})", inner.join(", ")));
         }
-        let mut facets = ValueFacets::of(branch);
-        let invalid_pattern = if facets.drop_invalid_pattern() {
-            branch.pattern.as_deref()
-        } else {
-            None
-        };
+        let mut facets = ValueFacets::of(branch, schema);
+        let invalid_pattern = stated.filter(|_| facets.drop_invalid_pattern());
         Self {
             range,
             admits: range.map_or(Admits::Anything, |range| Admits::of(range, schema)),
@@ -1814,11 +1839,14 @@ pub struct ValueFacets {
 }
 
 impl ValueFacets {
-    pub fn of(slot: &crate::linkml::SlotDefinition) -> Self {
+    /// The facets a union branch states, its pattern the nearest one
+    /// ([`branch_pattern`](crate::linkml_resolve::branch_pattern)).
+    pub fn of(branch: &crate::linkml::SlotDefinition, schema: &SchemaDefinition) -> Self {
         Self {
-            minimum: slot.minimum_value,
-            maximum: slot.maximum_value,
-            pattern: slot.pattern.as_deref().map(|p| Regex::new(p).ok()),
+            minimum: branch.minimum_value,
+            maximum: branch.maximum_value,
+            pattern: crate::linkml_resolve::branch_pattern(branch, schema)
+                .map(|stated| Regex::new(stated.pattern).ok()),
         }
     }
 
@@ -2324,6 +2352,7 @@ classes:
                     class: "Parcel".to_string(),
                     slot: "coded".to_string(),
                     pattern: "^(x".to_string(),
+                    of_type: None,
                 }],
             ),
             (
@@ -2332,6 +2361,7 @@ classes:
                     class: "Parcel".to_string(),
                     slot: "recoded".to_string(),
                     pattern: "^(x".to_string(),
+                    of_type: None,
                 }],
             ),
         ] {
@@ -3463,18 +3493,66 @@ classes:
 
     #[test]
     fn invalid_pattern_in_the_schema_is_reported_not_panicked() {
-        // `[` is an unterminated character class — the validator reports it
-        // rather than crashing when compiling the regex.
+        // `[` and `(` are unterminated: the validator reports each rather
+        // than crashing when compiling the regex, whether the slot states it
+        // or the type its range or a union branch names.
         let schema: SchemaDefinition = serde_norway::from_str(
-            "name: P\ndefault_range: string\nclasses:\n  Root:\n    tree_root: true\n    attributes:\n      items:\n        range: Item\n        multivalued: true\n        inlined_as_list: true\n  Item:\n    attributes:\n      id:\n        identifier: true\n      code:\n        range: string\n        pattern: \"[\"\n",
+            r#"
+name: P
+default_range: string
+types:
+  Broken: {typeof: string, pattern: "("}
+classes:
+  Root:
+    tree_root: true
+    attributes:
+      items: {range: Item, multivalued: true, inlined_as_list: true}
+  Item:
+    attributes:
+      id: {identifier: true}
+      code: {range: string, pattern: "["}
+      typed: {range: Broken}
+      branched: {any_of: [{range: Broken}, {range: integer}]}
+"#,
         )
         .expect("parse schema");
-        let v = validate_instance_data(&schema, &data("items:\n  - id: a\n    code: x\n"));
-        assert_eq!(v.len(), 1);
+        let v = validate_instance_data(
+            &schema,
+            &data("items:\n  - {id: a, code: x, typed: x, branched: x}\n"),
+        );
+        let reported: Vec<_> = v
+            .iter()
+            .filter_map(|v| match &v.kind {
+                ViolationKind::InvalidPattern {
+                    slot,
+                    pattern,
+                    of_type,
+                    ..
+                } => Some((slot.as_str(), pattern.as_str(), of_type.as_deref())),
+                _ => None,
+            })
+            .collect();
+        let said: Vec<_> = v.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            reported,
+            [
+                ("branched", "(", Some("Broken")),
+                ("code", "[", None),
+                ("typed", "(", Some("Broken"))
+            ],
+            "got: {said:?}"
+        );
         assert!(
-            matches!(v[0].kind, ViolationKind::InvalidPattern { .. }),
-            "got: {}",
-            v[0].detail()
+            said[2].ends_with(
+                "slot `typed` (class `Item`) has an invalid pattern `(` of type `Broken`"
+            ),
+            "a pattern a type states names the type; got: {}",
+            said[2]
+        );
+        assert!(
+            said[1].ends_with("has an invalid pattern `[`"),
+            "the slot's own pattern names no type; got: {}",
+            said[1]
         );
     }
 
@@ -4043,6 +4121,107 @@ classes:
              the union beside that class, a class branch by class and any other by the \
              value citing the record; got: {:?}",
             v.iter().map(|v| v.to_string()).collect::<Vec<_>>()
+        );
+    }
+
+    /// A value at a slot ranged on a custom type meets the nearest pattern:
+    /// the slot's own, else the nearest type up the `typeof` chain that
+    /// states one, as `conformance/probe_custom_types.py` records LinkML's
+    /// validator reading it. A union branch ranged on a type reads it alike.
+    #[test]
+    fn a_custom_type_s_pattern_binds_unless_a_nearer_one_replaces_it() {
+        let mut schema: SchemaDefinition = serde_norway::from_str(
+            "
+id: https://example.org/t
+name: t
+default_range: Zip
+types:
+  Zip: {typeof: string, pattern: '^[0-9]{5}$'}
+  LocalZip: {typeof: Zip, pattern: '^9'}
+  PlainZip: {typeof: Zip}
+  Port: {typeof: integer, pattern: '^[0-9]{4}$'}
+classes:
+  Box:
+    tree_root: true
+    attributes:
+      widgets: {range: Widget, multivalued: true, inlined_as_list: true}
+  Widget:
+    attributes:
+      id: {identifier: true, range: string}
+      port: {range: Port}
+      zip: {range: Zip}
+      local: {range: LocalZip}
+      plain: {range: PlainZip}
+      ones: {range: Zip, pattern: '^1'}
+      either: {any_of: [{range: Zip}, {range: boolean}]}
+      defaulted_beside_union: {any_of: [{range: string}, {range: integer}]}
+      nested: {any_of: [{range: Zip, any_of: [{pattern: '^9'}, {pattern: '^1'}]}]}
+    slot_usage:
+      defaulted_beside_union: {range: Zip}
+",
+        )
+        .expect("schema");
+        crate::linkml_resolve::materialize_default_range(&mut schema);
+        let v = validate_instance_data(
+            &schema,
+            &data(
+                "widgets:
+  - {id: w1, zip: '12345', local: '91234', plain: '12345', ones: '12345', either: '12345',
+     port: 80}
+  - {id: w2, zip: abc}
+  - {id: w3, local: '12345'}
+  - {id: w4, local: 9abc}
+  - {id: w5, plain: abc}
+  - {id: w6, ones: '23456'}
+  - {id: w7, ones: 1abc}
+  - {id: w8, either: abc}
+  - {id: w9, defaulted_beside_union: abc}
+  - {id: w10, nested: '91234'}
+  - {id: w11, nested: 9abc}
+",
+            ),
+        );
+        let found: Vec<_> = v
+            .iter()
+            .map(|v| (v.record.as_str(), v.kind.kind()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("w11", kind::VALUE_OUTSIDE_UNION),
+                ("w2", kind::PATTERN_MISMATCH),
+                ("w3", kind::PATTERN_MISMATCH),
+                ("w5", kind::PATTERN_MISMATCH),
+                ("w6", kind::PATTERN_MISMATCH),
+                ("w8", kind::VALUE_OUTSIDE_UNION),
+            ],
+            "got: {:?}",
+            v.iter().map(ToString::to_string).collect::<Vec<_>>()
+        );
+        let stated_by: Vec<_> = v
+            .iter()
+            .filter_map(|v| match &v.kind {
+                ViolationKind::PatternMismatch { of_type, .. } => {
+                    Some((v.record.as_str(), of_type.as_deref()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            stated_by,
+            [
+                ("w2", Some("Zip")),
+                ("w3", Some("LocalZip")),
+                ("w5", Some("Zip")),
+                ("w6", None)
+            ],
+            "a mismatch names the type whose pattern it is, and none for the slot's own"
+        );
+        assert!(
+            v[1].to_string()
+                .ends_with("does not match pattern `^[0-9]{5}$` of type `Zip`"),
+            "got: {}",
+            v[1]
         );
     }
 
@@ -5076,6 +5255,7 @@ classes:
                     class: class(),
                     slot: slot(),
                     pattern: "(".to_string(),
+                    of_type: None,
                 },
                 "conformance/invalid-pattern",
             ),
@@ -5157,6 +5337,7 @@ classes:
                     slot: slot(),
                     value: "x".to_string(),
                     pattern: "^y$".to_string(),
+                    of_type: None,
                 },
                 "conformance/pattern-mismatch",
             ),
@@ -6373,6 +6554,7 @@ classes:
 
     #[test]
     fn a_value_meets_a_slots_facets_inside_its_bounds_and_matching_its_pattern() {
+        let schema = SchemaDefinition::new("s");
         let mut slot = SlotDefinition::new("s");
         slot.minimum_value = Some(1.0);
         slot.maximum_value = Some(9.0);
@@ -6388,18 +6570,18 @@ classes:
             (ScalarValue::Boolean(true), true),
         ] {
             assert_eq!(
-                ValueFacets::of(&slot).meets(&scalar),
+                ValueFacets::of(&slot, &schema).meets(&scalar),
                 meets,
                 "{scalar:?}: a bound applies to a number and a pattern to a string"
             );
         }
         slot.pattern = Some("(".to_string());
         assert!(
-            !ValueFacets::of(&slot).meets(&text("x1")),
+            !ValueFacets::of(&slot, &schema).meets(&text("x1")),
             "nothing meets a pattern that does not compile"
         );
         assert!(
-            ValueFacets::of(&SlotDefinition::new("s")).meets(&text("any")),
+            ValueFacets::of(&SlotDefinition::new("s"), &schema).meets(&text("any")),
             "a slot with no facets is met by every value"
         );
     }

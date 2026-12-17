@@ -340,7 +340,7 @@ fn slot_value_schema(slot: &SlotDefinition, schema: &SchemaDefinition) -> Value 
     // A custom `types:` entry resolves to its base scalar + facets; a built-in
     // scalar maps directly. Slot-level constraints layer on top of either.
     let mut base = if schema.types.contains_key(range) {
-        resolve_type_schema(schema, range, &mut Vec::new())
+        resolve_type_schema(schema, range)
     } else {
         scalar_json_type(range)
     };
@@ -348,54 +348,20 @@ fn slot_value_schema(slot: &SlotDefinition, schema: &SchemaDefinition) -> Value 
     base
 }
 
-/// Resolve a range naming a schema `types:` entry to a JSON Schema: follow the
-/// `typeof` chain (or the type's `uri` datatype) down to a base scalar, and
-/// carry each type's `pattern` (a nearer type's pattern overrides). A `typeof`
-/// cycle terminates at `string`.
-fn resolve_type_schema(schema: &SchemaDefinition, name: &str, seen: &mut Vec<String>) -> Value {
-    let Some(type_def) = schema.types.get(name) else {
-        // Not a custom type — a built-in scalar name (or unrecognized → `true`).
-        return scalar_json_type(name);
-    };
-    if seen.iter().any(|s| s == name) {
-        return json!({ "type": "string" });
-    }
-    seen.push(name.to_string());
-
-    let mut base = match (&type_def.typeof_, &type_def.uri) {
-        (Some(parent), _) => resolve_type_schema(schema, parent, seen),
-        (None, Some(uri)) => xsd_json_type(uri),
-        (None, None) => json!({ "type": "string" }),
-    };
-    if let Some(pattern) = &type_def.pattern
+/// Resolve a range naming a schema `types:` entry to a JSON Schema: the
+/// base scalar its `typeof` chain (or root `uri`) reaches, and the nearest
+/// `pattern` up that chain, as the model reads them for every output. A
+/// chain that reaches no primitive (a `typeof` cycle, a type with neither
+/// `typeof` nor a known `uri`) is a string.
+fn resolve_type_schema(schema: &SchemaDefinition, name: &str) -> Value {
+    let mut base = crate::primitives::effective_primitive(schema, name)
+        .map_or_else(|| json!({ "type": "string" }), scalar_json_type);
+    if let Some((_, pattern)) = crate::primitives::type_pattern(schema, name)
         && let Some(obj) = base.as_object_mut()
     {
         obj.insert("pattern".to_string(), json!(pattern));
     }
     base
-}
-
-/// Map an XSD datatype (a type's `uri`, e.g. `xsd:integer`) to its JSON Schema
-/// type/format, keyed on the local name; unknown datatypes fall back to string.
-fn xsd_json_type(uri: &str) -> Value {
-    let local = uri
-        .rsplit([':', '#', '/'])
-        .next()
-        .unwrap_or(uri)
-        .to_ascii_lowercase();
-    match local.as_str() {
-        "integer" | "int" | "long" | "short" | "nonnegativeinteger" | "positiveinteger"
-        | "negativeinteger" | "nonpositiveinteger" | "unsignedint" | "unsignedlong" => {
-            json!({ "type": "integer" })
-        }
-        "decimal" | "float" | "double" => json!({ "type": "number" }),
-        "boolean" => json!({ "type": "boolean" }),
-        "date" => json!({ "type": "string", "format": "date" }),
-        "datetime" => json!({ "type": "string", "format": "date-time" }),
-        "time" => json!({ "type": "string", "format": "time" }),
-        "anyuri" => json!({ "type": "string", "format": "uri" }),
-        _ => json!({ "type": "string" }),
-    }
 }
 
 /// Add a slot's value constraints to its scalar schema: `pattern` for strings,
@@ -1123,40 +1089,42 @@ types:
         );
     }
 
+    /// A type with no `typeof` is the JSON type its `uri`'s datatype holds,
+    /// a full IRI matched as its CURIE is.
     #[test]
-    fn xsd_datatypes_map_to_expected_json_types() {
-        assert_eq!(xsd_json_type("xsd:integer"), json!({ "type": "integer" }));
-        assert_eq!(xsd_json_type("xsd:long"), json!({ "type": "integer" }));
-        assert_eq!(
-            xsd_json_type("xsd:nonNegativeInteger"),
-            json!({ "type": "integer" })
-        );
-        assert_eq!(xsd_json_type("xsd:decimal"), json!({ "type": "number" }));
-        assert_eq!(xsd_json_type("xsd:double"), json!({ "type": "number" }));
-        assert_eq!(xsd_json_type("xsd:boolean"), json!({ "type": "boolean" }));
-        assert_eq!(
-            xsd_json_type("xsd:date"),
-            json!({ "type": "string", "format": "date" })
-        );
-        assert_eq!(
-            xsd_json_type("xsd:dateTime"),
-            json!({ "type": "string", "format": "date-time" })
-        );
-        assert_eq!(
-            xsd_json_type("xsd:time"),
-            json!({ "type": "string", "format": "time" })
-        );
-        assert_eq!(
-            xsd_json_type("xsd:anyURI"),
-            json!({ "type": "string", "format": "uri" })
-        );
-        // A full IRI is matched on its local name.
-        assert_eq!(
-            xsd_json_type("http://www.w3.org/2001/XMLSchema#integer"),
-            json!({ "type": "integer" })
-        );
-        // An unrecognized datatype falls back to string.
-        assert_eq!(xsd_json_type("xsd:hexBinary"), json!({ "type": "string" }));
+    fn a_root_type_s_uri_maps_to_its_json_type() {
+        let cases = [
+            ("xsd:integer", json!({ "type": "integer" })),
+            ("xsd:long", json!({ "type": "integer" })),
+            ("xsd:nonNegativeInteger", json!({ "type": "integer" })),
+            ("xsd:byte", json!({ "type": "integer" })),
+            ("xsd:unsignedShort", json!({ "type": "integer" })),
+            ("xsd:unsignedByte", json!({ "type": "integer" })),
+            ("xsd:decimal", json!({ "type": "number" })),
+            ("xsd:double", json!({ "type": "number" })),
+            ("xsd:boolean", json!({ "type": "boolean" })),
+            ("xsd:date", json!({ "type": "string", "format": "date" })),
+            (
+                "xsd:dateTime",
+                json!({ "type": "string", "format": "date-time" }),
+            ),
+            ("xsd:time", json!({ "type": "string", "format": "time" })),
+            ("xsd:anyURI", json!({ "type": "string", "format": "uri" })),
+            (
+                "http://www.w3.org/2001/XMLSchema#integer",
+                json!({ "type": "integer" }),
+            ),
+            ("xsd:hexBinary", json!({ "type": "string" })),
+            // XSD's local names are case-sensitive.
+            ("xsd:datetime", json!({ "type": "string" })),
+        ];
+        for (uri, expected) in cases {
+            let mut schema = SchemaDefinition::new("t");
+            let mut type_def = crate::linkml::TypeDefinition::new("T");
+            type_def.uri = Some(uri.to_string());
+            schema.types.insert("T".to_string(), type_def);
+            assert_eq!(resolve_type_schema(&schema, "T"), expected, "uri {uri}");
+        }
     }
 
     #[test]
@@ -1168,18 +1136,24 @@ types:
   Bare: {}
   Loopy:
     typeof: Loopy
+  Dangling: {typeof: Missing, pattern: '^x'}
 ",
         )
         .expect("parse schema");
         // A type with neither `typeof` nor `uri` defaults to string.
         assert_eq!(
-            resolve_type_schema(&schema, "Bare", &mut Vec::new()),
+            resolve_type_schema(&schema, "Bare"),
             json!({ "type": "string" })
         );
         // A `typeof` cycle terminates at string rather than recursing forever.
         assert_eq!(
-            resolve_type_schema(&schema, "Loopy", &mut Vec::new()),
+            resolve_type_schema(&schema, "Loopy"),
             json!({ "type": "string" })
+        );
+        assert_eq!(
+            resolve_type_schema(&schema, "Dangling"),
+            json!({ "type": "string", "pattern": "^x" }),
+            "a `typeof` naming no type keeps the type's own pattern"
         );
     }
 

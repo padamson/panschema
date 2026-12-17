@@ -166,19 +166,25 @@ renders an enum card per enum; the graph hover reuses it.
 ## TypeDefinition
 
 The HTML **Types** section ([feature 02 slice 18](features/02-core-ontology-documentation.md))
-renders a type card per type; the graph hover reuses it. Types still
-produce no RDF, and no Postgres output either — a `TypeDefinition` isn't
-a table, and the Postgres writer resolves scalar ranges via its own
-built-in mapping rather than consulting `TypeDefinition`.
+renders a type card per type; the graph hover reuses it. A slot ranged on
+a custom type takes the type's datatype (the nearest `uri` up its
+`typeof` chain that names an XSD datatype, else its base primitive's) in
+the SHACL shapes and the records' literals, and its nearest `pattern`
+(the slot's own first) in `verify`, the shapes, and JSON Schema, all
+read through the model
+([feature 63](features/63-custom-types-in-rdf-and-verify.md)). A `uri`
+outside XSD types no literal, where `linkml-convert` writes one. The OWL
+declares no type yet, and the Postgres writer takes only the base
+primitive, with no `CHECK` for the type's pattern.
 
 | Metaslot | IR | HTML | Graph | RDF | Rust | Postgres | Notes |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|---|
 | `name` | ● | ● | ● | ✗ | ◐ | ✗ | `#type-` card; node; primitives handled by hardcoded range mapping, not type defs |
 | `description` | ● | ● | ● | ✗ | ○ | ✗ | card; tooltip |
-| `typeof` | ● | ● | ● | ✗ | ○ | ✗ | "Type of" row; `type_of` edge in graph |
-| `uri` | ● | ● | ● | ✗ | ○ | ✗ | card URI row; node URI |
-| `pattern` | ● | ● | ○ | ✗ | ○ | ✗ | card Pattern row |
-| `base` `repr` `type_uri` `minimum_value` `maximum_value` `union_of` | ✗ | — | — | — | — | — | not modeled |
+| `typeof` | ● | ● | ● | ◐ | ○ | ✗ | "Type of" row; `type_of` edge in graph; SHACL and the records read the chain's base and datatype |
+| `uri` | ● | ● | ● | ◐ | ○ | ✗ | card URI row; node URI; the nearest one up the chain that names an XSD datatype is a typed slot's `sh:datatype` and its records' literal datatype, and one outside XSD is neither |
+| `pattern` | ● | ● | ○ | ◐ | ○ | ✗ | card Pattern row; the nearest one binds a typed slot's text values in `verify` and its `sh:pattern`, unless the slot states its own |
+| `base` `repr` `type_uri` `minimum_value` `maximum_value` `union_of` | ✗ | — | — | — | — | — | not modeled. LinkML's validator reads a root type's `base` as its primitive; panschema reads a root type's XSD `uri` instead, and a root type with neither reaches no primitive |
 
 ---
 

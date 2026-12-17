@@ -189,6 +189,7 @@ Input → Reader → LinkML IR → [Filters] → Writer → Output
 | 59 | [Classes as Their Own Node Shapes](features/59-classes-as-their-own-node-shapes.md) | Each class's SHACL node shape is the class IRI, as `gen-shacl` writes it, so the shapes mint no IRI of their own | **Complete; ships in the next release** |
 | 60 | [Closed Node Shapes](features/60-closed-node-shapes.md) | Concrete classes' shapes are closed as `gen-shacl` closes them, and records' RDF carries no `rdfs:label`, so panschema's records pass its shapes | **Complete; ships in the next release** |
 | 62 | [Property Shapes That Match `verify`](features/62-property-shapes-that-match-verify.md) | SHACL property shapes bound a single-valued slot with `sh:maxCount 1`, apply a rule triggered by an enum value, and constrain an `any_of` union; `verify` checks a union as the shapes do, and a reference's class at every class range | **Complete; ships in the next release** |
+| 63 | [Custom Types in RDF and `verify`](features/63-custom-types-in-rdf-and-verify.md) | A slot ranged on a custom type holds the type's datatype, `pattern`, and value bounds in `verify`, the SHACL shapes, the records' RDF, and the OWL, which declares the type as an `rdfs:Datatype` | In progress |
 
 ## Delivery Approach
 

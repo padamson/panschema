@@ -154,6 +154,32 @@ writes for it. It is what panschema's property shapes and its record RDF
 are compared against for cardinality and `any_of`.
 
 ```bash
+uv run --project conformance conformance/probe_custom_types.py
+```
+
+The custom-types probe ranges a slot on each of a set of `types:` entries
+(with a `pattern`, built on one with and without a pattern of its own,
+with an XSD `uri`, with value bounds, with a `uri` outside XSD, a root
+type with a `uri` and a `base`) and puts them through `gen-owl`,
+`gen-shacl`, `linkml-convert`, and `linkml.validator`. The validator
+applies the nearest pattern, the slot's own first and then each type's up
+the `typeof` chain, and to a string alone; it takes each bound from the
+nearest declaration that states it; it reads a root type's `base` as the
+value's kind; and it never reads a type's `uri`, so `-1` is valid under
+`xsd:nonNegativeInteger`. A union branch that names a type takes the
+type's pattern whether or not the type is the default range. `gen-shacl`
+writes the nearest `uri` as `sh:datatype`, drops a type's bounds, and
+writes a slot's pattern beside its type's and an integer type's pattern,
+both of which the validator does not apply. `linkml-convert` writes each
+value as a literal of the nearest `uri`, including one outside XSD
+(`"0.5"^^ex:Quotient`) and one the datatype cannot hold
+(`"tomorrow"^^xsd:dateTime`). `gen-owl` declares a type an `rdfs:Datatype`
+only with types as literals, and gives a typed slot no `rdfs:range`. It
+is what `verify`, the property shapes, and the record RDF are compared
+against for a custom type. `gen-owl` and `gen-shacl` fetch from
+`w3id.org`, so run it with network access.
+
+```bash
 uv run --project conformance conformance/probe_mixin_flag.py
 ```
 

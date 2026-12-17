@@ -383,6 +383,55 @@ fn induced_slot(
     (definition, induced)
 }
 
+/// A pattern a value meets, and the type that states it where the slot or
+/// union branch it is read at states none of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatedPattern<'a> {
+    pub pattern: &'a str,
+    pub of_type: Option<&'a str>,
+}
+
+/// `def`'s own pattern, else the nearest one up the `typeof` chain of the
+/// type `range` names, as LinkML's validator reads a pattern
+/// (`conformance/probe_custom_types.py`).
+fn pattern_at<'a>(
+    def: &'a SlotDefinition,
+    range: Option<&str>,
+    schema: &'a SchemaDefinition,
+) -> Option<StatedPattern<'a>> {
+    if let Some(pattern) = def.pattern.as_deref() {
+        return Some(StatedPattern {
+            pattern,
+            of_type: None,
+        });
+    }
+    let (of_type, pattern) = crate::primitives::type_pattern(schema, range?)?;
+    Some(StatedPattern {
+        pattern,
+        of_type: Some(of_type),
+    })
+}
+
+/// The pattern a value at `slot` meets: its own, else its type's, the type
+/// being the one its [`binding_range`] names. A default range beside a
+/// union binds nothing, so its type's pattern does not apply.
+pub fn slot_pattern<'a>(
+    slot: &'a SlotDefinition,
+    schema: &'a SchemaDefinition,
+) -> Option<StatedPattern<'a>> {
+    pattern_at(slot, binding_range(slot, schema), schema)
+}
+
+/// The pattern a value at a union branch meets: the branch's own, else its
+/// type's. The range a branch names binds whether or not it is the default
+/// range, so its type's pattern applies either way.
+pub fn branch_pattern<'a>(
+    branch: &'a SlotDefinition,
+    schema: &'a SchemaDefinition,
+) -> Option<StatedPattern<'a>> {
+    pattern_at(branch, branch.range.as_deref(), schema)
+}
+
 /// The range `slot` states beside its `any_of`, which binds as well as
 /// the union, as LinkML's validator reads it: its `range`, unless that is
 /// the schema's `default_range`, which LinkML leaves out beside a union.

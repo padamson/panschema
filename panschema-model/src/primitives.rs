@@ -33,6 +33,10 @@ pub fn canonical_primitive(name: &str) -> Option<&'static str> {
     })
 }
 
+/// The XSD namespace, which a type's `uri` may name with the `xsd:` prefix
+/// whether or not the schema declares it.
+pub const XSD_NS: &str = "http://www.w3.org/2001/XMLSchema#";
+
 /// The absolute XSD datatype IRI for a LinkML primitive range, or `None` when
 /// `name` is not a built-in primitive. Callers emit no datatype for `None`
 /// rather than fabricating a nonexistent `xsd:{name}` IRI (the finding behind
@@ -63,27 +67,25 @@ pub fn xsd_datatype(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The typed-literal parts a **conforming** value takes under `range`:
-/// `Some((lexical, datatype IRI))` exactly when `range` canonicalizes to a
-/// built-in primitive, the value's kind matches it, the lexical form is
-/// faithful in that datatype's lexical space, and the datatype's value space
-/// can hold it. `None` for everything else — a non-primitive range, or a
-/// value the datatype cannot stand behind (`5.7` under `integer`, `NaN`
-/// under `decimal`, `tomorrow` under `date`, an f32-overflowing value under
-/// `float`) — and the caller keeps the authored value-kind form, so nothing
-/// vanishes and the schema's shapes report the mismatch visibly instead of
-/// this table minting an ill-formed or silently converted literal.
+/// The lexical form a **conforming** value takes under `primitive`:
+/// `Some` exactly when the value's kind matches it, the lexical form is
+/// faithful in its datatype's lexical space, and the datatype's value space
+/// can hold it. `None` for a value the datatype cannot stand behind (`5.7`
+/// under `integer`, `NaN` under `decimal`, `tomorrow` under `date`, an
+/// f32-overflowing value under `float`), so the caller keeps the authored
+/// value-kind form: nothing vanishes, and the schema's shapes report the
+/// mismatch visibly instead of a literal being minted ill-formed or
+/// silently converted.
 ///
 /// Lexical gates stop at the datatype's grammar (field ranges included);
 /// calendar-level validity (a February 30th) is a validator concern, not a
 /// serialization one.
-pub fn range_typed_literal<'a>(
-    range: &str,
+pub fn typed_lexical<'a>(
+    primitive: &str,
     scalar: &'a crate::instances::ScalarValue,
-) -> Option<(std::borrow::Cow<'a, str>, &'static str)> {
+) -> Option<std::borrow::Cow<'a, str>> {
     use crate::instances::ScalarValue;
     use std::borrow::Cow;
-    let primitive = canonical_primitive(range)?;
     if !kind_matches(primitive, scalar) {
         return None;
     }
@@ -121,7 +123,7 @@ pub fn range_typed_literal<'a>(
         // minted.
         _ => Cow::Owned(crate::instances::scalar_to_display(scalar)),
     };
-    Some((lexical, xsd_datatype(primitive)?))
+    Some(lexical)
 }
 
 /// A scalar's kind with its indefinite article — `"an integer"`, `"a
@@ -234,6 +236,28 @@ fn is_xsd_datetime(s: &str) -> bool {
     }
 }
 
+/// The custom types `range` names and builds on, nearest first: the
+/// `types:` entry it names, then each one up its `typeof` chain, stopping
+/// at a built-in primitive, a name no type has, or a type already listed
+/// (a cycle). Empty for a built-in primitive or a name no type has. Every
+/// reading of a type walks this, so they agree on what a type builds on.
+pub fn type_chain<'a>(
+    schema: &'a crate::linkml::SchemaDefinition,
+    range: &str,
+) -> Vec<(&'a str, &'a crate::linkml::TypeDefinition)> {
+    let mut chain: Vec<(&str, &crate::linkml::TypeDefinition)> = Vec::new();
+    let mut current = Some(range);
+    while let Some(name) = current
+        && canonical_primitive(name).is_none()
+        && let Some((name, type_def)) = schema.types.get_key_value(name)
+        && !chain.iter().any(|(_, seen)| std::ptr::eq(*seen, type_def))
+    {
+        chain.push((name, type_def));
+        current = type_def.typeof_.as_deref();
+    }
+    chain
+}
+
 /// The built-in primitive a range name ultimately denotes: the name itself
 /// when it is a built-in scalar (aliases canonicalized), the base of a
 /// custom `types:` entry's `typeof` chain, or — for a root type with no
@@ -244,22 +268,103 @@ pub fn effective_primitive(
     schema: &crate::linkml::SchemaDefinition,
     range: &str,
 ) -> Option<&'static str> {
-    let mut seen: Vec<&str> = Vec::new();
-    let mut current = range;
-    loop {
-        if let Some(p) = canonical_primitive(current) {
-            return Some(p);
-        }
-        if seen.contains(&current) {
-            return None;
-        }
-        seen.push(current);
-        let type_def = schema.types.get(current)?;
-        match type_def.typeof_.as_deref() {
-            Some(parent) => current = parent,
-            None => return type_def.uri.as_deref().and_then(primitive_for_datatype_uri),
-        }
+    if let Some(primitive) = canonical_primitive(range) {
+        return Some(primitive);
     }
+    let (_, root) = *type_chain(schema, range).last()?;
+    match root.typeof_.as_deref() {
+        Some(parent) => canonical_primitive(parent),
+        None => root.uri.as_deref().and_then(primitive_for_datatype_uri),
+    }
+}
+
+/// The pattern a value under `range` meets by its type, after the name of
+/// the type that states it: the nearest one up the type's `typeof` chain,
+/// as LinkML's validator reads it (`conformance/probe_custom_types.py`).
+/// `None` for a built-in.
+pub fn type_pattern<'a>(
+    schema: &'a crate::linkml::SchemaDefinition,
+    range: &str,
+) -> Option<(&'a str, &'a str)> {
+    type_chain(schema, range)
+        .into_iter()
+        .find_map(|(name, type_def)| Some((name, type_def.pattern.as_deref()?)))
+}
+
+/// How a value under a range is written as a typed literal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiteralType {
+    /// The built-in primitive the range reaches, whose kind a value has.
+    pub primitive: &'static str,
+    /// The XSD datatype the literal carries.
+    pub datatype: &'static str,
+    /// The datatype a type's `uri` states, which a value has to fit as
+    /// well as its primitive.
+    stated: Option<XsdDatatype>,
+}
+
+impl LiteralType {
+    /// The literal type of `range`: the primitive it reaches
+    /// ([`effective_primitive`]), and for its datatype the nearest `uri` up
+    /// the type's `typeof` chain that names an XSD datatype panschema can
+    /// check a value against, else the primitive's own. A `uri` outside
+    /// XSD does not type a literal: no SPARQL or SHACL engine can order or
+    /// compare a literal of a datatype it does not know, so the value keeps
+    /// the XSD datatype it has. `None` for a range that reaches no
+    /// primitive.
+    pub fn of(schema: &crate::linkml::SchemaDefinition, range: &str) -> Option<Self> {
+        let primitive = effective_primitive(schema, range)?;
+        let stated = type_chain(schema, range)
+            .into_iter()
+            .find_map(|(_, type_def)| {
+                let uri = type_def.uri.as_deref()?;
+                let iri = crate::linkml_resolve::expand_curie(schema, uri).or_else(|| {
+                    uri.strip_prefix("xsd:")
+                        .map(|local| format!("{XSD_NS}{local}"))
+                })?;
+                xsd_datatype_named(iri.strip_prefix(XSD_NS)?)
+            });
+        Some(Self {
+            primitive,
+            datatype: stated.map_or_else(|| xsd_datatype(primitive), |stated| Some(stated.iri))?,
+            stated,
+        })
+    }
+
+    /// The lexical form a **conforming** value takes as a literal of this
+    /// type: its primitive's ([`typed_lexical`]), where that form is also
+    /// one the stated datatype holds. `None` for a value the datatype
+    /// cannot stand behind (`tomorrow` under a string type whose `uri` is
+    /// `xsd:dateTime`, `-1` under `xsd:nonNegativeInteger`), so the caller
+    /// keeps the authored form and no ill-typed literal is minted.
+    pub fn lexical<'a>(
+        &self,
+        scalar: &'a crate::instances::ScalarValue,
+    ) -> Option<std::borrow::Cow<'a, str>> {
+        let lexical = typed_lexical(self.primitive, scalar)?;
+        if let Some(stated) = self.stated
+            && (stated.primitive != self.primitive || stated.holds.is_some())
+        {
+            let value = parse_lexical(stated.primitive, &lexical)?;
+            typed_lexical(stated.primitive, &value)?;
+            if let Some((least, most)) = stated.holds {
+                let crate::instances::ScalarValue::Integer(n) = value else {
+                    return None;
+                };
+                (least..=most).contains(&i128::from(n)).then_some(())?;
+            }
+        }
+        Some(lexical)
+    }
+}
+
+/// Whether a value of `primitive` is text, which a pattern applies to: a
+/// number or a boolean is not.
+pub fn is_text(primitive: &str) -> bool {
+    !matches!(
+        primitive,
+        "integer" | "float" | "double" | "decimal" | "boolean"
+    )
 }
 
 /// Whether a scalar's kind satisfies a primitive range, with JSON Schema
@@ -310,21 +415,93 @@ pub fn parse_lexical(primitive: &str, text: &str) -> Option<crate::instances::Sc
 /// for datatypes with no primitive counterpart.
 fn primitive_for_datatype_uri(uri: &str) -> Option<&'static str> {
     let local = uri.rsplit(['#', ':', '/']).next()?;
-    Some(match local {
-        "string" | "normalizedString" | "token" => "string",
-        "integer" | "int" | "long" | "short" | "byte" | "nonNegativeInteger"
-        | "positiveInteger" | "nonPositiveInteger" | "negativeInteger" | "unsignedLong"
-        | "unsignedInt" | "unsignedShort" | "unsignedByte" => "integer",
-        "float" => "float",
-        "double" => "double",
-        "decimal" => "decimal",
-        "boolean" => "boolean",
-        "date" => "date",
-        "dateTime" => "datetime",
-        "time" => "time",
-        "anyURI" => "uri",
-        "NCName" => "ncname",
+    xsd_datatype_named(local).map(|datatype| datatype.primitive)
+}
+
+/// An XSD datatype panschema can check a value against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct XsdDatatype {
+    iri: &'static str,
+    /// The LinkML primitive whose lexical space the datatype has.
+    primitive: &'static str,
+    /// The least and greatest integer the datatype holds, where it holds
+    /// fewer than `xsd:integer` does.
+    holds: Option<(i128, i128)>,
+}
+
+/// The XSD datatype with the local name `local`, case-sensitive as XSD's
+/// names are.
+fn xsd_datatype_named(local: &str) -> Option<XsdDatatype> {
+    macro_rules! xsd {
+        ($local:literal) => {
+            concat!("http://www.w3.org/2001/XMLSchema#", $local)
+        };
+    }
+    const UNBOUNDED: i128 = i128::MAX;
+    let (iri, primitive, holds) = match local {
+        "string" => (xsd!("string"), "string", None),
+        "normalizedString" => (xsd!("normalizedString"), "string", None),
+        "token" => (xsd!("token"), "string", None),
+        "integer" => (xsd!("integer"), "integer", None),
+        "long" => (
+            xsd!("long"),
+            "integer",
+            Some((i128::from(i64::MIN), i128::from(i64::MAX))),
+        ),
+        "int" => (
+            xsd!("int"),
+            "integer",
+            Some((i128::from(i32::MIN), i128::from(i32::MAX))),
+        ),
+        "short" => (
+            xsd!("short"),
+            "integer",
+            Some((i128::from(i16::MIN), i128::from(i16::MAX))),
+        ),
+        "byte" => (
+            xsd!("byte"),
+            "integer",
+            Some((i128::from(i8::MIN), i128::from(i8::MAX))),
+        ),
+        "nonNegativeInteger" => (xsd!("nonNegativeInteger"), "integer", Some((0, UNBOUNDED))),
+        "positiveInteger" => (xsd!("positiveInteger"), "integer", Some((1, UNBOUNDED))),
+        "nonPositiveInteger" => (xsd!("nonPositiveInteger"), "integer", Some((-UNBOUNDED, 0))),
+        "negativeInteger" => (xsd!("negativeInteger"), "integer", Some((-UNBOUNDED, -1))),
+        "unsignedLong" => (
+            xsd!("unsignedLong"),
+            "integer",
+            Some((0, i128::from(u64::MAX))),
+        ),
+        "unsignedInt" => (
+            xsd!("unsignedInt"),
+            "integer",
+            Some((0, i128::from(u32::MAX))),
+        ),
+        "unsignedShort" => (
+            xsd!("unsignedShort"),
+            "integer",
+            Some((0, i128::from(u16::MAX))),
+        ),
+        "unsignedByte" => (
+            xsd!("unsignedByte"),
+            "integer",
+            Some((0, i128::from(u8::MAX))),
+        ),
+        "float" => (xsd!("float"), "float", None),
+        "double" => (xsd!("double"), "double", None),
+        "decimal" => (xsd!("decimal"), "decimal", None),
+        "boolean" => (xsd!("boolean"), "boolean", None),
+        "date" => (xsd!("date"), "date", None),
+        "dateTime" => (xsd!("dateTime"), "datetime", None),
+        "time" => (xsd!("time"), "time", None),
+        "anyURI" => (xsd!("anyURI"), "uri", None),
+        "NCName" => (xsd!("NCName"), "ncname", None),
         _ => return None,
+    };
+    Some(XsdDatatype {
+        iri,
+        primitive,
+        holds,
     })
 }
 
@@ -444,6 +621,247 @@ mod tests {
     }
 
     #[test]
+    fn a_type_reads_its_literal_type_and_pattern_up_its_chain() {
+        let schema: crate::linkml::SchemaDefinition = serde_norway::from_str(
+            "
+id: https://example.org/t
+name: t
+prefixes:
+  t: https://example.org/t/
+  x: http://www.w3.org/2001/XMLSchema#
+types:
+  Tally: {typeof: integer, uri: xsd:nonNegativeInteger, pattern: '^t'}
+  Count: {typeof: Tally, uri: t:Count, pattern: '^c'}
+  Short: {typeof: Count, uri: x:short}
+  Year: {typeof: integer, uri: xsd:gYear}
+  Miscased: {typeof: string, uri: xsd:datetime}
+  Lookalike: {typeof: string, uri: t:integer}
+  Bare: {typeof: integer}
+  Rooted: {uri: t:Rooted}
+  Loopy: {typeof: Loopy}
+",
+        )
+        .expect("schema");
+        for (range, literal) in [
+            ("string", Some(("string", "string"))),
+            ("Tally", Some(("integer", "nonNegativeInteger"))),
+            ("Count", Some(("integer", "nonNegativeInteger"))),
+            ("Short", Some(("integer", "short"))),
+            ("Year", Some(("integer", "integer"))),
+            ("Miscased", Some(("string", "string"))),
+            ("Lookalike", Some(("string", "string"))),
+            ("Bare", Some(("integer", "integer"))),
+            ("Rooted", None),
+            ("Loopy", None),
+            ("Missing", None),
+        ] {
+            assert_eq!(
+                LiteralType::of(&schema, range).map(|l| (l.primitive, l.datatype.to_string())),
+                literal.map(|(primitive, local)| (primitive, format!("{XSD_NS}{local}"))),
+                "`{range}` takes the nearest `uri` naming an XSD datatype a value can be \
+                 checked against, else its primitive's, and nothing where it reaches no primitive"
+            );
+        }
+        for (range, pattern) in [
+            ("Count", Some(("Count", "^c"))),
+            ("Short", Some(("Count", "^c"))),
+            ("Tally", Some(("Tally", "^t"))),
+            ("string", None),
+        ] {
+            assert_eq!(
+                type_pattern(&schema, range),
+                pattern,
+                "nearest pattern at `{range}`, after the type stating it"
+            );
+        }
+        assert_eq!(
+            type_chain(&schema, "Loopy").len(),
+            1,
+            "a cycle stops the walk"
+        );
+        assert_eq!(
+            type_chain(&schema, "Short").len(),
+            3,
+            "the walk stops at a built-in"
+        );
+    }
+
+    #[test]
+    fn a_literal_of_a_stated_datatype_is_one_the_datatype_holds() {
+        use crate::linkml::{SchemaDefinition, TypeDefinition};
+        let lexical = |typeof_: &str, uri: &str, scalar: ScalarValue| {
+            let mut schema = SchemaDefinition::new("s");
+            let mut type_def = TypeDefinition::new("T");
+            type_def.typeof_ = Some(typeof_.to_string());
+            type_def.uri = Some(uri.to_string());
+            schema.types.insert("T".to_string(), type_def);
+            LiteralType::of(&schema, "T")
+                .expect("a literal type")
+                .lexical(&scalar)
+                .map(std::borrow::Cow::into_owned)
+        };
+        let text = |s: &str| ScalarValue::String(s.to_string());
+        for (typeof_, uri, scalar, expected) in [
+            (
+                "integer",
+                "xsd:nonNegativeInteger",
+                ScalarValue::Integer(0),
+                Some("0"),
+            ),
+            (
+                "integer",
+                "xsd:nonNegativeInteger",
+                ScalarValue::Integer(-1),
+                None,
+            ),
+            (
+                "integer",
+                "xsd:positiveInteger",
+                ScalarValue::Integer(1),
+                Some("1"),
+            ),
+            (
+                "integer",
+                "xsd:positiveInteger",
+                ScalarValue::Integer(0),
+                None,
+            ),
+            (
+                "integer",
+                "xsd:nonPositiveInteger",
+                ScalarValue::Integer(0),
+                Some("0"),
+            ),
+            (
+                "integer",
+                "xsd:nonPositiveInteger",
+                ScalarValue::Integer(1),
+                None,
+            ),
+            (
+                "integer",
+                "xsd:negativeInteger",
+                ScalarValue::Integer(-1),
+                Some("-1"),
+            ),
+            (
+                "integer",
+                "xsd:negativeInteger",
+                ScalarValue::Integer(0),
+                None,
+            ),
+            (
+                "integer",
+                "xsd:byte",
+                ScalarValue::Integer(-128),
+                Some("-128"),
+            ),
+            ("integer", "xsd:byte", ScalarValue::Integer(128), None),
+            (
+                "integer",
+                "xsd:short",
+                ScalarValue::Integer(32_767),
+                Some("32767"),
+            ),
+            ("integer", "xsd:short", ScalarValue::Integer(-32_769), None),
+            (
+                "integer",
+                "xsd:int",
+                ScalarValue::Integer(-2_147_483_648),
+                Some("-2147483648"),
+            ),
+            (
+                "integer",
+                "xsd:int",
+                ScalarValue::Integer(2_147_483_648),
+                None,
+            ),
+            (
+                "integer",
+                "xsd:long",
+                ScalarValue::Integer(i64::MIN),
+                Some("-9223372036854775808"),
+            ),
+            (
+                "integer",
+                "xsd:unsignedByte",
+                ScalarValue::Integer(255),
+                Some("255"),
+            ),
+            (
+                "integer",
+                "xsd:unsignedByte",
+                ScalarValue::Integer(256),
+                None,
+            ),
+            (
+                "integer",
+                "xsd:unsignedShort",
+                ScalarValue::Integer(65_535),
+                Some("65535"),
+            ),
+            (
+                "integer",
+                "xsd:unsignedShort",
+                ScalarValue::Integer(-1),
+                None,
+            ),
+            (
+                "integer",
+                "xsd:unsignedInt",
+                ScalarValue::Integer(4_294_967_295),
+                Some("4294967295"),
+            ),
+            (
+                "integer",
+                "xsd:unsignedInt",
+                ScalarValue::Integer(4_294_967_296),
+                None,
+            ),
+            (
+                "integer",
+                "xsd:unsignedLong",
+                ScalarValue::Integer(i64::MAX),
+                Some("9223372036854775807"),
+            ),
+            (
+                "integer",
+                "xsd:unsignedLong",
+                ScalarValue::Integer(-1),
+                None,
+            ),
+            (
+                "integer",
+                "xsd:integer",
+                ScalarValue::Integer(-1),
+                Some("-1"),
+            ),
+            ("integer", "xsd:string", ScalarValue::Integer(5), Some("5")),
+            (
+                "string",
+                "xsd:dateTime",
+                text("2024-01-01T00:00:00"),
+                Some("2024-01-01T00:00:00"),
+            ),
+            ("string", "xsd:dateTime", text("tomorrow"), None),
+            ("string", "xsd:integer", text("12"), Some("12")),
+            ("string", "xsd:integer", text("abc"), None),
+            ("string", "xsd:nonNegativeInteger", text("-3"), None),
+            ("float", "xsd:decimal", ScalarValue::Float(2.5), Some("2.5")),
+            ("float", "xsd:decimal", ScalarValue::Float(f64::NAN), None),
+            ("double", "xsd:float", ScalarValue::Float(1.5), Some("1.5")),
+            ("double", "xsd:float", ScalarValue::Float(1e300), None),
+            ("integer", "xsd:nonNegativeInteger", text("5"), None),
+        ] {
+            assert_eq!(
+                lexical(typeof_, uri, scalar.clone()).as_deref(),
+                expected,
+                "{scalar:?} under a `{typeof_}` type whose `uri` is `{uri}`"
+            );
+        }
+    }
+
+    #[test]
     fn every_builtin_primitive_canonicalizes_to_itself() {
         // Each canonical primitive name resolves to itself (pins every arm so
         // dropping one is caught, not silently None).
@@ -505,8 +923,12 @@ mod tests {
     use crate::instances::ScalarValue;
     use std::borrow::Cow;
 
+    /// A built-in range's typed literal: its lexical form and datatype.
     fn typed(range: &str, scalar: &ScalarValue) -> Option<(String, &'static str)> {
-        range_typed_literal(range, scalar).map(|(lexical, dt)| (lexical.into_owned(), dt))
+        let schema = crate::linkml::SchemaDefinition::new("s");
+        let primitive = effective_primitive(&schema, range)?;
+        let lexical = typed_lexical(primitive, scalar)?;
+        Some((lexical.into_owned(), xsd_datatype(primitive)?))
     }
 
     #[test]
@@ -570,7 +992,7 @@ mod tests {
     #[test]
     fn the_string_passthrough_borrows_rather_than_cloning() {
         let value = ScalarValue::String("hello".into());
-        let (lexical, _) = range_typed_literal("string", &value).expect("conforms");
+        let lexical = typed_lexical("string", &value).expect("conforms");
         assert!(
             matches!(lexical, Cow::Borrowed("hello")),
             "the dominant string case must not allocate"

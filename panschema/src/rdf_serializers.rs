@@ -29,7 +29,7 @@ pub(crate) const DCTERMS_NS: &str = "http://purl.org/dc/terms/";
 pub(crate) const DCAT_NS: &str = "http://www.w3.org/ns/dcat#";
 const SKOS_NS: &str = "http://www.w3.org/2004/02/skos/core#";
 pub(crate) const SH_NS: &str = "http://www.w3.org/ns/shacl#";
-pub(crate) const XSD_NS: &str = "http://www.w3.org/2001/XMLSchema#";
+pub(crate) use crate::primitives::XSD_NS;
 pub(crate) const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 pub(crate) const RDFS_NS: &str = "http://www.w3.org/2000/01/rdf-schema#";
 
@@ -1086,8 +1086,8 @@ struct Candidate<'a> {
     /// The facets of the `any_of` branches the range sits in, which a
     /// value there has to meet.
     within: Vec<crate::validate::ValueFacets>,
-    /// The range a literal under `range` is typed by ([`literal_range`]).
-    literal_range: Option<std::borrow::Cow<'a, str>>,
+    /// How a literal under `range` is typed ([`literal_range`]).
+    literal: Option<crate::primitives::LiteralType>,
 }
 
 /// How a value at a slot is written: what the OWL declares the slot's
@@ -1120,16 +1120,17 @@ impl<'a> ValueTyping<'a> {
         use crate::validate::ValueFacets;
         fn branches<'a>(
             slot: &'a SlotDefinition,
+            schema: &SchemaDefinition,
             within: &[ValueFacets],
             into: &mut Vec<(&'a str, Vec<ValueFacets>)>,
         ) {
             for branch in &slot.any_of {
                 let mut within = within.to_vec();
-                within.push(ValueFacets::of(branch));
+                within.push(ValueFacets::of(branch, schema));
                 if let Some(range) = branch.range.as_deref() {
                     into.push((range, within.clone()));
                 }
-                branches(branch, &within, into);
+                branches(branch, schema, &within, into);
             }
         }
         let own = crate::linkml_resolve::binding_range(slot, schema);
@@ -1143,11 +1144,12 @@ impl<'a> ValueTyping<'a> {
                 )
             });
         let mut ranged: Vec<_> = own.map(|range| (range, Vec::new())).into_iter().collect();
-        branches(slot, &[], &mut ranged);
+        branches(slot, schema, &[], &mut ranged);
         let candidates = ranged
             .into_iter()
             .map(|(range, within)| Candidate {
-                literal_range: literal_range(range, literal, schema),
+                literal: literal_range(range, literal, schema)
+                    .and_then(|range| crate::primitives::LiteralType::of(schema, &range)),
                 range,
                 within,
             })
@@ -1235,13 +1237,14 @@ fn stated_under(
     scalar: &crate::instances::ScalarValue,
     schema: &SchemaDefinition,
 ) -> Option<IoResult<Node>> {
-    use sophia::api::term::Term;
     if let Some(enum_def) = schema.enums.get(candidate.range) {
         let authored = crate::instances::scalar_to_display(scalar);
         return enum_value_term(candidate.range, enum_def, &authored, literal, schema);
     }
-    crate::primitives::range_typed_literal(candidate.literal_range.as_deref()?, scalar)
-        .map(|(lexical, datatype)| Ok(typed_literal(&lexical, datatype).into_term()))
+    use sophia::api::term::Term;
+    let literal = candidate.literal.as_ref()?;
+    let lexical = literal.lexical(scalar)?;
+    Some(Ok(typed_literal(&lexical, literal.datatype).into_term()))
 }
 
 const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
@@ -1565,7 +1568,7 @@ impl<'a> PropertyConstraints<'a> {
     fn from_slot(
         slot: &'a SlotDefinition,
         single_valued_is_stated: bool,
-        schema: &SchemaDefinition,
+        schema: &'a SchemaDefinition,
     ) -> Self {
         let cardinality = crate::linkml_resolve::effective_cardinality(slot);
         let single_valued = single_valued_is_stated && !cardinality.multivalued;
@@ -1576,19 +1579,25 @@ impl<'a> PropertyConstraints<'a> {
             // A single-valued slot holds at most one value, as `gen-shacl`
             // bounds it.
             max_cardinality: cardinality.max.or(single_valued.then_some(1)),
-            ..Self::from_branch(slot)
+            pattern: crate::linkml_resolve::slot_pattern(slot, schema).map(|stated| stated.pattern),
+            ..Self::from_branch(slot, schema)
         }
     }
 
     /// A slot's value constraints apart from its count, or one branch of
     /// its `any_of`, whose range and facets LinkML binds per branch.
-    fn from_branch(branch: &'a SlotDefinition) -> Self {
+    fn from_branch(branch: &'a SlotDefinition, schema: &'a SchemaDefinition) -> Self {
         Self {
             range: branch.range.as_deref(),
-            pattern: branch.pattern.as_deref(),
+            pattern: crate::linkml_resolve::branch_pattern(branch, schema)
+                .map(|stated| stated.pattern),
             min_value: branch.minimum_value,
             max_value: branch.maximum_value,
-            any_of: branch.any_of.iter().map(Self::from_branch).collect(),
+            any_of: branch
+                .any_of
+                .iter()
+                .map(|branch| Self::from_branch(branch, schema))
+                .collect(),
             close_enum_range: true,
             ..Default::default()
         }
@@ -1808,6 +1817,7 @@ fn emit_property_shape(
         typing,
         cited: false,
         typed: false,
+        text: true,
     };
     emit_constraint_fields(graph, t, &prop_shape, schema, c, above)
 }
@@ -1825,6 +1835,11 @@ struct Above<'t> {
     /// member under it states none: a slot's `float` and a branch's
     /// `integer` both admit `5`, which no literal meets as two datatypes.
     typed: bool,
+    /// Whether a value under the datatype stated above is text. A pattern
+    /// binds text alone, as LinkML's validator and `verify` read one, where
+    /// `sh:pattern` tests any literal's lexical form, so it is stated only
+    /// of text.
+    text: bool,
 }
 
 /// Emit `c`'s value constraints onto `node` — the body shared by a full
@@ -1842,6 +1857,7 @@ fn emit_constraint_fields(
 ) -> IoResult<()> {
     let literal = above.typing.literal;
     let mut typed = above.typed;
+    let mut text = above.text;
     if let Some(range) = c.range {
         if let Some(enum_def) = schema.enums.get(range) {
             // An enum range closes the value set over the terms the A-box
@@ -1860,14 +1876,15 @@ fn emit_constraint_fields(
         {
             let target_iri = make_iri(&class_iri_string(range, target, schema))?;
             triple(graph, prop_shape, &t.class, &target_iri)?;
-        } else if let Some(xsd) = literal_range(range, above.cited, schema)
-            .and_then(|range| crate::primitives::xsd_datatype_iri(&range))
+        } else if let Some(stated) = literal_range(range, above.cited, schema)
+            .and_then(|range| crate::primitives::LiteralType::of(schema, &range))
         {
-            // Only a built-in primitive gets an `sh:datatype`; a typo has no
-            // XSD datatype, so emit none rather than a fabricated
-            // `xsd:{name}`.
+            // Only a range that reaches a built-in primitive gets an
+            // `sh:datatype`; a typo has none, so emit none rather than a
+            // fabricated `xsd:{name}`.
             if !typed {
-                triple(graph, prop_shape, &t.datatype, &make_iri(&xsd)?)?;
+                triple(graph, prop_shape, &t.datatype, &make_iri(stated.datatype)?)?;
+                text = crate::primitives::is_text(stated.primitive);
             }
             typed = true;
         }
@@ -1899,7 +1916,9 @@ fn emit_constraint_fields(
     if let Some(max) = effective_max {
         triple(graph, prop_shape, &t.max_count, max as i32)?;
     }
-    if let Some(pattern) = c.pattern {
+    if let Some(pattern) = c.pattern
+        && text
+    {
         triple(graph, prop_shape, &t.pattern, pattern)?;
     }
     if let Some(min) = c.min_value {
@@ -1956,6 +1975,7 @@ fn emit_constraint_fields(
             let below = Above {
                 cited,
                 typed,
+                text,
                 ..above
             };
             emit_constraint_fields(&mut members, t, &member, schema, alt, below)?;
@@ -3893,7 +3913,7 @@ enums:
   Mood:
     permissible_values: {calm: {}}
 types:
-  Measure: {typeof: string}
+  Measure: {}
   Count: {typeof: integer}
 slots:
   state: {range: Mood}
@@ -5150,6 +5170,202 @@ classes:
                  whose records the shapes state as IRIs",
             ],
             "a condition on whether the slot has a record at all stays"
+        );
+    }
+
+    /// Slots ranged on custom types, with one record whose values conform
+    /// and one whose values the stated XSD datatype cannot hold.
+    const CUSTOM_TYPES: (&str, &str) = (
+        "id: https://example.org/t
+name: t
+prefixes:
+  t: https://example.org/t/
+default_prefix: t
+default_range: string
+types:
+  Zip: {typeof: string, pattern: '^[0-9]{5}$'}
+  LocalZip: {typeof: Zip, pattern: '^9'}
+  PlainZip: {typeof: Zip}
+  Tally: {typeof: integer, uri: xsd:nonNegativeInteger}
+  Code: {typeof: string, uri: t:Code}
+  Count: {typeof: Tally, uri: t:Count}
+  Year: {typeof: integer, uri: xsd:gYear}
+  Quotient: {typeof: double, uri: t:Quotient}
+  Moment: {typeof: string, uri: xsd:dateTime}
+  Port: {typeof: integer, pattern: '^[0-9]{4}$'}
+  Stamp: {typeof: string}
+classes:
+  Box:
+    tree_root: true
+    attributes:
+      widgets: {range: Widget, multivalued: true, inlined_as_list: true}
+  Widget:
+    attributes:
+      id: {identifier: true}
+      zip: {range: Zip}
+      local: {range: LocalZip}
+      plain: {range: PlainZip}
+      tally: {range: Tally}
+      code: {range: Code}
+      ones: {range: Zip, pattern: '^1'}
+      count: {range: Count}
+      year: {range: Year}
+      ratio: {range: Quotient, minimum_value: 0, maximum_value: 1}
+      moment: {range: Moment}
+      port: {range: Port}
+      gated: {range: integer, any_of: [{pattern: '^9'}, {pattern: '^1'}]}
+      dated: {any_of: [{range: Stamp, any_of: [{range: decimal}, {range: date}]}]}
+",
+        "widgets:
+  - {id: w1, zip: '12345', local: '91234', plain: '12345', tally: 5, code: c-1, ones: '12345',
+     count: 3, year: 2024, ratio: 0.5, moment: '2024-01-01T00:00:00', port: 80,
+     dated: '2024-01-01'}
+  - {id: w2, tally: -1, moment: tomorrow}
+",
+    );
+
+    /// A record's literals at its custom-typed slots, read from the
+    /// N-Triples as written: a store may canonicalize a derived XSD
+    /// datatype to the one it derives from.
+    fn custom_typed_literals<'g>(graph: &'g str, record: &str) -> Vec<&'g str> {
+        let subject = format!("<https://example.org/t/{record}>\t<https://example.org/t/");
+        let mut literals: Vec<&str> = graph
+            .lines()
+            .filter_map(|line| line.strip_prefix(subject.as_str()))
+            .filter(|line| line.contains('"') && !line.starts_with("id>"))
+            .collect();
+        literals.sort_unstable();
+        literals
+    }
+
+    /// The shape's datatype is the nearest `uri` up the type's `typeof`
+    /// chain that names an XSD datatype, else the base primitive's, and its
+    /// pattern the nearest one, the slot's own first, where the values are
+    /// text.
+    #[test]
+    fn a_custom_typed_slot_is_shaped_as_its_type() {
+        let (schema, set) = abox(CUSTOM_TYPES.0, CUSTOM_TYPES.1);
+        let graph = ntriples(&schema, set, None);
+        let (store, _) = with_shapes(&schema, &graph);
+        let t = "https://example.org/t/";
+        let xsd = XSD_NS;
+        assert_eq!(
+            oracle::select(
+                &store,
+                &format!(
+                    "SELECT ?v WHERE {{ <{t}Widget> <{SH_NS}property> ?s . ?s <{SH_NS}path> ?p . \
+                     FILTER(?p != <{t}id>) \
+                     OPTIONAL {{ ?s <{SH_NS}datatype> ?d }} \
+                     OPTIONAL {{ ?s <{SH_NS}pattern> ?x }} \
+                     BIND(CONCAT(STRAFTER(STR(?p), \"{t}\"), \" \", COALESCE(STR(?d), \"-\"), \
+                          \" \", COALESCE(?x, \"-\")) AS ?v) }}"
+                )
+            ),
+            [
+                format!("code {xsd}string -"),
+                format!("count {xsd}nonNegativeInteger -"),
+                "dated - -".to_string(),
+                format!("gated {xsd}integer -"),
+                format!("local {xsd}string ^9"),
+                format!("moment {xsd}dateTime -"),
+                format!("ones {xsd}string ^1"),
+                format!("plain {xsd}string ^[0-9]{{5}}$"),
+                format!("port {xsd}integer -"),
+                format!("ratio {xsd}double -"),
+                format!("tally {xsd}nonNegativeInteger -"),
+                format!("year {xsd}integer -"),
+                format!("zip {xsd}string ^[0-9]{{5}}$"),
+            ],
+            "a `uri` types a shape only where it names an XSD datatype a value can be \
+             checked against, and a pattern is stated once and only of text"
+        );
+        assert!(
+            oracle::ask(
+                &store,
+                &format!(
+                    "ASK {{ <{t}Widget> <{SH_NS}property> ?s . ?s <{SH_NS}path> <{t}ratio> ; \
+                     <{SH_NS}minInclusive> ?least ; <{SH_NS}maxInclusive> ?most . \
+                     <{t}w1> <{t}ratio> ?v FILTER(?least <= ?v && ?v <= ?most) }}"
+                )
+            ),
+            "the bound a shape states can be ordered against the record's value"
+        );
+        // A pattern at the slot's shape or at any member of its `sh:or`.
+        let states_a_pattern = |store: &oxigraph::store::Store, slot: &str| {
+            oracle::ask(
+                store,
+                &format!(
+                    "ASK {{ ?s <{SH_NS}path> <{t}{slot}> . \
+                     ?s (<{SH_NS}or>/<{RDF_NS}rest>*/<{RDF_NS}first>)* ?m . \
+                     ?m <{SH_NS}pattern> ?x }}"
+                ),
+            )
+        };
+        assert!(
+            !states_a_pattern(&store, "gated"),
+            "a branch under a slot whose values are numbers states no pattern either"
+        );
+        let (defaulted, _) = abox(
+            "id: https://example.org/t
+name: t
+prefixes:
+  t: https://example.org/t/
+default_prefix: t
+default_range: Zip
+types:
+  Zip: {typeof: string, pattern: '^[0-9]{5}$'}
+classes:
+  Widget:
+    attributes:
+      id: {identifier: true, range: string}
+      zip: {}
+      beside_union: {any_of: [{range: string}, {range: integer}]}
+    slot_usage:
+      beside_union: {range: Zip}
+",
+            "{}",
+        );
+        let shapes = oracle::load(oxigraph::io::RdfFormat::Turtle, &shapes_turtle(&defaulted));
+        assert!(
+            states_a_pattern(&shapes, "zip"),
+            "a slot that takes the default range takes its type's pattern"
+        );
+        assert!(
+            !states_a_pattern(&shapes, "beside_union"),
+            "a default range restated beside a union brings no pattern of its type"
+        );
+    }
+
+    #[test]
+    fn a_custom_typed_value_is_a_literal_of_its_type_s_xsd_datatype() {
+        let (schema, set) = abox(CUSTOM_TYPES.0, CUSTOM_TYPES.1);
+        let graph = ntriples(&schema, set, None);
+        let xsd = XSD_NS;
+        assert_eq!(
+            custom_typed_literals(&graph, "w1"),
+            [
+                "code>\t\"c-1\"\t.".to_string(),
+                format!("count>\t\"3\"^^<{xsd}nonNegativeInteger>\t."),
+                "dated>\t\"2024-01-01\"\t.".to_string(),
+                "local>\t\"91234\"\t.".to_string(),
+                format!("moment>\t\"2024-01-01T00:00:00\"^^<{xsd}dateTime>\t."),
+                "ones>\t\"12345\"\t.".to_string(),
+                "plain>\t\"12345\"\t.".to_string(),
+                format!("port>\t\"80\"^^<{xsd}integer>\t."),
+                format!("ratio>\t\"0.5\"^^<{xsd}double>\t."),
+                format!("tally>\t\"5\"^^<{xsd}nonNegativeInteger>\t."),
+                format!("year>\t\"2024\"^^<{xsd}integer>\t."),
+                "zip>\t\"12345\"\t.".to_string(),
+            ],
+            "a value is a literal of the XSD datatype its type states, else its primitive's"
+        );
+        assert_eq!(
+            custom_typed_literals(&graph, "w2"),
+            [
+                "moment>\t\"tomorrow\"\t.".to_string(),
+                format!("tally>\t\"-1\"^^<{xsd}integer>\t."),
+            ],
+            "a value the stated datatype cannot hold stays as authored"
         );
     }
 }
