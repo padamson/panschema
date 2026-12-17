@@ -166,9 +166,14 @@ renders an enum card per enum; the graph hover reuses it.
 ## TypeDefinition
 
 The HTML **Types** section ([feature 02 slice 18](features/02-core-ontology-documentation.md))
-renders a type card per type; the graph hover reuses it. A slot ranged on
+renders a type card per type; the graph hover reuses it. A custom type's
+primitive is the one the nearest `base` up its `typeof` chain names,
+whatever its `uri`, and where no type on the chain states one, the
+built-in the chain ends at; a type whose `base` LinkML does not know,
+and a root type with none, is a string, as LinkML's validator reads it,
+and is reported. A slot ranged on
 a custom type takes the type's datatype (the nearest `uri` up its
-`typeof` chain that names an XSD datatype, else its base primitive's) in
+`typeof` chain that names an XSD datatype, else its primitive's) in
 the SHACL shapes and the records' literals, and its nearest `pattern`,
 `minimum_value`, and `maximum_value` (the slot's own first, each read on
 its own) in `verify`, the shapes, and JSON Schema, all read through the
@@ -188,7 +193,8 @@ and fails `--strict`.
 | `pattern` | ● | ● | ○ | ◐ | ○ | ✗ | card Pattern row; the nearest one binds a typed slot's text values in `verify` and its `sh:pattern`, unless the slot states its own |
 | `minimum_value` `maximum_value` | ● | ● | ○ | ◐ | ○ | ✗ | card Bounds row; the nearest of each binds a typed slot's numbers in `verify`, its `sh:minInclusive`/`sh:maxInclusive`, and JSON Schema's `minimum`/`maximum`, unless the slot states its own, which replaces the type's rather than tightening it (`conformance/probe_custom_types.py`; `gen-shacl` states neither) |
 | `exact_mappings` `close_mappings` `related_mappings` `narrow_mappings` `broad_mappings` | ● | ● | ○ | ✗ | ✗ | ✗ | card Mappings row, as on a class card; the OWL declares no type yet, so none is emitted |
-| `base` `repr` `type_uri` `union_of` | ✗ | — | — | — | — | — | not modeled, and reported as such. LinkML's validator reads a root type's `base` as its primitive; panschema reads a root type's XSD `uri` instead, and a root type with neither reaches no primitive |
+| `base` | ● | ● | ○ | ◐ | ● | ● | card Base row; the primitive a type's values have (`str`, `int`, `Bool`, `XSDDate`, ..., matched in any case, with `integer`, `boolean`, `double`, and `decimal` read as LinkML's validator reads them), the nearest one up the `typeof` chain, which decides a typed slot's kind in `verify`, its JSON type, Rust field, and column, and its shape's and literals' datatype unless an XSD `uri` names another. A type whose `base` LinkML does not know, or a root type with none, is a string and draws `schema/type-without-base`, which `--strict` refuses (`conformance/probe_custom_types.py`). The pattern `base: NCName` implies in LinkML's validator is not applied |
+| `repr` `type_uri` `union_of` | ✗ | — | — | — | — | — | not modeled, and reported as such |
 
 ---
 

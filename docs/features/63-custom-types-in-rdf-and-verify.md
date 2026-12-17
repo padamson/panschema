@@ -42,9 +42,12 @@ each. LinkML reads them this way:
   valid under an integer type with `pattern: '^[0-9]{4}$'`. A union
   branch that names a type takes the type's pattern, whether or not the
   type is the schema's default range.
-- **Base.** A root type declared with `uri` and `base` and no `typeof`
-  is checked by its `base`: `5` is rejected under `RootCode: {uri:
-  ex:RootCode, base: str}`.
+- **Base.** A value's kind is the one the nearest `base` up the chain
+  names. A root type declared with `uri` and `base` and no `typeof` is
+  checked by its `base`: `5` is rejected under `RootCode: {uri:
+  ex:RootCode, base: str}`. A derived type's own `base` outranks the
+  type it is built on: `{typeof: integer, base: str}` takes `abc` and
+  rejects `7`.
 - **OWL.** `gen-owl` by default writes each type as an `owl:Class` and
   every slot as an `owl:ObjectProperty` with no range. With types as
   literals (`--no-type-objects`), it declares each type an
@@ -147,22 +150,42 @@ reported, not dropped.
 
 ### Slice 3: A root type's `base`
 
-**Status:** Not Started
+**Status:** Complete
 
-**User Value:** A root type declared the way LinkML's own types are, with
-a `uri` and a `base` and no `typeof`, is checked and written by its base,
+**User Value:** A type that states a `base`, as LinkML's own types do
+with a `uri` and no `typeof`, is checked and written by that base,
 whatever its `uri` names.
 
 **Acceptance Criteria:**
-- [ ] A type's `base` loads, and a type with no `typeof` reaches the
-      primitive its `base` names (`str` a string, `int` an integer, and
-      so on), as LinkML's validator reads it: `root: 5` is rejected at
-      `RootCode: {uri: ex:RootCode, base: str}`. A probe settles which
-      binds where a root type's `base` and an XSD `uri` name different
-      primitives.
-- [ ] The slot's shape and a record's literal take that primitive's XSD
-      datatype, and the JSON Schema, Rust, and Postgres writers its type.
-- [ ] The CHANGELOG says a root type's `base` now decides its primitive.
+- [x] A type's `base` loads, and a type reaches the primitive the
+      nearest `base` up its `typeof` chain names (`str` a string, `int`
+      an integer, and so on, in any case, with the other spellings
+      LinkML's validator reads), as the validator reads it
+      (`a_type_reaches_the_primitive_its_nearest_base_names_whatever_its_uri`).
+      The probe settles a `base` and an XSD `uri` that name different
+      primitives: the `base` binds, so `7` is rejected and `abc` taken at
+      `{uri: xsd:integer, base: str}`, and at `{typeof: integer, base:
+      str}`
+      (`a_type_s_nearest_base_decides_its_kind_and_its_uri_does_not`).
+- [x] The slot's shape and a record's literal take that primitive's XSD
+      datatype, unless an XSD `uri` names another
+      (`a_custom_typed_slot_is_shaped_as_its_type`,
+      `a_custom_typed_value_is_a_literal_of_its_type_s_xsd_datatype`), and
+      the JSON Schema, Rust, and Postgres writers its type
+      (`a_root_type_is_the_json_type_its_base_names_whatever_its_uri`,
+      `type_for_range_resolves_a_custom_type_to_its_base`,
+      `a_custom_type_column_takes_its_base_primitive_type`).
+- [x] A type whose `base` LinkML does not know, or a root type with
+      none, is a string, as LinkML's validator reads it, and is reported
+      as `schema/type-without-base`, which `--strict` refuses
+      (`a_type_with_no_base_linkml_knows_is_reported`).
+- [x] A conforming value under a type whose XSD `uri` differs from its
+      primitive is written as that datatype spells it (`TRUE` under a
+      string type whose `uri` is `xsd:boolean` is `"true"^^xsd:boolean`)
+      (`a_literal_of_a_stated_datatype_is_one_the_datatype_holds`).
+- [x] The type's card states its `base`
+      (`html_writer_renders_enum_and_type_sections`).
+- [x] The CHANGELOG says a root type's `base` now decides its primitive.
 
 ### Slice 4: Custom types as OWL datatypes
 
@@ -223,10 +246,42 @@ its own OWL back with the type intact.
   default range: the validator rejects `9abc` at a branch naming the
   default type. Only at the slot itself is a default range beside a
   union left out.
-- A root type with no `typeof` whose `uri` names no XSD datatype
-  panschema reads reaches no primitive until its `base` is read (slice
-  3): `verify` does not check a value's kind there, and no shape or
-  literal states a datatype.
+- A type's nearest `base` decides its primitive, and its `uri` only the
+  datatype a conforming value's literal carries. Under
+  `{uri: xsd:integer, base: str}`, `verify` takes `abc` and rejects `7`,
+  `'7'` is written `"7"^^xsd:integer`, and `abc` stays a plain string,
+  which the shape's `sh:datatype` rejects, as it does `tomorrow` under a
+  string type whose `uri` is `xsd:dateTime`. panschema read such a type
+  by its `uri` before, as an integer.
+- A root type with no `base`, and a type whose `base` LinkML does not
+  know, is a string in every output, as LinkML's validator,
+  `gen-json-schema`, and `gen-sqltables` read it, and is reported.
+  `gen-pydantic` and `linkml-convert` refuse the root type; a derived
+  type with an unknown `base` converts.
+- LinkML's validator and its runtime disagree at a derived type that
+  restates its `base`. Under `{typeof: integer, base: str}` the
+  validator, `gen-json-schema`, `gen-pydantic`, and `gen-sqltables` read
+  a string, while `linkml-convert` reads the value by the `typeof` and
+  refuses `abc`; under `{typeof: string, base: int}` it turns `7` into
+  text and then fails its own validation. panschema follows the
+  validator in every output, and does not report such a type.
+  `gen-shacl` gives the slot the `typeof` chain's datatype
+  (`xsd:integer` under the first), where panschema's shape states the
+  primitive's, so the shape and `verify` agree.
+- LinkML's validator reads more spellings of a `base` than its runtime
+  builds: it lowercases the name and takes `integer`, `bool`, `boolean`,
+  `double`, and `decimal` beside the Python names LinkML's own types
+  use, while `linkml-convert` refuses each of those on a root type.
+  panschema reads what the validator reads and reports none of them.
+- `base: NCName` implies a pattern in LinkML's validator when the type
+  states none (`a b` is rejected). panschema does not apply it, at a
+  custom type or at the built-in `ncname`; a follow-up.
+- `base: float` reaches `double`: a Python `float` is one, and LinkML's
+  own `float` and `double` types both state it.
+- A value the stated XSD datatype holds is written in that datatype's
+  spelling, not as authored: under a string type whose `uri` is
+  `xsd:boolean`, `TRUE` was written `"TRUE"^^xsd:boolean`, outside the
+  datatype's lexical space, and is now `"true"^^xsd:boolean`.
 - `gen-owl` with types as literals declares a derived type as the
   intersection of its base type and its own facets, so its OWL rejects
   what the validator takes (`9abc` at `LocalZip`). panschema restricts
@@ -244,6 +299,17 @@ its own OWL back with the type intact.
   branch's range as JSON Schema already did
   (`a_custom_type_s_pattern_binds_unless_a_nearer_one_replaces_it`,
   `a_custom_typed_slot_is_shaped_as_its_type`).
+- A name declared both as a class and as a type is read as the type by
+  LinkML's validator and `gen-json-schema` (`7` valid, a record
+  rejected), and `linkml-lint` reports nothing. panschema's writers and
+  `verify` read it as the class, as they did before this feature; a
+  type with no `base` reading as a string does not change that.
+- A branch naming a type that is not the default range, beside a union
+  of its own, binds both: under a string type with a union of `decimal`
+  and `date`, the probe takes a date's text alone, and `linkml-convert`
+  writes it as a plain string. A type with nothing in it is such a
+  string type, so `verify` now rejects a number there, and the record
+  states the text as an `xsd:string` where it stated an `xsd:date`.
 - A union value takes the first branch whose facets it meets, its type's
   bounds included, as feature 62 types a value by a branch's own bounds:
   `11` under `{any_of: [{range: Small}, {range: decimal}]}` is an

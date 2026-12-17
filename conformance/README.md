@@ -159,19 +159,37 @@ uv run --project conformance conformance/probe_custom_types.py
 
 The custom-types probe ranges a slot on each of a set of `types:` entries
 (with a `pattern`, built on one with and without a pattern of its own,
-with an XSD `uri`, with value bounds, with a `uri` outside XSD, a root
-type with a `uri` and a `base`) and puts them through `gen-owl`,
-`gen-shacl`, `linkml-convert`, and `linkml.validator`. The validator
+with an XSD `uri`, with value bounds, with a `uri` outside XSD, root
+types with a `uri` and a `base`, derived types that state a `base` of
+their own) and puts them through `gen-owl`,
+`gen-shacl`, `gen-json-schema`, `gen-pydantic`, `gen-sqltables`,
+`linkml-convert`, and `linkml.validator`. The validator
 applies the nearest pattern, the slot's own first and then each type's up
 the `typeof` chain, and to a string alone; it takes each bound from the
-nearest declaration that states it; it reads a root type's `base` as the
-value's kind; and it never reads a type's `uri`, so `-1` is valid under
-`xsd:nonNegativeInteger`. A union branch that names a type takes the
+nearest declaration that states it; it reads the nearest `base` up the
+chain as the value's kind, a derived type's own before its parent's
+(`{typeof: integer, base: str}` takes `abc` and rejects `7`), and a
+type whose nearest `base` it does not know, or a root type with none, as
+a string; and it never reads a type's `uri`, so `-1` is valid under
+`xsd:nonNegativeInteger` and `7` is rejected under `base: str` with
+`uri: xsd:integer`. It matches a `base` in any case, and reads `integer`,
+`boolean`, `bool`, `double`, and `decimal` beside the names LinkML's own
+types use; `base: NCName` also implies a pattern (`a b` is rejected),
+which panschema does not apply. `gen-json-schema`, `gen-pydantic`, and
+`gen-sqltables` follow the `base` too (`int` is an `integer`, an `int`,
+and an `INTEGER`). LinkML's runtime is stricter than its validator:
+`linkml-convert` refuses a root type with no `base`, a root type whose
+`base` is not one of the runtime's own classes (`bool`, `integer`,
+`double`), and any record with a value at a derived type that restates
+its `base`, since the runtime reads such a value by the type's `typeof`.
+A union branch that names a type takes the
 type's pattern whether or not the type is the default range, and takes
 the type's bounds. A branch naming the default range beside its own
 union does not bind that range's kind (`12345` as a number is valid
 under the string type `Zip` there), as a slot's default range beside a
-union does not. `gen-shacl`
+union does not. A branch naming another type beside its own union binds
+both: under a string type with a union of `decimal` and `date`, only a
+date's text is valid, and `linkml-convert` writes it as a plain string. `gen-shacl`
 writes the nearest `uri` as `sh:datatype`, drops a type's bounds, and
 writes a slot's pattern beside its type's and an integer type's pattern,
 both of which the validator does not apply. `linkml-convert` writes each

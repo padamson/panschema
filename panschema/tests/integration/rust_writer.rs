@@ -428,8 +428,8 @@ fn main() {
         prefix: "db".to_string(),
         enabled: false,
         verbose: true,
-        // Custom-type ranges compile as their base primitives: a `typeof`
-        // chain as `i64`, a `uri:`-declared root type as `String`.
+        // Custom-type ranges compile as their primitives: a `typeof` chain
+        // as `i64`, a root type as the `String` its `base` names.
         score: Some(7),
         note: Some("free text".to_string()),
     };

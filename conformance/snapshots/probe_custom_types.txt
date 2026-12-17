@@ -9,6 +9,17 @@ gen-owl: each type
   Quotient: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf https://w3id.org/linkml/Double
   Stamp: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf https://w3id.org/linkml/String
   RootCode: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf [ owl:onDataRange ex:RootCode; owl:onProperty https://w3id.org/linkml/topValue; owl:qualifiedCardinality "1"^^xsd:integer; rdf:type owl:Restriction ]
+  RootNum: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf [ owl:onDataRange ex:RootNum; owl:onProperty https://w3id.org/linkml/topValue; owl:qualifiedCardinality "1"^^xsd:integer; rdf:type owl:Restriction ]
+  RootInt: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf [ owl:onDataRange ex:RootInt; owl:onProperty https://w3id.org/linkml/topValue; owl:qualifiedCardinality "1"^^xsd:integer; rdf:type owl:Restriction ]
+  RootFloat: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf [ owl:onDataRange ex:RootFloat; owl:onProperty https://w3id.org/linkml/topValue; owl:qualifiedCardinality "1"^^xsd:integer; rdf:type owl:Restriction ]
+  RootBool: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf [ owl:onDataRange ex:RootBool; owl:onProperty https://w3id.org/linkml/topValue; owl:qualifiedCardinality "1"^^xsd:integer; rdf:type owl:Restriction ]
+  RootDay: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf [ owl:onDataRange ex:RootDay; owl:onProperty https://w3id.org/linkml/topValue; owl:qualifiedCardinality "1"^^xsd:integer; rdf:type owl:Restriction ]
+  UnderRoot: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf ex:RootInt
+  RootDouble: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf [ owl:onDataRange ex:RootDouble; owl:onProperty https://w3id.org/linkml/topValue; owl:qualifiedCardinality "1"^^xsd:integer; rdf:type owl:Restriction ]
+  Respelled: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf https://w3id.org/linkml/Integer
+  Recounted: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf https://w3id.org/linkml/String
+  UnderRespelled: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf ex:Respelled
+  RootName: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf [ owl:onDataRange ex:RootName; owl:onProperty https://w3id.org/linkml/topValue; owl:qualifiedCardinality "1"^^xsd:integer; rdf:type owl:Restriction ]
   Port: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf https://w3id.org/linkml/Integer
 gen-owl: each slot's kind and range
   zip: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
@@ -23,6 +34,18 @@ gen-owl: each slot's kind and range
   ratio: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
   stamp: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
   root: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  rootnum: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  rootint: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  rootfloat: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  rootbool: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  rootday: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  underroot: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  rootdouble: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  rebased_str: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  rebased_int: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  rebased_under: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  rootname: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  layered: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
   port: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
   either: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
   measure: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
@@ -32,13 +55,24 @@ gen-owl --no-type-objects --no-metaclasses: each type
   LocalZip: owl:equivalentClass [ owl:intersectionOf ( ex:Zip xsd:string [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^9" ] ); rdf:type rdfs:Datatype ] ); rdf:type rdfs:Datatype ]; rdf:type rdfs:Datatype
   PlainZip: owl:equivalentClass [ owl:intersectionOf ( ex:Zip xsd:string [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^[0-9]{5}$" ] ); rdf:type rdfs:Datatype ] ); rdf:type rdfs:Datatype ]; rdf:type rdfs:Datatype
   Tally: nothing
-  Small: owl:equivalentClass [ owl:intersectionOf ( xsd:integer xsd:integer [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:minInclusive "1"^^xsd:integer ] ); rdf:type rdfs:Datatype ] [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "10"^^xsd:integer ] ); rdf:type rdfs:Datatype ] ) ]; rdf:type rdfs:Datatype
+  Small: owl:equivalentClass [ owl:intersectionOf ( xsd:integer xsd:integer [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:minInclusive "1"^^xsd:integer ] ); rdf:type rdfs:Datatype ] [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "10"^^xsd:integer ] ); rdf:type rdfs:Datatype ] ); rdf:type rdfs:Datatype ]; rdf:type rdfs:Datatype
   Wider: owl:equivalentClass [ owl:intersectionOf ( ex:Small xsd:integer [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:minInclusive "1"^^xsd:integer ] ); rdf:type rdfs:Datatype ] [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "20"^^xsd:integer ] ); rdf:type rdfs:Datatype ] ); rdf:type rdfs:Datatype ]; rdf:type rdfs:Datatype
   Code: owl:equivalentClass xsd:string; rdf:type rdfs:Datatype
   Quotient: owl:equivalentClass xsd:double; rdf:type rdfs:Datatype
   Stamp: nothing
   RootCode: rdf:type rdfs:Datatype
-  Port: owl:equivalentClass [ owl:intersectionOf ( xsd:integer xsd:integer [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^[0-9]{4}$" ] ); rdf:type rdfs:Datatype ] ) ]; rdf:type rdfs:Datatype
+  RootNum: nothing
+  RootInt: rdf:type rdfs:Datatype
+  RootFloat: rdf:type rdfs:Datatype
+  RootBool: rdf:type rdfs:Datatype
+  RootDay: rdf:type rdfs:Datatype
+  UnderRoot: owl:equivalentClass [ owl:intersectionOf ( ex:RootInt ex:RootInt ); rdf:type rdfs:Datatype ]; rdf:type rdfs:Datatype
+  RootDouble: nothing
+  Respelled: owl:equivalentClass [ owl:intersectionOf ( xsd:integer xsd:integer ); rdf:type rdfs:Datatype ]; rdf:type rdfs:Datatype
+  Recounted: owl:equivalentClass [ owl:intersectionOf ( xsd:string xsd:string ) ]; rdf:type rdfs:Datatype
+  UnderRespelled: owl:equivalentClass [ owl:intersectionOf ( ex:Respelled xsd:integer ); rdf:type rdfs:Datatype ]; rdf:type rdfs:Datatype
+  RootName: rdf:type rdfs:Datatype
+  Port: owl:equivalentClass [ owl:intersectionOf ( xsd:integer xsd:integer [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^[0-9]{4}$" ] ); rdf:type rdfs:Datatype ] ); rdf:type rdfs:Datatype ]; rdf:type rdfs:Datatype
 gen-owl --no-type-objects --no-metaclasses: each slot's kind and range
   zip: owl:DatatypeProperty; range none
   local: owl:DatatypeProperty; range none
@@ -52,6 +86,18 @@ gen-owl --no-type-objects --no-metaclasses: each slot's kind and range
   ratio: owl:DatatypeProperty; range none
   stamp: owl:DatatypeProperty; range none
   root: owl:DatatypeProperty; range none
+  rootnum: owl:DatatypeProperty; range none
+  rootint: owl:DatatypeProperty; range none
+  rootfloat: owl:DatatypeProperty; range none
+  rootbool: owl:DatatypeProperty; range none
+  rootday: owl:DatatypeProperty; range none
+  underroot: owl:DatatypeProperty; range none
+  rootdouble: owl:DatatypeProperty; range none
+  rebased_str: owl:DatatypeProperty; range none
+  rebased_int: owl:DatatypeProperty; range none
+  rebased_under: owl:DatatypeProperty; range none
+  rootname: owl:DatatypeProperty; range none
+  layered: owl:DatatypeProperty; range none
   port: owl:DatatypeProperty; range none
   either: owl:DatatypeProperty; range none
   measure: owl:DatatypeProperty; range none
@@ -59,6 +105,7 @@ gen-owl --no-type-objects --no-metaclasses: each slot's kind and range
 gen-shacl: Widget's property shapes
   ex:code: sh:datatype ex:Code; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
   ex:either: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:date; sh:nodeKind sh:Literal ] )
+  ex:layered: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype ex:Measure; sh:nodeKind sh:Literal ] )
   ex:local: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal; sh:pattern "^9"
   ex:measure: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:decimal; sh:nodeKind sh:Literal ] )
   ex:ones: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal; sh:pattern "^1"; sh:pattern "^[0-9]{5}$"
@@ -66,12 +113,36 @@ gen-shacl: Widget's property shapes
   ex:port: sh:datatype xsd:integer; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal; sh:pattern "^[0-9]{4}$"
   ex:raised: sh:datatype xsd:integer; sh:maxCount "1"^^xsd:integer; sh:maxInclusive "20"^^xsd:integer; sh:nodeKind sh:Literal
   ex:ratio: sh:datatype ex:Quotient; sh:maxCount "1"^^xsd:integer; sh:maxInclusive "1"^^xsd:integer; sh:minInclusive "0"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:rebased_int: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:rebased_str: sh:datatype xsd:integer; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:rebased_under: sh:datatype xsd:integer; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
   ex:root: sh:datatype ex:RootCode; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:rootbool: sh:datatype ex:RootBool; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:rootday: sh:datatype ex:RootDay; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:rootdouble: sh:datatype xsd:double; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:rootfloat: sh:datatype ex:RootFloat; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:rootint: sh:datatype ex:RootInt; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:rootname: sh:datatype ex:RootName; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:rootnum: sh:datatype xsd:integer; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
   ex:small: sh:datatype xsd:integer; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
   ex:stamp: sh:datatype xsd:dateTime; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
   ex:tally: sh:datatype xsd:nonNegativeInteger; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
+  ex:underroot: sh:datatype ex:RootInt; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
   ex:wider: sh:datatype xsd:integer; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
   ex:zip: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal; sh:pattern "^[0-9]{5}$"
+gen-json-schema, gen-pydantic, gen-sqltables: each root-typed slot
+  root: json {"type": ["string", "null"]}; pydantic dict[str, Any]; sql root TEXT
+  rootnum: json {"type": ["string", "null"]}; pydantic Optional[str]; sql rootnum TEXT
+  rootint: json {"type": ["integer", "null"]}; pydantic Optional[int]; sql rootint INTEGER
+  rootfloat: json {"type": ["number", "null"]}; pydantic Optional[float]; sql rootfloat FLOAT
+  rootbool: json {"type": ["boolean", "null"]}; pydantic Optional[Bool]; sql rootbool BOOLEAN
+  rootday: json {"format": "date", "type": ["string", "null"]}; pydantic Optional[date]; sql rootday DATE
+  underroot: json {"type": ["integer", "null"]}; pydantic Optional[int]; sql underroot TEXT
+  rootdouble: json {"type": ["number", "null"]}; pydantic Optional[float]; sql rootdouble FLOAT
+  rebased_str: json {"type": ["string", "null"]}; pydantic Optional[str]; sql rebased_str TEXT
+  rebased_int: json {"type": ["integer", "null"]}; pydantic Optional[int]; sql rebased_int INTEGER
+  rebased_under: json {"type": ["string", "null"]}; pydantic Optional[str]; sql rebased_under TEXT
+  rootname: json {"pattern": "^[a-zA-Z_][\\w.-]*$", "type": ["string", "null"]}; pydantic Optional[NCName]; sql rootname TEXT
 linkml.validator: one value at a typed slot
   zip = "12345": valid
   zip = "abc": rejected
@@ -97,6 +168,33 @@ linkml.validator: one value at a typed slot
   stamp = "tomorrow": valid
   root = "r-1": valid
   root = 5: rejected
+  rootnum = "abc": valid
+  rootnum = "7": valid
+  rootnum = 7: rejected
+  rootint = 7: valid
+  rootint = "7": rejected
+  rootint = "abc": rejected
+  rootfloat = 0.5: valid
+  rootfloat = "x": rejected
+  rootbool = true: valid
+  rootbool = "yes": rejected
+  rootday = "2024-01-01": valid
+  rootday = "tomorrow": rejected
+  underroot = 7: valid
+  underroot = "abc": rejected
+  rootdouble = 0.5: valid
+  rootdouble = "x": rejected
+  rebased_str = "abc": valid
+  rebased_str = 7: rejected
+  rebased_int = 7: valid
+  rebased_int = "abc": rejected
+  rebased_under = "abc": valid
+  rebased_under = 7: rejected
+  rootname = "a_b": valid
+  rootname = "a b": rejected
+  layered = "2024-01-02": valid
+  layered = 5: rejected
+  layered = "abc": rejected
   port = 8080: valid
   port = 80: valid
   either = 5: valid
@@ -113,9 +211,56 @@ linkml.validator: a union branch naming a type, with a union of its own
   nested_plain = "51234": rejected
   nested_kind = "12345": valid
   nested_kind = 12345: valid
+a type in a schema of its own
+  RootUri {uri: xsd:integer}
+    linkml.validator takes: "abc", "2024-01-01"
+    gen-json-schema value: {"type": ["string", "null"]}
+    gen-pydantic value: No python type for range: RootUri // TypeDefinition({'name': 'RootUri', 'from_schema': 'https://example.org/t', 'uri': 'xsd:integer'})
+    linkml-convert: ValueError:  type "RootUri" must declare a type base or parent (typeof)
+  RootOdd {uri: ex:RootOdd, base: Nonsense}
+    linkml.validator takes: "abc", "2024-01-01"
+    gen-json-schema value: {"type": ["string", "null"]}
+    gen-pydantic value: Optional[Nonsense]
+    linkml-convert: ImportError: cannot import name 'Nonsense' from 'linkml_runtime.utils.metamodelcore'
+  DerivedOdd {typeof: integer, base: Nonsense}
+    linkml.validator takes: "abc", "2024-01-01"
+    gen-json-schema value: {"type": ["string", "null"]}
+    gen-pydantic value: Optional[Nonsense]
+    linkml-convert: converted
+  Flag {uri: ex:Flag, base: bool}
+    linkml.validator takes: true
+    gen-json-schema value: {"type": ["boolean", "null"]}
+    gen-pydantic value: Optional[bool]
+    linkml-convert: TypeError: type 'bool' is not an acceptable base type
+  Num {uri: ex:Num, base: integer}
+    linkml.validator takes: 7
+    gen-json-schema value: {"type": ["integer", "null"]}
+    gen-pydantic value: Optional[integer]
+    linkml-convert: ImportError: cannot import name 'integer' from 'linkml_runtime.utils.metamodelcore'
+  Dbl {uri: ex:Dbl, base: double}
+    linkml.validator takes: 7, 0.5
+    gen-json-schema value: {"type": ["number", "null"]}
+    gen-pydantic value: Optional[double]
+    linkml-convert: ImportError: cannot import name 'double' from 'linkml_runtime.utils.metamodelcore'
+  Dec {uri: ex:Dec, base: decimal}
+    linkml.validator takes: 7, 0.5
+    gen-json-schema value: {"type": ["number", "null"]}
+    gen-pydantic value: Optional[decimal]
+    linkml-convert: ImportError: cannot import name 'decimal' from 'linkml_runtime.utils.metamodelcore'. Did you mean: 'Decimal'?
+  Day {uri: ex:Day, base: xsddate}
+    linkml.validator takes: "2024-01-01"
+    gen-json-schema value: {"format": "date", "type": ["string", "null"]}
+    gen-pydantic value: Optional[xsddate]
+    linkml-convert: ImportError: cannot import name 'xsddate' from 'linkml_runtime.utils.metamodelcore'. Did you mean: 'XSDDate'?
+  Ident {uri: ex:Ident, base: Identifier}
+    linkml.validator takes: "abc", "2024-01-01"
+    gen-json-schema value: {"type": ["string", "null"]}
+    gen-pydantic value: Optional[Identifier]
+    linkml-convert: converted
 linkml-convert: the record ex:w1
   ex:code "c-1"^^ex:Code
   ex:either "5"^^xsd:integer
+  ex:layered "2024-01-02"
   ex:local "91234"
   ex:measure "11"^^xsd:integer
   ex:ones "12345"
@@ -123,8 +268,20 @@ linkml-convert: the record ex:w1
   ex:port "8080"^^xsd:integer
   ex:ratio "0.5"^^ex:Quotient
   ex:root "r-1"^^ex:RootCode
+  ex:rootbool "true"^^ex:RootBool
+  ex:rootday "2024-01-01"^^ex:RootDay
+  ex:rootdouble "0.5"^^xsd:double
+  ex:rootfloat "0.5"^^ex:RootFloat
+  ex:rootint "7"^^ex:RootInt
+  ex:rootname "a_b"^^ex:RootName
+  ex:rootnum "7"^^xsd:integer
   ex:small "5"^^xsd:integer
   ex:stamp "tomorrow"^^xsd:dateTime
   ex:tally "5"^^xsd:nonNegativeInteger
+  ex:underroot "7"^^xsd:integer
   ex:zip "12345"
   rdf:type ex:Widget
+linkml-convert: the record ex:w2
+  refused: ValueError: invalid literal for int() with base 10: 'abc'
+linkml-convert: the record ex:w3
+  refused: 'message': "'7' is not of type 'integer', 'null' in /widgets/0/rebased_int",

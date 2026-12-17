@@ -1487,8 +1487,8 @@ fn sql_type_for_slot_range(range: Option<&str>, schema: &SchemaDefinition) -> St
 /// fallback below produces for any other unrecognized name — so they're
 /// covered by the fallback rather than listed as their own match arm.
 fn sql_type_for_range(range: &str, schema: &SchemaDefinition) -> &'static str {
-    // Resolve through the shared primitive table — aliases, a custom
-    // `types:` entry's `typeof` chain, a root type's `uri:` — so this
+    // Resolve through the shared primitive table (aliases, a custom
+    // `types:` entry's `typeof` chain, a root type's `base`) so this
     // column agrees with the primitive every other projection resolves the
     // same range to; non-primitives fall through to `text`.
     let canonical = match crate::primitives::effective_primitive(schema, range) {
@@ -1559,11 +1559,10 @@ mod tests {
         );
     }
 
-    /// A custom `types:` entry maps to the column type of its base
-    /// primitive — through a `typeof` chain or a root type's `uri:` — so
-    /// the column agrees with what RDF, SHACL, JSON Schema, and the
-    /// validator all resolve the same range to. A `types:` entry that
-    /// resolves to no primitive keeps the `text` fallback.
+    /// A custom `types:` entry maps to the column type of its primitive,
+    /// reached through its `typeof` chain or a root type's `base`, so the
+    /// column agrees with what RDF, SHACL, JSON Schema, and the validator
+    /// all resolve the same range to.
     #[test]
     fn a_custom_type_column_takes_its_base_primitive_type() {
         use crate::linkml::TypeDefinition;
@@ -1571,15 +1570,25 @@ mod tests {
         let mut score = TypeDefinition::new("Score");
         score.typeof_ = Some("integer".to_string());
         schema.types.insert("Score".to_string(), score);
-        let mut question = TypeDefinition::new("Question");
-        question.uri = Some("xsd:string".to_string());
-        schema.types.insert("Question".to_string(), question);
-        schema
-            .types
-            .insert("Opaque".to_string(), TypeDefinition::new("Opaque"));
+        let mut counted = TypeDefinition::new("Counted");
+        counted.uri = Some("ex:Counted".to_string());
+        counted.base = Some("int".to_string());
+        schema.types.insert("Counted".to_string(), counted);
+        let mut spelled = TypeDefinition::new("Spelled");
+        spelled.uri = Some("xsd:integer".to_string());
+        spelled.base = Some("str".to_string());
+        schema.types.insert("Spelled".to_string(), spelled);
+        let mut opaque = TypeDefinition::new("Opaque");
+        opaque.typeof_ = Some("Missing".to_string());
+        schema.types.insert("Opaque".to_string(), opaque);
 
         assert_eq!(sql_type_for_slot_range(Some("Score"), &schema), "integer");
-        assert_eq!(sql_type_for_slot_range(Some("Question"), &schema), "text");
+        assert_eq!(sql_type_for_slot_range(Some("Counted"), &schema), "integer");
+        assert_eq!(
+            sql_type_for_slot_range(Some("Spelled"), &schema),
+            "text",
+            "the base decides, not an XSD uri naming another primitive"
+        );
         assert_eq!(sql_type_for_slot_range(Some("Opaque"), &schema), "text");
     }
 

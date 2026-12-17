@@ -259,11 +259,15 @@ pub fn type_chain<'a>(
 }
 
 /// The built-in primitive a range name ultimately denotes: the name itself
-/// when it is a built-in scalar (aliases canonicalized), the base of a
-/// custom `types:` entry's `typeof` chain, or — for a root type with no
-/// `typeof:` — the primitive whose lexical space its `uri:` names. `None`
-/// for classes, enums, unknown names, chains that never reach a primitive,
-/// and cycles — a caller that enforces typing must skip rather than guess.
+/// when it is a built-in scalar (aliases canonicalized), else the one a
+/// custom `types:` entry reaches. That is the primitive the nearest `base`
+/// stated up its `typeof` chain names ([`base_primitive`]), a string where
+/// that `base` names no type LinkML knows, and, where no type on the chain
+/// states one, the built-in the chain ends at. A root type that states no
+/// `base` is a string. All as LinkML's validator reads a type, whatever
+/// its `uri`. `None` for classes, enums, unknown names, a `typeof` naming
+/// nothing, and cycles: a caller that enforces typing must skip rather
+/// than guess.
 pub fn effective_primitive(
     schema: &crate::linkml::SchemaDefinition,
     range: &str,
@@ -271,11 +275,44 @@ pub fn effective_primitive(
     if let Some(primitive) = canonical_primitive(range) {
         return Some(primitive);
     }
-    let (_, root) = *type_chain(schema, range).last()?;
+    let chain = type_chain(schema, range);
+    let (_, root) = *chain.last()?;
+    if let Some(base) = chain
+        .iter()
+        .find_map(|(_, type_def)| type_def.base.as_deref())
+    {
+        return Some(base_primitive(base).unwrap_or("string"));
+    }
     match root.typeof_.as_deref() {
         Some(parent) => canonical_primitive(parent),
-        None => root.uri.as_deref().and_then(primitive_for_datatype_uri),
+        None => Some("string"),
     }
+}
+
+/// The built-in primitive a type's `base` names: the Python type LinkML's
+/// own types give as their `base` (`str`, `int`, `Bool`, `XSDDate`, ...),
+/// or one of the other spellings LinkML's validator reads (`integer`,
+/// `boolean`, `double`, `decimal`), in any case, as the validator matches
+/// them. Python's `float` is a double. `None` for a name LinkML does not
+/// know.
+pub fn base_primitive(base: &str) -> Option<&'static str> {
+    Some(match base.to_ascii_lowercase().as_str() {
+        "str" | "identifier" => "string",
+        "int" | "integer" => "integer",
+        "bool" | "boolean" => "boolean",
+        "float" | "double" => "double",
+        "decimal" => "decimal",
+        "xsdtime" => "time",
+        "xsddate" => "date",
+        "xsddatetime" => "datetime",
+        "uriorcurie" => "uriorcurie",
+        "uri" => "uri",
+        "curie" => "curie",
+        "ncname" => "ncname",
+        "elementidentifier" => "objectidentifier",
+        "nodeidentifier" => "nodeidentifier",
+        _ => return None,
+    })
 }
 
 /// How a value under a range is written as a typed literal.
@@ -329,19 +366,24 @@ impl LiteralType {
         scalar: &'a crate::instances::ScalarValue,
     ) -> Option<std::borrow::Cow<'a, str>> {
         let lexical = typed_lexical(self.primitive, scalar)?;
-        if let Some(stated) = self.stated
-            && (stated.primitive != self.primitive || stated.holds.is_some())
-        {
-            let value = parse_lexical(stated.primitive, &lexical)?;
-            typed_lexical(stated.primitive, &value)?;
-            if let Some((least, most)) = stated.holds {
-                let crate::instances::ScalarValue::Integer(n) = value else {
-                    return None;
-                };
-                (least..=most).contains(&i128::from(n)).then_some(())?;
-            }
+        let Some(stated) = self
+            .stated
+            .filter(|stated| stated.primitive != self.primitive || stated.holds.is_some())
+        else {
+            return Some(lexical);
+        };
+        // The value as the stated datatype reads it, written as that
+        // datatype spells it: the authored text may be outside its lexical
+        // space (`TRUE`, `1e5` under `xsd:decimal`) where the value is not.
+        let value = parse_lexical(stated.primitive, &lexical)?;
+        let canonical = typed_lexical(stated.primitive, &value)?.into_owned();
+        if let Some((least, most)) = stated.holds {
+            let crate::instances::ScalarValue::Integer(n) = value else {
+                return None;
+            };
+            (least..=most).contains(&i128::from(n)).then_some(())?;
         }
-        Some(lexical)
+        Some(std::borrow::Cow::Owned(canonical))
     }
 }
 
@@ -395,14 +437,6 @@ pub fn parse_lexical(primitive: &str, text: &str) -> Option<crate::instances::Sc
         },
         _ => Some(ScalarValue::String(text.to_string())),
     }
-}
-
-/// The LinkML primitive whose lexical space an XSD datatype reference
-/// denotes — accepts a CURIE (`xsd:integer`) or an absolute IRI. `None`
-/// for datatypes with no primitive counterpart.
-fn primitive_for_datatype_uri(uri: &str) -> Option<&'static str> {
-    let local = uri.rsplit(['#', ':', '/']).next()?;
-    xsd_datatype_named(local).map(|datatype| datatype.primitive)
 }
 
 /// An XSD datatype panschema can check a value against.
@@ -554,57 +588,90 @@ mod tests {
     }
 
     #[test]
-    fn a_uri_only_type_resolves_to_the_primitive_its_datatype_names() {
-        // Pin every datatype→primitive mapping (as a CURIE, plus one absolute
-        // IRI) so dropping or misrouting an arm is caught, and pin that an
-        // unmapped datatype resolves to nothing rather than a guess.
+    fn a_type_reaches_the_primitive_its_nearest_base_names_whatever_its_uri() {
         use crate::linkml::{SchemaDefinition, TypeDefinition};
-        let type_with_uri = |uri: &str| {
+        let root_type = |uri: Option<&str>, base: Option<&str>| {
             let mut schema = SchemaDefinition::new("s");
             let mut type_def = TypeDefinition::new("T");
-            type_def.uri = Some(uri.to_string());
+            type_def.uri = uri.map(str::to_string);
+            type_def.base = base.map(str::to_string);
             schema.types.insert("T".to_string(), type_def);
             schema
         };
-        for (uri, primitive) in [
-            ("xsd:string", "string"),
-            ("xsd:normalizedString", "string"),
-            ("xsd:token", "string"),
-            ("xsd:integer", "integer"),
-            ("xsd:int", "integer"),
-            ("xsd:long", "integer"),
-            ("xsd:short", "integer"),
-            ("xsd:byte", "integer"),
-            ("xsd:nonNegativeInteger", "integer"),
-            ("xsd:positiveInteger", "integer"),
-            ("xsd:nonPositiveInteger", "integer"),
-            ("xsd:negativeInteger", "integer"),
-            ("xsd:unsignedLong", "integer"),
-            ("xsd:unsignedInt", "integer"),
-            ("xsd:unsignedShort", "integer"),
-            ("xsd:unsignedByte", "integer"),
-            ("xsd:float", "float"),
-            ("xsd:double", "double"),
-            ("xsd:decimal", "decimal"),
-            ("xsd:boolean", "boolean"),
-            ("xsd:date", "date"),
-            ("xsd:dateTime", "datetime"),
-            ("xsd:time", "time"),
-            ("xsd:anyURI", "uri"),
-            ("xsd:NCName", "ncname"),
-            ("http://www.w3.org/2001/XMLSchema#integer", "integer"),
+        // Each `base` LinkML's own `types.yaml` gives its built-in types,
+        // then the other spellings its validator reads, in any case.
+        for (base, primitive) in [
+            ("str", "string"),
+            ("int", "integer"),
+            ("Bool", "boolean"),
+            ("float", "double"),
+            ("Decimal", "decimal"),
+            ("XSDTime", "time"),
+            ("XSDDate", "date"),
+            ("XSDDateTime", "datetime"),
+            ("URIorCURIE", "uriorcurie"),
+            ("URI", "uri"),
+            ("Curie", "curie"),
+            ("NCName", "ncname"),
+            ("ElementIdentifier", "objectidentifier"),
+            ("NodeIdentifier", "nodeidentifier"),
+            ("Identifier", "string"),
+            ("integer", "integer"),
+            ("bool", "boolean"),
+            ("boolean", "boolean"),
+            ("double", "double"),
+            ("decimal", "decimal"),
+            ("xsddate", "date"),
+            ("xsddatetime", "datetime"),
+            ("xsdtime", "time"),
+            ("uri", "uri"),
         ] {
             assert_eq!(
-                effective_primitive(&type_with_uri(uri), "T"),
+                base_primitive(base),
                 Some(primitive),
-                "wrong primitive for `{uri}`"
+                "wrong primitive for `base: {base}`"
+            );
+            assert_eq!(
+                effective_primitive(&root_type(Some("ex:T"), Some(base)), "T"),
+                Some(primitive),
+                "a root type with `base: {base}`"
             );
         }
+        assert_eq!(base_primitive("Nonsense"), None);
         assert_eq!(
-            effective_primitive(&type_with_uri("xsd:hexBinary"), "T"),
-            None,
-            "a datatype with no primitive counterpart is never guessed at"
+            effective_primitive(&root_type(Some("xsd:integer"), Some("str")), "T"),
+            Some("string"),
+            "the base decides, not an XSD uri naming another primitive"
         );
+        for (uri, base) in [
+            (Some("xsd:integer"), None),
+            (Some("ex:T"), Some("Nonsense")),
+        ] {
+            assert_eq!(
+                effective_primitive(&root_type(uri, base), "T"),
+                Some("string"),
+                "a root type with no base LinkML knows reads as a string, uri {uri:?}, base {base:?}"
+            );
+        }
+        let derived: SchemaDefinition = serde_norway::from_str(
+            "name: s\ntypes:\n  Respelled: {typeof: integer, base: str}\n  \
+             Recounted: {typeof: string, base: int}\n  Under: {typeof: Respelled}\n  \
+             Odd: {typeof: integer, base: Nonsense}\n  Plain: {typeof: integer}\n",
+        )
+        .expect("schema");
+        for (range, primitive) in [
+            ("Respelled", "string"),
+            ("Recounted", "integer"),
+            ("Under", "string"),
+            ("Odd", "string"),
+            ("Plain", "integer"),
+        ] {
+            assert_eq!(
+                effective_primitive(&derived, range),
+                Some(primitive),
+                "`{range}` reads the nearest base stated up its chain, else its built-in's"
+            );
+        }
     }
 
     #[test]
@@ -625,6 +692,9 @@ types:
   Lookalike: {typeof: string, uri: t:integer}
   Bare: {typeof: integer}
   Rooted: {uri: t:Rooted}
+  Ratio: {uri: t:Ratio, base: float}
+  Single: {uri: xsd:float, base: float}
+  Respelled: {typeof: integer, base: str}
   Loopy: {typeof: Loopy}
 ",
         )
@@ -638,7 +708,10 @@ types:
             ("Miscased", Some(("string", "string"))),
             ("Lookalike", Some(("string", "string"))),
             ("Bare", Some(("integer", "integer"))),
-            ("Rooted", None),
+            ("Rooted", Some(("string", "string"))),
+            ("Ratio", Some(("double", "double"))),
+            ("Single", Some(("double", "float"))),
+            ("Respelled", Some(("string", "string"))),
             ("Loopy", None),
             ("Missing", None),
         ] {
@@ -820,6 +893,9 @@ types:
             ),
             ("string", "xsd:dateTime", text("tomorrow"), None),
             ("string", "xsd:integer", text("12"), Some("12")),
+            ("string", "xsd:integer", text("+12"), Some("12")),
+            ("string", "xsd:boolean", text("TRUE"), Some("true")),
+            ("string", "xsd:decimal", text("1e5"), Some("100000")),
             ("string", "xsd:integer", text("abc"), None),
             ("string", "xsd:nonNegativeInteger", text("-3"), None),
             ("float", "xsd:decimal", ScalarValue::Float(2.5), Some("2.5")),

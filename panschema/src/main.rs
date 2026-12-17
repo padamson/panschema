@@ -914,12 +914,14 @@ fn format_writes_one_instance_graph(format: &str) -> bool {
 fn strict_blocking_summary(blocking: &panschema::diagnostics::StrictBlocking) -> String {
     format!(
         "{} unmodeled LinkML construct(s), {} dangling reference(s), {} IRI \
-         collision(s), {} untyped slot(s), {} rule constant(s) outside their enum's \
-         values, and {} slot-semantics declaration issue(s) present",
+         collision(s), {} untyped slot(s), {} type(s) with no base LinkML knows, {} rule \
+         constant(s) outside their enum's values, and {} slot-semantics declaration \
+         issue(s) present",
         blocking.unmodeled,
         blocking.dangling,
         blocking.colliding,
         blocking.untyped,
+        blocking.baseless,
         blocking.impossible,
         blocking.slot_semantics
     )

@@ -218,6 +218,9 @@ pub mod kind {
         SCHEMA_CLASS_IRI_COLLISION = "schema/class-iri-collision";
         /// A slot that resolves with no `range`.
         SCHEMA_UNTYPED_SLOT = "schema/untyped-slot";
+        /// A type whose `base` names no type LinkML knows, or a type with
+        /// neither `typeof` nor `base`: LinkML reads its values as strings.
+        SCHEMA_TYPE_WITHOUT_BASE = "schema/type-without-base";
         /// An annotation carrying nested annotations or extensions, which
         /// are dropped.
         SCHEMA_UNMODELED_ANNOTATION_NESTING = "schema/unmodeled-annotation-nesting";

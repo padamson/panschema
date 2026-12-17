@@ -1132,6 +1132,11 @@ pub struct TypeDefinition {
     /// URI for the underlying datatype (e.g., xsd:string)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uri: Option<String>,
+    /// The Python type the type's values are, named as LinkML's own types
+    /// name it (`str`, `int`, `Bool`, `XSDDate`, ...): the nearest one up
+    /// the `typeof` chain decides the type's primitive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     /// Regular expression pattern for validation
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
@@ -1176,6 +1181,7 @@ impl TypeDefinition {
             examples: Vec::new(),
             typeof_: None,
             uri: None,
+            base: None,
             pattern: None,
             minimum_value: None,
             maximum_value: None,

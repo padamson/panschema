@@ -46,16 +46,17 @@ enums:
 
 types:
   # Custom scalar types carry no generated alias, so a field ranging over
-  # one compiles as its base primitive: a `typeof` chain resolves to `i64`
-  # here, and a root type declaring only its `uri:` resolves to `String`.
+  # one compiles as its primitive: a `typeof` chain resolves to `i64` here,
+  # and a root type to the primitive its `base` names, `String`.
   Score:
     name: Score
     description: A bounded integer score.
     typeof: integer
   FreeText:
     name: FreeText
-    description: A root type declared by its XSD datatype alone.
+    description: A root type declared by its base and XSD datatype.
     uri: xsd:string
+    base: str
 
 classes:
   # ---------------------------------------------------------------
@@ -229,7 +230,7 @@ classes:
         range: Score
       note:
         name: note
-        description: A custom type resolved through its declared uri.
+        description: A custom type resolved through its declared base.
         range: FreeText
 
   # ---------------------------------------------------------------

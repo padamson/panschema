@@ -2476,25 +2476,45 @@ classes:
         );
     }
 
-    /// A root `types:` entry that declares its lexical space via `uri:`
-    /// alone (no `typeof:`) enforces that space — the idiomatic spelling
-    /// of a custom root type must not silently escape the kind check.
     #[test]
-    fn a_uri_only_root_type_enforces_its_lexical_space() {
+    fn a_type_s_nearest_base_decides_its_kind_and_its_uri_does_not() {
         let schema: crate::linkml::SchemaDefinition = serde_norway::from_str(
-            "name: s\ntypes:\n  Question:\n    uri: xsd:string\nclasses:\n  Item:\n    tree_root: true\n    attributes:\n      id:\n        identifier: true\n      question:\n        range: Question\n",
+            "name: s\nprefixes:\n  ex: https://example.org/s/\ntypes:\n  \
+             Spelled: {uri: 'xsd:integer', base: str}\n  Counted: {uri: 'ex:Counted', base: int}\n  \
+             Uriless: {uri: 'xsd:integer'}\n  Odd: {uri: 'ex:Odd', base: Nonsense}\n  \
+             Respelled: {typeof: integer, base: str}\n  Flag: {uri: 'ex:Flag', base: bool}\n\
+             classes:\n  Item:\n    tree_root: true\n    attributes:\n      id:\n        \
+             identifier: true\n      spelled: {range: Spelled}\n      counted: {range: Counted}\n      \
+             uriless: {range: Uriless}\n      odd: {range: Odd}\n      \
+             respelled: {range: Respelled}\n      flag: {range: Flag}\n",
         )
         .expect("parse schema");
-        let data: serde_norway::Value =
-            serde_norway::from_str("id: x1\nquestion: 42\n").expect("parse data");
-        let set = crate::instances::InstanceSet::from_linkml_data(&schema, &data);
-        let violations = validate_instances(&schema, &set);
-        assert!(
-            violations
-                .iter()
-                .any(|v| matches!(&v.kind, ViolationKind::ScalarKindOutsideRange { slot, .. } if slot == "question")),
-            "xsd:string via `uri:` types the slot; got: {:?}",
-            violations.iter().map(|v| v.to_string()).collect::<Vec<_>>()
+        let kind_violations = |data: &str| {
+            let data: serde_norway::Value = serde_norway::from_str(data).expect("parse data");
+            let set = crate::instances::InstanceSet::from_linkml_data(&schema, &data);
+            let mut slots: Vec<String> = validate_instances(&schema, &set)
+                .into_iter()
+                .filter_map(|v| match v.kind {
+                    ViolationKind::ScalarKindOutsideRange { slot, .. } => Some(slot),
+                    _ => None,
+                })
+                .collect();
+            slots.sort();
+            slots
+        };
+        assert_eq!(
+            kind_violations(
+                "id: x1\nspelled: abc\ncounted: 7\nuriless: abc\nodd: abc\nrespelled: abc\nflag: true\n"
+            ),
+            Vec::<String>::new(),
+            "each value has the kind its type's nearest base names, or a string's where it names none"
+        );
+        assert_eq!(
+            kind_violations(
+                "id: x1\nspelled: 7\ncounted: '7'\nuriless: 7\nodd: 7\nrespelled: 7\nflag: abc\n"
+            ),
+            ["counted", "flag", "odd", "respelled", "spelled", "uriless"],
+            "a value of another kind is outside each range"
         );
     }
 

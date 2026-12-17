@@ -13,16 +13,22 @@
 {%- endif %}
 
     <div class="entity-details">
-{%- if let Some(base) = base_type.as_ref() %}
+{%- if let Some(parent) = base_type.as_ref() %}
         <div class="detail-row">
             <dt>Type of</dt>
             <dd>
-{%- if !base.id.is_empty() %}
-                <a href="#type-{{ base.id }}" class="entity-ref type-ref">{{ base.label }}</a>
+{%- if !parent.id.is_empty() %}
+                <a href="#type-{{ parent.id }}" class="entity-ref type-ref">{{ parent.label }}</a>
 {%- else %}
-                <span class="entity-ref datatype-ref">{{ base.label }}</span>
+                <span class="entity-ref datatype-ref">{{ parent.label }}</span>
 {%- endif %}
             </dd>
+        </div>
+{%- endif %}
+{%- if let Some(b) = base %}
+        <div class="detail-row">
+            <dt>Base</dt>
+            <dd><code class="mono">{{ b }}</code></dd>
         </div>
 {%- endif %}
 {%- if let Some(u) = uri.as_ref() %}

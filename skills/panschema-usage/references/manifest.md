@@ -124,7 +124,7 @@ too: without it a failing claim warns and exits 0.
 `generate --strict` also refuses to ship what these checks reject for the
 entries it generates, and bare `verify --strict` additionally promotes
 the schema-level diagnostics `generate --strict` refuses (untyped slots,
-dangling schema references), so the check verb covers what the build verb
+types with no `base` LinkML knows, dangling schema references), so the check verb covers what the build verb
 would reject. A `[check.<name>]` naming no `[schemas]` entry is a
 configuration error in every manifest-driven command, not a silent no-op.
 

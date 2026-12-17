@@ -3925,7 +3925,7 @@ enums:
   Mood:
     permissible_values: {calm: {}}
 types:
-  Measure: {}
+  Measure: {uri: u:Measure, base: str}
   Count: {typeof: integer}
 slots:
   state: {range: Mood}
@@ -4059,7 +4059,7 @@ parcels:
                 "load a node".to_string(),
                 format!("load heavy {xsd}string"),
                 format!("marked {u}c1"),
-                format!("measure 2024-01-02 {xsd}date"),
+                format!("measure 2024-01-02 {xsd}string"),
                 format!("mood {u}Mood#calm"),
                 format!("numbered {u}c1"),
                 format!("owner c1 {xsd}string"),
@@ -5208,6 +5208,8 @@ types:
   Stamp: {typeof: string}
   Small: {typeof: integer, minimum_value: 1, maximum_value: 10}
   Wider: {typeof: Small, maximum_value: 20}
+  Counted: {uri: t:Counted, base: int}
+  Spelled: {uri: xsd:integer, base: str}
 classes:
   Box:
     tree_root: true
@@ -5234,12 +5236,14 @@ classes:
       raised: {range: Small, maximum_value: 20}
       either: {any_of: [{range: Small}, {range: date}]}
       measure: {any_of: [{range: Small}, {range: decimal}]}
+      counted: {range: Counted}
+      spelled: {range: Spelled}
 ",
         "widgets:
   - {id: w1, zip: '12345', local: '91234', plain: '12345', tally: 5, code: c-1, ones: '12345',
      count: 3, year: 2024, ratio: 0.5, moment: '2024-01-01T00:00:00', port: 80,
-     dated: '2024-01-01', measure: 5}
-  - {id: w2, tally: -1, moment: tomorrow, measure: 11}
+     dated: '2024-01-01', measure: 5, counted: 7, spelled: '7'}
+  - {id: w2, tally: -1, moment: tomorrow, measure: 11, spelled: abc}
 ",
     );
 
@@ -5283,6 +5287,7 @@ classes:
             [
                 format!("code {xsd}string -"),
                 format!("count {xsd}nonNegativeInteger -"),
+                format!("counted {xsd}integer -"),
                 "dated - -".to_string(),
                 "either - -".to_string(),
                 format!("gated {xsd}integer -"),
@@ -5295,6 +5300,7 @@ classes:
                 format!("raised {xsd}integer -"),
                 format!("ratio {xsd}double -"),
                 format!("small {xsd}integer -"),
+                format!("spelled {xsd}integer -"),
                 format!("tally {xsd}nonNegativeInteger -"),
                 format!("wider {xsd}integer -"),
                 format!("year {xsd}integer -"),
@@ -5418,6 +5424,7 @@ classes:
             [
                 "code>\t\"c-1\"\t.".to_string(),
                 format!("count>\t\"3\"^^<{xsd}nonNegativeInteger>\t."),
+                format!("counted>\t\"7\"^^<{xsd}integer>\t."),
                 "dated>\t\"2024-01-01\"\t.".to_string(),
                 "local>\t\"91234\"\t.".to_string(),
                 format!("measure>\t\"5\"^^<{xsd}integer>\t."),
@@ -5426,6 +5433,7 @@ classes:
                 "plain>\t\"12345\"\t.".to_string(),
                 format!("port>\t\"80\"^^<{xsd}integer>\t."),
                 format!("ratio>\t\"0.5\"^^<{xsd}double>\t."),
+                format!("spelled>\t\"7\"^^<{xsd}integer>\t."),
                 format!("tally>\t\"5\"^^<{xsd}nonNegativeInteger>\t."),
                 format!("year>\t\"2024\"^^<{xsd}integer>\t."),
                 "zip>\t\"12345\"\t.".to_string(),
@@ -5437,6 +5445,7 @@ classes:
             [
                 format!("measure>\t\"11\"^^<{xsd}decimal>\t."),
                 "moment>\t\"tomorrow\"\t.".to_string(),
+                "spelled>\t\"abc\"\t.".to_string(),
                 format!("tally>\t\"-1\"^^<{xsd}integer>\t."),
             ],
             "a value the stated datatype cannot hold stays as authored, and a union \

@@ -127,10 +127,23 @@ impl DictMap {
     }
 }
 
+/// The primitive a range's field holds: its own, or its custom type's.
+/// `None` for a class or an enum, which outranks a `types:` entry of the
+/// same name: the generated struct or enum is a declaration the field can
+/// reference, and the custom type has none.
+fn field_primitive(schema: &SchemaDefinition, range: &str) -> Option<&'static str> {
+    if crate::primitives::canonical_primitive(range).is_none()
+        && (schema.classes.contains_key(range) || schema.enums.contains_key(range))
+    {
+        return None;
+    }
+    crate::primitives::effective_primitive(schema, range)
+}
+
 /// Whether a range's Rust type is totally ordered: a primitive with `Eq`,
 /// which an id type then derives `Ord` over and a map can be keyed by.
 fn orders(range: &str, ctx: &RenderCtx<'_>) -> bool {
-    crate::primitives::effective_primitive(ctx.schema, range).is_some()
+    field_primitive(ctx.schema, range).is_some()
         && type_supports_eq_hash(range, ctx.schema, ctx.roles, ctx.eq_hash_support)
 }
 
@@ -596,7 +609,7 @@ fn type_supports_eq_hash(
     support: &BTreeMap<String, bool>,
 ) -> bool {
     // A built-in, an alias or a custom type is its primitive's.
-    if let Some(primitive) = crate::primitives::effective_primitive(schema, range) {
+    if let Some(primitive) = field_primitive(schema, range) {
         return !matches!(primitive, "float" | "double" | "decimal");
     }
     if schema.classes.contains_key(range) {
@@ -790,7 +803,7 @@ fn render_id_type<W: Write>(
         |id: &SlotDefinition| type_for_range(id.range.as_deref().unwrap_or("string"), ctx);
     let range = id.range.as_deref().unwrap_or("string");
     let eq_hash = type_supports_eq_hash(range, ctx.schema, ctx.roles, ctx.eq_hash_support);
-    let primitive = crate::primitives::effective_primitive(ctx.schema, range).is_some();
+    let primitive = field_primitive(ctx.schema, range).is_some();
     // `(true, true)` is `orders`, the predicate a map key is checked by.
     let derives = match (eq_hash, primitive) {
         (true, true) => "Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord",
@@ -1944,12 +1957,12 @@ fn type_for_range(range: &str, ctx: &RenderCtx<'_>) -> String {
         time,
         ..
     } = *ctx;
-    // Resolve through the shared primitive table — aliases, a custom
-    // `types:` entry's `typeof` chain, a root type's `uri:` — so the field
+    // Resolve through the shared primitive table (aliases, a custom
+    // `types:` entry's `typeof` chain, a root type's `base`) so the field
     // type agrees with the primitive every other projection resolves the
     // same range to; a non-primitive keeps its original name for the
     // class/enum/trait lookup.
-    let canonical = match crate::primitives::effective_primitive(schema, range) {
+    let canonical = match field_primitive(schema, range) {
         Some(p) => p,
         None => range,
     };
@@ -3229,12 +3242,9 @@ classes:
         assert_eq!(type_for_range("Bar", &chrono_ctx(&schema, &roles)), "Bar");
     }
 
-    /// A custom `types:` entry maps to the Rust type of its base primitive
-    /// — through a `typeof` chain or a root type's `uri:` — because the
-    /// generated code declares no alias for the custom name, so emitting it
-    /// verbatim would reference a type that does not exist. A `types:`
-    /// entry that resolves to no primitive falls back to `String`, keeping
-    /// the output compilable.
+    /// A custom `types:` entry maps to the Rust type of its primitive,
+    /// reached through its `typeof` chain or a root type's `base`, because
+    /// the generated code declares no alias for the custom name.
     #[test]
     fn type_for_range_resolves_a_custom_type_to_its_base() {
         use crate::linkml::TypeDefinition;
@@ -3242,18 +3252,28 @@ classes:
         let mut score = TypeDefinition::new("Score");
         score.typeof_ = Some("integer".to_string());
         schema.types.insert("Score".to_string(), score);
-        let mut question = TypeDefinition::new("Question");
-        question.uri = Some("xsd:string".to_string());
-        schema.types.insert("Question".to_string(), question);
-        schema
-            .types
-            .insert("Opaque".to_string(), TypeDefinition::new("Opaque"));
+        let mut counted = TypeDefinition::new("Counted");
+        counted.uri = Some("ex:Counted".to_string());
+        counted.base = Some("int".to_string());
+        schema.types.insert("Counted".to_string(), counted);
+        let mut spelled = TypeDefinition::new("Spelled");
+        spelled.uri = Some("xsd:integer".to_string());
+        spelled.base = Some("str".to_string());
+        schema.types.insert("Spelled".to_string(), spelled);
+        let mut opaque = TypeDefinition::new("Opaque");
+        opaque.typeof_ = Some("Missing".to_string());
+        schema.types.insert("Opaque".to_string(), opaque);
 
         let roles = BTreeMap::new();
         assert_eq!(type_for_range("Score", &chrono_ctx(&schema, &roles)), "i64");
         assert_eq!(
-            type_for_range("Question", &chrono_ctx(&schema, &roles)),
-            "String"
+            type_for_range("Counted", &chrono_ctx(&schema, &roles)),
+            "i64"
+        );
+        assert_eq!(
+            type_for_range("Spelled", &chrono_ctx(&schema, &roles)),
+            "String",
+            "the base decides, not an XSD uri naming another primitive"
         );
         assert_eq!(
             type_for_range("Opaque", &chrono_ctx(&schema, &roles)),

@@ -294,6 +294,8 @@ pub struct TypeData {
     /// own `#type-` card when that parent is declared in the schema,
     /// else plain text.
     pub base_type: Option<EntityRef>,
+    /// The `base` a type declares, as written.
+    pub base: Option<String>,
     pub pattern: Option<String>,
     /// The type's own `minimum_value` and `maximum_value`, written as a
     /// slot's are (`≥ 1, ≤ 10`), when it states either.
@@ -1548,6 +1550,7 @@ impl HtmlWriter {
                     .as_deref()
                     .map(|d| render_description(d, schema)),
                 base_type,
+                base: type_def.base.clone(),
                 pattern: type_def.pattern.clone(),
                 bounds: {
                     let labels: Vec<_> =
@@ -2911,6 +2914,10 @@ mod tests {
         floor.typeof_ = Some("integer".into());
         floor.minimum_value = Some(0.5);
         schema.types.insert("Floor".into(), floor);
+        let mut code = TypeDefinition::new("Code");
+        code.uri = Some("https://example.org/Code".into());
+        code.base = Some("str".into());
+        schema.types.insert("Code".into(), code);
 
         let writer = HtmlWriter::new();
         let html = render_index(&writer, &schema);
@@ -2952,10 +2959,33 @@ mod tests {
             html.contains("<dt>Mappings</dt>") && html.contains("https://schema.org/Integer"),
             "type mappings rendered"
         );
+        assert_eq!(
+            type_data
+                .iter()
+                .map(|t| (t.id.as_str(), t.base.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                ("Code", Some("str")),
+                ("Floor", None),
+                ("PhoneNumber", None),
+                ("Small", None),
+            ],
+            "a root type's card states the base it declares"
+        );
+        assert_eq!(
+            html.matches("<dt>Base</dt>").count(),
+            1,
+            "only the type that declares a base has a Base row"
+        );
+        assert!(
+            html.contains(r#"<code class="mono">str</code>"#),
+            "a root type's base rendered"
+        );
         let bounds: Vec<_> = type_data.into_iter().map(|t| (t.id, t.bounds)).collect();
         assert_eq!(
             bounds,
             [
+                ("Code".to_string(), None),
                 ("Floor".to_string(), Some("≥ 0.5".to_string())),
                 ("PhoneNumber".to_string(), None),
                 ("Small".to_string(), Some("≥ 1, ≤ 10".to_string())),

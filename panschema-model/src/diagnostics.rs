@@ -563,6 +563,54 @@ pub fn opaque_panschema_annotations(schema: &SchemaDefinition) -> Vec<OpaquePans
     out
 }
 
+/// A type whose `base` names no type LinkML knows, or a root type (no
+/// `typeof`) that states none. LinkML's validator reads its values as
+/// strings, whatever its `uri`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeWithoutBase {
+    pub name: String,
+    /// The `base` it declares, which LinkML does not know.
+    pub base: Option<String>,
+}
+
+impl TypeWithoutBase {
+    pub fn message(&self) -> String {
+        match &self.base {
+            Some(base) => format!(
+                "type `{}` declares `base: {base}`, a type LinkML does not know; LinkML \
+                 reads its values as strings",
+                self.name
+            ),
+            None => format!(
+                "type `{}` declares neither `typeof` nor `base`; LinkML reads its values as \
+                 strings, and its schema loader refuses the type",
+                self.name
+            ),
+        }
+    }
+}
+
+/// Every type stating a `base` LinkML does not know, and every root type
+/// stating none, by name. A type named as one of LinkML's own is LinkML's,
+/// and never reported.
+pub fn types_without_base(schema: &SchemaDefinition) -> Vec<TypeWithoutBase> {
+    schema
+        .types
+        .iter()
+        .filter(|(name, t)| {
+            crate::primitives::canonical_primitive(name).is_none()
+                && match t.base.as_deref() {
+                    Some(base) => crate::primitives::base_primitive(base).is_none(),
+                    None => t.typeof_.is_none(),
+                }
+        })
+        .map(|(name, t)| TypeWithoutBase {
+            name: name.clone(),
+            base: t.base.clone(),
+        })
+        .collect()
+}
+
 /// A slot left untyped after load: it states no `range:`, carries no
 /// `any_of` union, is not voided by `maximum_cardinality: 0`, and no
 /// `default_range` applied to it when its schema file loaded.
@@ -844,6 +892,12 @@ pub fn schema_load_diagnostics(schema: &SchemaDefinition) -> Vec<SchemaWarning> 
         kind::SCHEMA_UNTYPED_SLOT,
         untyped_slots(schema),
         |u| u.message(),
+    );
+    each(
+        &mut out,
+        kind::SCHEMA_TYPE_WITHOUT_BASE,
+        types_without_base(schema),
+        |t| t.message(),
     );
     each(
         &mut out,
@@ -4590,6 +4644,8 @@ pub struct StrictBlocking {
     /// Slot definitions sharing a property IRI, and classes or enums sharing a class IRI.
     pub colliding: usize,
     pub untyped: usize,
+    /// Types stating a base LinkML does not know, and root types stating none.
+    pub baseless: usize,
     pub impossible: usize,
     /// Defective schema-declared slot-semantics declarations, every family.
     pub slot_semantics: usize,
@@ -4606,6 +4662,7 @@ impl StrictBlocking {
                 &mut self.colliding
             }
             kind::SCHEMA_UNTYPED_SLOT => &mut self.untyped,
+            kind::SCHEMA_TYPE_WITHOUT_BASE => &mut self.baseless,
             kind::SCHEMA_IMPOSSIBLE_RULE_VALUE => &mut self.impossible,
             _ if SLOT_SEMANTICS_FAMILIES
                 .iter()
@@ -4622,6 +4679,7 @@ impl StrictBlocking {
             + self.dangling
             + self.colliding
             + self.untyped
+            + self.baseless
             + self.impossible
             + self.slot_semantics
     }
@@ -6347,6 +6405,60 @@ classes:
                 .map(|m| m.message.as_str())
                 .collect::<Vec<_>>(),
             ["`repr` on type `Small` is parsed but not modeled; it will not render or emit"]
+        );
+    }
+
+    #[test]
+    fn a_type_with_no_base_linkml_knows_is_reported() {
+        let schema = parse(
+            "name: s\nprefixes:\n  ex: https://example.org/s/\ntypes:\n  \
+             Uriless: {uri: 'xsd:integer'}\n  Odd: {uri: 'ex:Odd', base: Nonsense}\n  \
+             Counted: {uri: 'ex:Counted', base: int}\n  Derived: {typeof: Uriless}\n  \
+             DerivedOdd: {typeof: integer, base: Nonsense}\n  \
+             Flag: {uri: 'ex:Flag', base: bool}\n  Ident: {uri: 'ex:Ident', base: Identifier}\n  \
+             string: {uri: 'xsd:string'}\n",
+        );
+        let found = types_without_base(&schema);
+        assert_eq!(
+            found,
+            [
+                TypeWithoutBase {
+                    name: "DerivedOdd".to_string(),
+                    base: Some("Nonsense".to_string()),
+                },
+                TypeWithoutBase {
+                    name: "Odd".to_string(),
+                    base: Some("Nonsense".to_string()),
+                },
+                TypeWithoutBase {
+                    name: "Uriless".to_string(),
+                    base: None,
+                },
+            ],
+            "a type stating a base LinkML does not know, and a root type stating none; \
+             never one of LinkML's own type names"
+        );
+        assert!(
+            found[1].message().contains("`base: Nonsense`")
+                && found[2].message().contains("neither `typeof` nor `base`"),
+            "each message says what the type declares: {:?}",
+            found
+                .iter()
+                .map(TypeWithoutBase::message)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            schema_load_diagnostics(&schema)
+                .iter()
+                .filter(|m| m.kind == kind::SCHEMA_TYPE_WITHOUT_BASE)
+                .count(),
+            3,
+            "each is a load warning"
+        );
+        assert_eq!(
+            strict_blocking(&schema).baseless,
+            3,
+            "--strict refuses each"
         );
     }
 
@@ -9503,6 +9615,10 @@ classes:
             ),
             (kind::SCHEMA_UNTYPED_SLOT, "name: s\nslots:\n  note: {}\n"),
             (
+                kind::SCHEMA_TYPE_WITHOUT_BASE,
+                "name: s\ntypes:\n  Uriless:\n    uri: xsd:integer\n",
+            ),
+            (
                 kind::SCHEMA_UNMODELED_ANNOTATION_NESTING,
                 "name: t\nslots:\n  s1:\n    annotations:\n      note:\n        value: hello\n\
                  \x20       annotations:\n          provenance: curated\n",
@@ -9583,6 +9699,7 @@ classes:
                 kind::SCHEMA_PROPERTY_IRI_COLLISION,
                 kind::SCHEMA_CLASS_IRI_COLLISION,
                 kind::SCHEMA_UNTYPED_SLOT,
+                kind::SCHEMA_TYPE_WITHOUT_BASE,
                 kind::SCHEMA_IMPOSSIBLE_RULE_VALUE,
                 kind::ABSENCE_CLAIM_INVALID_DECLARATION,
                 kind::ANCHOR_EXPANSION_INVALID_DECLARATION,
@@ -9599,6 +9716,7 @@ classes:
                 dangling: 1,
                 colliding: 2,
                 untyped: 1,
+                baseless: 1,
                 impossible: 1,
                 slot_semantics: SLOT_SEMANTICS_FAMILIES.len(),
             }
@@ -9615,10 +9733,11 @@ classes:
             dangling: 2,
             colliding: 4,
             untyped: 8,
-            impossible: 16,
-            slot_semantics: 32,
+            baseless: 16,
+            impossible: 32,
+            slot_semantics: 64,
         };
-        assert_eq!(blocking.total(), 63, "each family counts once, added");
+        assert_eq!(blocking.total(), 127, "each family counts once, added");
 
         // One defect per family (an uncarried absence slot, a
         // self-referencing expansion and pin, a null value and empty
