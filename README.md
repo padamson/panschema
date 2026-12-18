@@ -141,7 +141,7 @@ the model directly instead of parsing a projection back out of Turtle:
 
 ```toml
 [dependencies]
-panschema-model = "0.4"
+panschema-model = "0.7"
 ```
 
 ```rust
