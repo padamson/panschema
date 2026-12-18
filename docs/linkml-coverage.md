@@ -179,21 +179,30 @@ the SHACL shapes and the records' literals, and its nearest `pattern`,
 its own) in `verify`, the shapes, and JSON Schema, all read through the
 model ([feature 63](features/63-custom-types-in-rdf-and-verify.md)). A
 `uri` outside XSD types no literal, where `linkml-convert` writes one. The
-OWL declares no type yet, and the Postgres writer takes only the base
-primitive, with no `CHECK` for the type's pattern or bounds. A key on a
+OWL declares each type an `rdfs:Datatype` at its `uri`, or at its
+CamelCased name in its defining file (its `definition_uri`) where that
+`uri` is a term of RDF, RDFS, OWL, or XSD, equal to that datatype
+restricted by the type's nearest pattern (where the datatype is text, in
+XSD's anchored form, and left out with a warning where XSD has no form
+for it) and bounds (where it is a number), and ranges a slot on the type
+there; the OWL reader reads it back as a type. A type whose IRI a class, an enum, or
+another type mints is reported, and declared no datatype. The Postgres
+writer takes only the base primitive, with no `CHECK` for the type's
+pattern or bounds. A key on a
 type that panschema does not model is reported, as one on a class is,
 and fails `--strict`.
 
 | Metaslot | IR | HTML | Graph | RDF | Rust | Postgres | Notes |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|---|
-| `name` | ● | ● | ● | ✗ | ◐ | ✗ | `#type-` card; node; primitives handled by hardcoded range mapping, not type defs |
-| `description` | ● | ● | ● | ✗ | ○ | ✗ | card; tooltip |
-| `typeof` | ● | ● | ● | ◐ | ○ | ✗ | "Type of" row; `type_of` edge in graph; SHACL and the records read the chain's base and datatype |
-| `uri` | ● | ● | ● | ◐ | ○ | ✗ | card URI row; node URI; the nearest one up the chain that names an XSD datatype is a typed slot's `sh:datatype` and its records' literal datatype, and one outside XSD is neither |
-| `pattern` | ● | ● | ○ | ◐ | ○ | ✗ | card Pattern row; the nearest one binds a typed slot's text values in `verify` and its `sh:pattern`, unless the slot states its own |
-| `minimum_value` `maximum_value` | ● | ● | ○ | ◐ | ○ | ✗ | card Bounds row; the nearest of each binds a typed slot's numbers in `verify`, its `sh:minInclusive`/`sh:maxInclusive`, and JSON Schema's `minimum`/`maximum`, unless the slot states its own, which replaces the type's rather than tightening it (`conformance/probe_custom_types.py`; `gen-shacl` states neither) |
-| `exact_mappings` `close_mappings` `related_mappings` `narrow_mappings` `broad_mappings` | ● | ● | ○ | ✗ | ✗ | ✗ | card Mappings row, as on a class card; the OWL declares no type yet, so none is emitted |
-| `base` | ● | ● | ○ | ◐ | ● | ● | card Base row; the primitive a type's values have (`str`, `int`, `Bool`, `XSDDate`, ..., matched in any case, with `integer`, `boolean`, `double`, and `decimal` read as LinkML's validator reads them), the nearest one up the `typeof` chain, which decides a typed slot's kind in `verify`, its JSON type, Rust field, and column, and its shape's and literals' datatype unless an XSD `uri` names another. A type whose `base` LinkML does not know, or a root type with none, is a string and draws `schema/type-without-base`, which `--strict` refuses (`conformance/probe_custom_types.py`). The pattern `base: NCName` implies in LinkML's validator is not applied |
+| `name` | ● | ● | ● | ● | ◐ | ✗ | `#type-` card; node; the datatype's `rdfs:label`, and its CamelCased IRI where the type has no `uri` of its own outside XSD |
+| `description` | ● | ● | ● | ● | ○ | ✗ | card; tooltip; the datatype's `rdfs:comment` |
+| `typeof` | ● | ● | ● | ● | ○ | ✗ | "Type of" row; `type_of` edge in graph; SHACL, the records, and the OWL datatype read the chain's base, datatype, and facets, each the nearest one, as `verify` does (`gen-owl` intersects a type with its parent) |
+| `uri` | ● | ● | ● | ● | ○ | ✗ | card URI row; node URI; the nearest one up the chain that names an XSD datatype is a typed slot's `sh:datatype`, its records' literal datatype, and what its OWL datatype equals, and one outside XSD is neither; the type's own `uri` outside RDF, RDFS, OWL, and XSD is its OWL datatype's IRI (`gen-owl` declares a datatype at an XSD `uri` too); one no declared prefix expands draws `schema/unexpandable-uri` |
+| `definition_uri` | ● | ○ | ○ | ● | ○ | ✗ | the type's IRI in the file that defines it, which LinkML's `get_uri(native=True)` gives: its OWL datatype's IRI where its `uri` is a built-in term or absent. An imported type's is pinned on load and written into the merged `linkml_schema`, and the OWL reader sets it where a datatype's `uri` names a narrower XSD datatype; LinkML's merge ignores it when comparing two declarations, and so does panschema's |
+| `pattern` | ● | ● | ○ | ● | ○ | ✗ | card Pattern row; the nearest one binds a typed slot's text values in `verify` and its `sh:pattern`, unless the slot states its own, and restricts the OWL datatype by `xsd:pattern` where that datatype is text OWL 2 matches patterns against (a string or `xsd:anyURI`), translated to XSD's anchored form (`^9` as `9.*`; `gen-owl` writes it verbatim) and left out with a warning where XSD has no form for it |
+| `minimum_value` `maximum_value` | ● | ● | ○ | ● | ○ | ✗ | card Bounds row; the nearest of each binds a typed slot's numbers in `verify`, its `sh:minInclusive`/`sh:maxInclusive`, JSON Schema's `minimum`/`maximum`, and the OWL datatype's `xsd:minInclusive`/`xsd:maxInclusive`, unless the slot states its own, which replaces the type's rather than tightening it (`conformance/probe_custom_types.py`; `gen-shacl` states neither) |
+| `exact_mappings` `close_mappings` `related_mappings` `narrow_mappings` `broad_mappings` | ● | ● | ○ | ● | ✗ | ✗ | card Mappings row, as on a class card; SKOS mappings on the OWL datatype, as on a class |
+| `base` | ● | ● | ○ | ● | ● | ● | card Base row; the primitive a type's values have (`str`, `int`, `Bool`, `XSDDate`, ..., matched in any case, with `integer`, `boolean`, `double`, and `decimal` read as LinkML's validator reads them), the nearest one up the `typeof` chain, which decides a typed slot's kind in `verify`, its JSON type, Rust field, and column, and its shape's and literals' datatype unless an XSD `uri` names another. A type whose `base` LinkML does not know, or a root type with none, is a string and draws `schema/type-without-base`, which `--strict` refuses (`conformance/probe_custom_types.py`). The pattern `base: NCName` implies in LinkML's validator is not applied |
 | `repr` `type_uri` `union_of` | ✗ | — | — | — | — | — | not modeled, and reported as such |
 
 ---

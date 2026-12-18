@@ -10,8 +10,11 @@ string whose `uri` is `xsd:dateTime`, root types with a `uri` and a
 `uri` is `xsd:integer`, one whose `base` is `NCName`, and one built on
 by another type), derived types that state a `base` of their own (a
 string under `integer`, an integer under `string`, and a type built on
-the first), and an integer with a `pattern`. A class has a slot ranged on each, one that
-adds a slot `pattern` to a typed slot, one that adds a wider slot bound,
+the first), an integer with a `pattern`, and a type whose `uri` is a
+class's IRI. A class has a slot ranged on each, one that adds a slot
+`pattern` to a typed slot, two string slots with a `pattern` of their own
+(one with no anchor, one with an anchor on each of two branches), one
+that adds a wider slot bound,
 one that bounds the number, and one whose union branch names a type and
 has a union of its own. It goes through `gen-owl`, `gen-shacl`,
 `gen-json-schema`, `gen-pydantic`, and `gen-sqltables`, one record of it
@@ -27,7 +30,8 @@ type per other spelling of a `base` (`bool`, `integer`, `double`,
 - what `gen-owl` says about each type, and the kind and range of each
   slot, by default and with types as literals (is a type an
   `rdfs:Datatype`, restricting what? what is a typed slot's
-  `rdfs:range`?);
+  `rdfs:range`? what does it declare at an XSD datatype a type's `uri`
+  names, and at a class's IRI a type's `uri` names?);
 - each property shape's constraints (which datatype? whose `pattern`,
   and is it there for a number? are a type's bounds there, and a slot's
   bound beside a datatype outside XSD?);
@@ -43,7 +47,8 @@ type per other spelling of a `base` (`bool`, `integer`, `double`,
   and does a wider bound on a derived type or a slot replace them? does
   a type's `uri` decide anything, and does a root type's `base`? does
   a derived type's own `base` outrank the type it is built on, and does
-  a `base` imply a pattern?);
+  a `base` imply a pattern? does a pattern with no `^` find a match
+  anywhere, and does an anchor bind its own branch or the whole?);
 - whether the validator applies a type's pattern at a union branch that
   names the type, where the type is the default range and where it is
   not;
@@ -151,6 +156,9 @@ types:
   Port:
     typeof: integer
     pattern: '^[0-9]{{4}}$'
+  Punned:
+    typeof: double
+    uri: ex:Box
 classes:
   Box:
     tree_root: true
@@ -168,6 +176,8 @@ classes:
       raised: {{range: Small, maximum_value: 20}}
       code: {{range: Code}}
       ones: {{range: Zip, pattern: '^1'}}
+      nine: {{pattern: '9'}}
+      ends: {{pattern: '^a|b$'}}
       ratio: {{range: Quotient, minimum_value: 0, maximum_value: 1}}
       stamp: {{range: Stamp}}
       root: {{range: RootCode}}
@@ -178,6 +188,7 @@ classes:
       rootday: {{range: RootDay}}
       underroot: {{range: UnderRoot}}
       rootdouble: {{range: RootDouble}}
+      punned: {{range: Punned}}
       rebased_str: {{range: Respelled}}
       rebased_int: {{range: Recounted}}
       rebased_under: {{range: UnderRespelled}}
@@ -270,7 +281,7 @@ classes:
 """
 
 
-SLOTS = ("zip", "local", "plain", "tally", "small", "wider", "raised", "code", "ones", "ratio", "stamp", "root", "rootnum", "rootint", "rootfloat", "rootbool", "rootday", "underroot", "rootdouble", "rebased_str", "rebased_int", "rebased_under", "rootname", "layered", "port", "either", "measure")
+SLOTS = ("zip", "local", "plain", "tally", "small", "wider", "raised", "code", "ones", "ratio", "stamp", "root", "rootnum", "rootint", "rootfloat", "rootbool", "rootday", "underroot", "rootdouble", "rebased_str", "rebased_int", "rebased_under", "rootname", "layered", "port", "either", "measure", "punned")
 TYPES = ("Zip", "LocalZip", "PlainZip", "Tally", "Small", "Wider", "Code", "Quotient", "Stamp", "RootCode", "RootNum", "RootInt", "RootFloat", "RootBool", "RootDay", "UnderRoot", "RootDouble", "Respelled", "Recounted", "UnderRespelled", "RootName", "Port")
 
 DATA = """widgets:
@@ -320,6 +331,11 @@ VERDICTS = (
     ("ones", "12345"),
     ("ones", "23456"),
     ("ones", "1abc"),
+    ("nine", "1290"),
+    ("nine", "1234"),
+    ("ends", "ax"),
+    ("ends", "xb"),
+    ("ends", "xa"),
     ("ratio", 0.5),
     ("ratio", 1.5),
     ("stamp", "tomorrow"),
@@ -491,6 +507,11 @@ def main() -> None:
         print(f"{label}: each type")
         for t in TYPES:
             print(f"  {t}: {'; '.join(held(g, URIRef(NS + t))) or 'nothing'}")
+        print(f"{label}: each XSD datatype a type's `uri` names, and the class Punned's `uri` names")
+        for term in (XSD.nonNegativeInteger, XSD.dateTime, XSD.integer, XSD.double):
+            print(f"  {name(g, term)}: {'; '.join(held(g, term)) or 'nothing'}")
+        box_types = sorted(name(g, kind) for kind in g.objects(URIRef(NS + "Box"), RDF.type))
+        print(f"  ex:Box: rdf:type {', '.join(box_types)}")
         print(f"{label}: each slot's kind and range")
         for slot in SLOTS:
             prop = URIRef(NS + slot)

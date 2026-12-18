@@ -91,6 +91,10 @@ impl Writer for OwlWriter {
     fn format_id(&self) -> &str {
         "ttl"
     }
+
+    fn projection_gaps(&self, schema: &SchemaDefinition) -> Vec<String> {
+        crate::rdf_serializers::owl_projection_gaps(schema, self.format_id())
+    }
 }
 
 #[cfg(test)]
@@ -499,6 +503,90 @@ mod tests {
         let dog = schema.classes.get("Dog").unwrap();
         let dog2 = schema2.classes.get("Dog").unwrap();
         assert_eq!(dog.is_a, dog2.is_a);
+    }
+
+    /// A custom type survives OWL and back with the meaning `verify` reads
+    /// of it: its primitive, its nearest facets, and its datatype where
+    /// that is narrower than the primitive's. A rebased type reads back as
+    /// a type of the primitive its `base` names.
+    #[test]
+    fn roundtrip_preserves_a_custom_type_and_the_slots_ranged_on_it() {
+        use crate::owl_reader::OwlReader;
+        let schema: SchemaDefinition = serde_norway::from_str(
+            "id: https://example.org/t
+name: t
+prefixes:
+  t: https://example.org/t/
+default_prefix: t
+types:
+  Zip:
+    typeof: string
+    pattern: '^[0-9]{5}$'
+    description: A postal code.
+    aliases: [postcode]
+    deprecated: use a postal address
+    exact_mappings: ['https://schema.org/postalCode']
+  LocalZip: {typeof: Zip, pattern: '^9'}
+  Wider: {typeof: Small, maximum_value: 20}
+  Small: {typeof: integer, minimum_value: 1, maximum_value: 10}
+  Tally: {typeof: integer, uri: xsd:nonNegativeInteger}
+  Respelled: {typeof: integer, base: str}
+classes:
+  Widget:
+    attributes:
+      zip: {range: Zip}
+      local: {range: LocalZip}
+      wider: {range: Wider}
+      tally: {range: Tally}
+",
+        )
+        .expect("schema");
+        let temp_dir = TempDir::new().expect("temp dir");
+        let path = temp_dir.path().join("out.ttl");
+        OwlWriter::new().write(&schema, &path).expect("write");
+        let read = OwlReader::new().read(&path).expect("read back");
+
+        let meaning = |schema: &SchemaDefinition, name: &str| {
+            let facets = crate::linkml_resolve::StatedFacets::of_type(name, schema);
+            let literal = crate::primitives::LiteralType::of(schema, name).expect("a primitive");
+            (
+                literal.primitive,
+                literal.datatype,
+                facets.pattern.map(|p| p.value.to_string()),
+                facets.bounds(),
+            )
+        };
+        for name in ["Zip", "LocalZip", "Wider", "Small", "Tally", "Respelled"] {
+            assert_eq!(
+                meaning(&read, name),
+                meaning(&schema, name),
+                "type `{name}` reads back as it was written"
+            );
+        }
+        let zip = &read.types["Zip"];
+        assert_eq!(
+            (
+                zip.description.as_deref(),
+                zip.aliases.as_slice(),
+                zip.deprecated.is_some(),
+                zip.exact_mappings.as_slice(),
+            ),
+            (
+                Some("A postal code."),
+                ["postcode".to_string()].as_slice(),
+                true,
+                ["https://schema.org/postalCode".to_string()].as_slice(),
+            ),
+            "a type's description, aliases, deprecation, and mappings survive"
+        );
+        let ranges: Vec<_> = ["zip", "local", "wider", "tally"]
+            .into_iter()
+            .map(|slot| read.slots[slot].range.as_deref())
+            .collect();
+        assert_eq!(
+            ranges,
+            [Some("Zip"), Some("LocalZip"), Some("Wider"), Some("Tally")]
+        );
     }
 
     #[test]

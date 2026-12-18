@@ -21,6 +21,12 @@ gen-owl: each type
   UnderRespelled: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf ex:Respelled
   RootName: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf [ owl:onDataRange ex:RootName; owl:onProperty https://w3id.org/linkml/topValue; owl:qualifiedCardinality "1"^^xsd:integer; rdf:type owl:Restriction ]
   Port: rdf:type https://w3id.org/linkml/TypeDefinition; rdf:type owl:Class; rdfs:subClassOf https://w3id.org/linkml/Integer
+gen-owl: each XSD datatype a type's `uri` names, and the class Punned's `uri` names
+  xsd:nonNegativeInteger: nothing
+  xsd:dateTime: nothing
+  xsd:integer: nothing
+  xsd:double: nothing
+  ex:Box: rdf:type https://w3id.org/linkml/ClassDefinition, owl:Class
 gen-owl: each slot's kind and range
   zip: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
   local: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
@@ -49,7 +55,8 @@ gen-owl: each slot's kind and range
   port: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
   either: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
   measure: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
-  datatype restrictions: [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "1"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "20"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:minInclusive "0"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^1" ] ); rdf:type rdfs:Datatype ]
+  punned: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; range none
+  datatype restrictions: [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "1"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "20"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:minInclusive "0"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "9" ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^1" ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^a|b$" ] ); rdf:type rdfs:Datatype ]
 gen-owl --no-type-objects --no-metaclasses: each type
   Zip: owl:equivalentClass [ owl:intersectionOf ( xsd:string xsd:string [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^[0-9]{5}$" ] ); rdf:type rdfs:Datatype ] ) ]; rdf:type rdfs:Datatype
   LocalZip: owl:equivalentClass [ owl:intersectionOf ( ex:Zip xsd:string [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^9" ] ); rdf:type rdfs:Datatype ] ); rdf:type rdfs:Datatype ]; rdf:type rdfs:Datatype
@@ -73,6 +80,12 @@ gen-owl --no-type-objects --no-metaclasses: each type
   UnderRespelled: owl:equivalentClass [ owl:intersectionOf ( ex:Respelled xsd:integer ); rdf:type rdfs:Datatype ]; rdf:type rdfs:Datatype
   RootName: rdf:type rdfs:Datatype
   Port: owl:equivalentClass [ owl:intersectionOf ( xsd:integer xsd:integer [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^[0-9]{4}$" ] ); rdf:type rdfs:Datatype ] ); rdf:type rdfs:Datatype ]; rdf:type rdfs:Datatype
+gen-owl --no-type-objects --no-metaclasses: each XSD datatype a type's `uri` names, and the class Punned's `uri` names
+  xsd:nonNegativeInteger: owl:equivalentClass xsd:integer; rdf:type rdfs:Datatype
+  xsd:dateTime: owl:equivalentClass xsd:string; rdf:type rdfs:Datatype
+  xsd:integer: rdf:type rdfs:Datatype
+  xsd:double: rdf:type rdfs:Datatype
+  ex:Box: rdf:type owl:Class, rdfs:Datatype
 gen-owl --no-type-objects --no-metaclasses: each slot's kind and range
   zip: owl:DatatypeProperty; range none
   local: owl:DatatypeProperty; range none
@@ -101,7 +114,8 @@ gen-owl --no-type-objects --no-metaclasses: each slot's kind and range
   port: owl:DatatypeProperty; range none
   either: owl:DatatypeProperty; range none
   measure: owl:DatatypeProperty; range none
-  datatype restrictions: [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "1"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "10"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "20"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "20"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:minInclusive "0"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:minInclusive "1"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:minInclusive "1"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^1" ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^9" ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^[0-9]{4}$" ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^[0-9]{5}$" ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^[0-9]{5}$" ] ); rdf:type rdfs:Datatype ]
+  punned: owl:DatatypeProperty; range none
+  datatype restrictions: [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "1"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "10"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "20"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:maxInclusive "20"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:minInclusive "0"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:minInclusive "1"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:integer; owl:withRestrictions ( [ xsd:minInclusive "1"^^xsd:integer ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "9" ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^1" ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^9" ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^[0-9]{4}$" ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^[0-9]{5}$" ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^[0-9]{5}$" ] ); rdf:type rdfs:Datatype ], [ owl:onDatatype xsd:string; owl:withRestrictions ( [ xsd:pattern "^a|b$" ] ); rdf:type rdfs:Datatype ]
 gen-shacl: Widget's property shapes
   ex:code: sh:datatype ex:Code; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
   ex:either: sh:maxCount "1"^^xsd:integer; sh:or ( [ sh:datatype xsd:integer; sh:nodeKind sh:Literal ] [ sh:datatype xsd:date; sh:nodeKind sh:Literal ] )
@@ -111,6 +125,7 @@ gen-shacl: Widget's property shapes
   ex:ones: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal; sh:pattern "^1"; sh:pattern "^[0-9]{5}$"
   ex:plain: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal; sh:pattern "^[0-9]{5}$"
   ex:port: sh:datatype xsd:integer; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal; sh:pattern "^[0-9]{4}$"
+  ex:punned: sh:datatype ex:Box; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
   ex:raised: sh:datatype xsd:integer; sh:maxCount "1"^^xsd:integer; sh:maxInclusive "20"^^xsd:integer; sh:nodeKind sh:Literal
   ex:ratio: sh:datatype ex:Quotient; sh:maxCount "1"^^xsd:integer; sh:maxInclusive "1"^^xsd:integer; sh:minInclusive "0"^^xsd:integer; sh:nodeKind sh:Literal
   ex:rebased_int: sh:datatype xsd:string; sh:maxCount "1"^^xsd:integer; sh:nodeKind sh:Literal
@@ -163,6 +178,11 @@ linkml.validator: one value at a typed slot
   ones = "12345": valid
   ones = "23456": rejected
   ones = "1abc": valid
+  nine = "1290": valid
+  nine = "1234": rejected
+  ends = "ax": valid
+  ends = "xb": valid
+  ends = "xa": rejected
   ratio = 0.5: valid
   ratio = 1.5: rejected
   stamp = "tomorrow": valid

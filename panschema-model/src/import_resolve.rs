@@ -750,9 +750,12 @@ fn merge_schema(
     /// `kind` labels the element for the report and origin keys.
     macro_rules! merge_map {
         ($field:ident, $kind:literal) => {
+            merge_map!($field, $kind, |existing, def| existing == def)
+        };
+        ($field:ident, $kind:literal, $same:expr) => {
             for (name, def) in &imported.$field {
                 if let Some(existing) = root.$field.get(name) {
-                    if existing != def {
+                    if !$same(existing, def) {
                         let key = format!("{} {name}", $kind);
                         report.collisions.push(Collision {
                             kind: $kind.to_string(),
@@ -774,7 +777,7 @@ fn merge_schema(
     merge_map!(classes, "class");
     merge_map!(slots, "slot");
     merge_map!(enums, "enum");
-    merge_map!(types, "type");
+    merge_map!(types, "type", crate::linkml::TypeDefinition::declares_same);
 
     // Prefixes union the same way; an identical mapping unifies, a
     // differing one keeps the root's and records a `prefix` collision.
@@ -1832,7 +1835,10 @@ mod tests {
              default_prefix: lib\nimports:\n  - deep\n  - same\n\
              classes:\n  lib_thing:\n    attributes:\n      raw count: {}\n\
              \x20 Declared: {class_uri: 'ext:Declared'}\n\
-             slots:\n  item-count: {}\nenums:\n  color_scheme: {permissible_values: {red: {}}}\n",
+             slots:\n  item-count: {}\nenums:\n  color_scheme: {permissible_values: {red: {}}}\n\
+             types:\n  zip_code: {typeof: string}\n  postal: {typeof: string}\n\
+             \x20 region: {typeof: string}\n\
+             \x20 tally: {typeof: integer, uri: xsd:nonNegativeInteger}\n",
         )
         .unwrap();
         std::fs::write(
@@ -1855,11 +1861,26 @@ mod tests {
             "name: main\nid: https://example.org/main\n\
              prefixes:\n  main: https://example.org/main/\n  lib: https://example.org/elsewhere/\n\
              \x20 deep: https://example.org/deep/\n\
-             default_prefix: main\nimports:\n  - lib\nclasses:\n  Thing: {}\n",
+             default_prefix: main\nimports:\n  - lib\nclasses:\n  Thing: {}\n\
+             types:\n  postal: {typeof: string}\n  region: {typeof: integer}\n",
         )
         .unwrap();
 
-        let schema = load_schema(&root_path, &registry).expect("load");
+        let (loaded, report) =
+            load_schema_with_report(&root_path, &registry, &BTreeMap::new()).expect("load");
+        let schema = loaded.schema;
+        assert_eq!(
+            report
+                .collisions
+                .iter()
+                .filter(|collision| collision.kind == "type")
+                .map(|collision| collision.name.as_str())
+                .collect::<Vec<_>>(),
+            ["region"],
+            "a type the root and an import declare alike is one type, whatever file mints \
+             it, and one they declare differently collides: {:?}",
+            report.collisions
+        );
         let class = |name: &str| class_iri_string(name, &schema.classes[name], &schema);
         assert_eq!(class("lib_thing"), "https://example.org/lib/LibThing");
         assert_eq!(
@@ -1877,6 +1898,23 @@ mod tests {
         assert_eq!(
             enum_iri_string("color_scheme", &schema),
             "https://example.org/lib/ColorScheme"
+        );
+        assert_eq!(
+            crate::linkml_resolve::type_iri_string("zip_code", &schema.types["zip_code"], &schema),
+            "https://example.org/lib/ZipCode"
+        );
+        assert_eq!(
+            crate::linkml_resolve::type_iri_string("tally", &schema.types["tally"], &schema),
+            "https://example.org/lib/Tally",
+            "a type at an XSD `uri` keeps its own file's IRI too"
+        );
+        assert_eq!(
+            (
+                schema.types["zip_code"].uri.as_deref(),
+                schema.types["tally"].uri.as_deref()
+            ),
+            (None, Some("xsd:nonNegativeInteger")),
+            "a type's `uri` is its literals' datatype, so the pin leaves it alone"
         );
         assert_eq!(class("Deep"), "https://example.org/deep/Deep");
         assert_eq!(class("Declared"), "https://example.org/ext/Declared");

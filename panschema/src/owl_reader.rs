@@ -27,6 +27,10 @@ use crate::owl_model::{
 const SOURCE_FORMAT_KEY: &str = "panschema:source_format";
 const OWL_SOURCE_FORMAT: &str = "owl";
 
+/// Why a datatype whose definition has no shape panschema writes is not
+/// read as a type.
+const UNREAD_DATATYPE: &str = "it is not one XSD datatype, alone or restricted by facets";
+
 /// Whether `schema` was read from OWL, where a slot not marked multivalued
 /// has not been stated single-valued: the reader does not read
 /// `owl:FunctionalProperty`.
@@ -35,7 +39,7 @@ pub(crate) fn was_read_from_owl(schema: &SchemaDefinition) -> bool {
 }
 
 /// OWL namespace
-const OWL_NS: &str = "http://www.w3.org/2002/07/owl#";
+use crate::primitives::{OWL_NS, RDF_NS, RDFS_NS};
 
 /// SKOS namespace
 const SKOS_NS: &str = "http://www.w3.org/2004/02/skos/core#";
@@ -140,6 +144,124 @@ fn read_characteristics(
         irreflexive: has_type("IrreflexiveProperty"),
         transitive: has_type("TransitiveProperty"),
     }
+}
+
+/// The objects of every triple with `subject` and `predicate`.
+fn objects(
+    graph: &FastGraph,
+    subject: &SimpleTerm<'_>,
+    predicate: impl Term,
+) -> Vec<SimpleTerm<'static>> {
+    graph
+        .triples_matching([subject], [predicate], Any)
+        .filter_map(Result::ok)
+        .map(|t| t.o().into_term::<SimpleTerm<'static>>())
+        .collect()
+}
+
+/// `term`'s IRI, where it names an XSD datatype panschema can check a value
+/// against.
+fn checkable_xsd_iri(term: &SimpleTerm<'_>) -> Option<String> {
+    term.iri()
+        .map(|iri| iri.to_string())
+        .filter(|iri| crate::primitives::primitive_of_xsd(iri).is_some())
+}
+
+/// The datatype `equivalent` defines, where it is one panschema writes: an
+/// XSD datatype, or one restricted once each by `xsd:pattern` (of text)
+/// and finite `xsd:minInclusive` and `xsd:maxInclusive` (of numbers). Else
+/// why it is not.
+fn read_restriction(
+    graph: &FastGraph,
+    equivalent: &SimpleTerm<'_>,
+    owl: &Namespace<&str>,
+) -> Result<crate::owl_model::DatatypeRestriction, &'static str> {
+    const TWICE: &str = "it restricts one facet twice";
+    if let Some(on_datatype) = checkable_xsd_iri(equivalent) {
+        return Ok(crate::owl_model::DatatypeRestriction {
+            on_datatype,
+            ..Default::default()
+        });
+    }
+    let only = |predicate: &str| -> Result<SimpleTerm<'static>, &'static str> {
+        let predicate = owl.get(predicate).expect("an OWL term is a valid IRI");
+        let [object] = objects(graph, equivalent, predicate)
+            .try_into()
+            .map_err(|_| UNREAD_DATATYPE)?;
+        Ok(object)
+    };
+    let mut restriction = crate::owl_model::DatatypeRestriction {
+        on_datatype: checkable_xsd_iri(&only("onDatatype")?).ok_or(UNREAD_DATATYPE)?,
+        ..Default::default()
+    };
+    let numeric = crate::primitives::primitive_of_xsd(&restriction.on_datatype)
+        .is_some_and(crate::primitives::is_numeric);
+    for cell in list_items(graph, only("withRestrictions")?) {
+        let facets: Vec<(String, String)> = graph
+            .triples_matching([&cell], Any, Any)
+            .filter_map(Result::ok)
+            .filter_map(|t| Some((t.p().iri()?.to_string(), t.o().lexical_form()?.to_string())))
+            .collect();
+        let [(facet, value)] = facets.try_into().map_err(|_| UNREAD_DATATYPE)?;
+        match facet.strip_prefix(crate::primitives::XSD_NS) {
+            Some("pattern") => {
+                if !crate::primitives::xsd_takes_pattern(&restriction.on_datatype) {
+                    return Err("it restricts a datatype that is not text by a pattern");
+                }
+                let pattern = crate::primitives::linkml_pattern_of_xsd(&value)
+                    .ok_or("its pattern uses XSD syntax LinkML's patterns have no form for")?;
+                if restriction.pattern.replace(pattern).is_some() {
+                    return Err(TWICE);
+                }
+            }
+            Some(facet @ ("minInclusive" | "maxInclusive")) => {
+                if !numeric {
+                    return Err("it bounds a datatype that is not a number");
+                }
+                let bound = value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|bound| bound.is_finite())
+                    .ok_or("a bound is not a finite number")?;
+                let held = if facet == "minInclusive" {
+                    &mut restriction.minimum
+                } else {
+                    &mut restriction.maximum
+                };
+                if held.replace(bound).is_some() {
+                    return Err(TWICE);
+                }
+            }
+            _ => return Err("it restricts a facet other than a pattern and inclusive bounds"),
+        }
+    }
+    Ok(restriction)
+}
+
+/// The items of the RDF list starting at `head`, in order, to its end or to
+/// the first cell that has no item. A malformed graph can also form a
+/// `rdf:rest` cycle, so every cell is remembered and a revisit ends the
+/// walk: a hostile input must hang the reader no more than it extends a
+/// list.
+fn list_items(graph: &FastGraph, head: SimpleTerm<'_>) -> Vec<SimpleTerm<'static>> {
+    use sophia::api::ns::rdf;
+    let mut items = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut cell = head.into_term::<SimpleTerm<'static>>();
+    loop {
+        if !seen.insert(format!("{cell:?}")) {
+            break;
+        }
+        let Some(first) = objects(graph, &cell, rdf::first).into_iter().next() else {
+            break;
+        };
+        items.push(first);
+        match objects(graph, &cell, rdf::rest).into_iter().next() {
+            Some(n) if !Term::eq(&rdf::nil, n.borrow_term()) => cell = n,
+            _ => break,
+        }
+    }
+    items
 }
 
 /// Extract the local name (fragment or last path segment) from an IRI
@@ -281,6 +403,7 @@ impl OwlReader {
         // separately. Done after both extractions so the enum can take
         // labels/comments straight off what was already read.
         let (classes, individuals, enums) = Self::extract_enums(&graph, classes, individuals, &owl);
+        let datatypes = Self::extract_datatypes(&graph, &owl);
 
         Ok(OntologyMetadata {
             iri,
@@ -291,7 +414,47 @@ impl OwlReader {
             properties,
             individuals,
             enums,
+            datatypes,
         })
+    }
+
+    /// Every `rdfs:Datatype` the ontology defines outside RDF, RDFS, OWL,
+    /// and XSD, with its definition where it is one panschema writes:
+    /// equal to an XSD datatype, or to one restricted once each by
+    /// `xsd:pattern` (of text) and finite `xsd:minInclusive` and
+    /// `xsd:maxInclusive` (of numbers). Else why it is not.
+    fn extract_datatypes(
+        graph: &FastGraph,
+        owl: &Namespace<&str>,
+    ) -> Vec<crate::owl_model::OntologyDatatype> {
+        use sophia::api::ns::rdf;
+        let equivalent_class = owl
+            .get("equivalentClass")
+            .expect("owl:equivalentClass is a valid IRI");
+        graph
+            .triples_matching(Any, [rdf::type_], [rdfs::Datatype])
+            .filter_map(Result::ok)
+            .filter_map(|t| {
+                let subject = t.s().into_term::<SimpleTerm<'static>>();
+                let iri = subject.iri()?.to_string();
+                (!crate::primitives::in_builtin_vocabulary(&iri)).then_some((subject, iri))
+            })
+            .map(|(subject, iri)| {
+                let definition = match objects(graph, &subject, equivalent_class).as_slice() {
+                    [equivalent] => read_restriction(graph, equivalent, owl),
+                    _ => Err(UNREAD_DATATYPE),
+                };
+                crate::owl_model::OntologyDatatype {
+                    id: extract_id_from_iri(&iri),
+                    comment: collect_literal_values(graph, &subject, rdfs::comment)
+                        .into_iter()
+                        .next(),
+                    annotations: read_annotations(graph, &subject, owl),
+                    iri,
+                    definition,
+                }
+            })
+            .collect()
     }
 
     /// Split `owl:oneOf`-closed classes out of `classes` as enums, claiming
@@ -307,42 +470,13 @@ impl OwlReader {
         Vec<OntologyIndividual>,
         Vec<crate::owl_model::OntologyEnum>,
     ) {
-        use sophia::api::ns::rdf;
         let one_of = owl.get("oneOf").expect("owl:oneOf is a valid IRI");
 
-        // Walk an RDF collection from its head cell to rdf:nil, returning
-        // member IRIs in list order. A well-formed list ends at nil; a
-        // malformed graph can also form a `rdf:rest` cycle, so every cell
-        // is remembered and a revisit ends the walk — a hostile input must
-        // hang the reader no more than it extends an enum.
         let list_members = |head: SimpleTerm<'_>| -> Vec<String> {
-            let mut members = Vec::new();
-            let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-            let mut cell = head;
-            loop {
-                if !seen.insert(format!("{cell:?}")) {
-                    break;
-                }
-                let Some(first) = graph
-                    .triples_matching([&cell], [rdf::first], Any)
-                    .filter_map(Result::ok)
-                    .filter_map(|t| t.o().iri().map(|i| i.to_string()))
-                    .next()
-                else {
-                    break;
-                };
-                members.push(first);
-                let next = graph
-                    .triples_matching([&cell], [rdf::rest], Any)
-                    .filter_map(Result::ok)
-                    .map(|t| t.o().into_term::<SimpleTerm>())
-                    .next();
-                match next {
-                    Some(n) if !Term::eq(&rdf::nil, n.borrow_term()) => cell = n,
-                    _ => break,
-                }
-            }
-            members
+            list_items(graph, head)
+                .into_iter()
+                .map_while(|item| item.iri().map(|i| i.to_string()))
+                .collect()
         };
 
         let mut enums = Vec::new();
@@ -625,10 +759,6 @@ impl OwlReader {
                 .next()
         }
 
-        // RDF/RDFS/OWL namespace prefixes for filtering metadata predicates
-        const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
-        const RDFS_NS: &str = "http://www.w3.org/2000/01/rdf-schema#";
-
         // Find all subjects with rdf:type owl:NamedIndividual
         let ind_iris: Vec<SimpleTerm> = graph
             .triples_matching(Any, [rdf::type_], [owl_named_individual])
@@ -731,13 +861,6 @@ impl OwlReader {
             .annotations
             .insert(SOURCE_FORMAT_KEY.to_string(), OWL_SOURCE_FORMAT.to_string());
 
-        // Build class lookup for hierarchy resolution
-        let class_iris: std::collections::HashSet<_> =
-            metadata.classes.iter().map(|c| c.iri.as_str()).collect();
-        // Enum IRIs resolve as slot ranges by name, exactly like classes.
-        let enum_iris: std::collections::HashSet<_> =
-            metadata.enums.iter().map(|e| e.iri.as_str()).collect();
-
         // Map enums: each `owl:oneOf` member becomes a permissible value.
         // A value IRI the writer derives from the enum's own IRI reads back
         // as its key; a member outside that namespace is a `meaning:` IRI,
@@ -769,6 +892,72 @@ impl OwlReader {
             schema.enums.insert(owl_enum.id.clone(), enum_def);
         }
 
+        // A definition's deprecation, SKOS mappings, aliases, and see-also
+        // links, as the reader found them on the OWL entity.
+        macro_rules! read_annotations_into {
+            ($def:expr, $ann:expr) => {{
+                let ann = &$ann;
+                if ann.deprecated {
+                    $def.deprecated = Some(String::new());
+                }
+                $def.aliases = ann.aliases.clone();
+                $def.see_also = ann.see_also.clone();
+                $def.exact_mappings = ann.exact_mappings.clone();
+                $def.close_mappings = ann.close_mappings.clone();
+                $def.related_mappings = ann.related_mappings.clone();
+                $def.narrow_mappings = ann.narrow_mappings.clone();
+                $def.broad_mappings = ann.broad_mappings.clone();
+            }};
+        }
+
+        // Map datatypes, each a type of the primitive its XSD datatype has.
+        // A name another datatype, class, or enum also takes would leave a
+        // slot's range ambiguous.
+        let mut names = std::collections::HashMap::<&str, usize>::new();
+        for id in metadata
+            .datatypes
+            .iter()
+            .map(|d| d.id.as_str())
+            .chain(metadata.classes.iter().map(|c| c.id.as_str()))
+            .chain(metadata.enums.iter().map(|e| e.id.as_str()))
+        {
+            *names.entry(id).or_default() += 1;
+        }
+        let read_type = |datatype: &crate::owl_model::OntologyDatatype| {
+            if names[datatype.id.as_str()] > 1 {
+                return Err(format!(
+                    "another datatype, class, or enum is also named `{}`",
+                    datatype.id
+                ));
+            }
+            let definition = datatype.definition.as_ref().map_err(|r| r.to_string())?;
+            let read = crate::primitives::type_of_datatype(&datatype.iri, &definition.on_datatype)
+                .ok_or(UNREAD_DATATYPE)?;
+            let mut type_def = crate::linkml::TypeDefinition::new(&datatype.id);
+            type_def.typeof_ = Some(read.primitive.to_string());
+            type_def.uri = Some(read.uri);
+            type_def.definition_uri = read.definition_uri;
+            type_def.description = datatype.comment.clone();
+            read_annotations_into!(type_def, datatype.annotations);
+            type_def.pattern = definition.pattern.clone();
+            type_def.minimum_value = definition.minimum;
+            type_def.maximum_value = definition.maximum;
+            Ok(type_def)
+        };
+        let mut datatype_ids = std::collections::HashMap::new();
+        for datatype in &metadata.datatypes {
+            match read_type(datatype) {
+                Ok(type_def) => {
+                    datatype_ids.insert(datatype.iri.as_str(), datatype.id.clone());
+                    schema.types.insert(datatype.id.clone(), type_def);
+                }
+                Err(reason) => warnings.push(format!(
+                    "datatype <{}> is not read as a type: {reason}",
+                    datatype.iri
+                )),
+            }
+        }
+
         // Map classes
         for owl_class in &metadata.classes {
             let mut class_def = ClassDefinition::new(&owl_class.id);
@@ -781,18 +970,7 @@ impl OwlReader {
                 class_def.is_a = Some(superclass_id);
             }
 
-            // SKOS / editorial cross-references.
-            let ann = &owl_class.annotations;
-            if ann.deprecated {
-                class_def.deprecated = Some(String::new());
-            }
-            class_def.aliases = ann.aliases.clone();
-            class_def.see_also = ann.see_also.clone();
-            class_def.exact_mappings = ann.exact_mappings.clone();
-            class_def.close_mappings = ann.close_mappings.clone();
-            class_def.related_mappings = ann.related_mappings.clone();
-            class_def.narrow_mappings = ann.narrow_mappings.clone();
-            class_def.broad_mappings = ann.broad_mappings.clone();
+            read_annotations_into!(class_def, owl_class.annotations);
 
             // Store label in annotations if different from id
             if let Some(ref label) = owl_class.label
@@ -820,19 +998,16 @@ impl OwlReader {
                 slot_def.domain = Some(domain_id);
             }
 
-            // Map range - check if it's a class or a datatype
+            // A slot ranged on a datatype read as a type ranges on the type;
+            // any other range, a class, an enum, or an XSD datatype, by the
+            // name it reads as.
             if let Some(ref range_iri) = owl_prop.range_iri {
-                let range_id = extract_id_from_iri(range_iri);
-
-                // If range is a known class or enum, use its name
-                // Otherwise, it's probably an XSD datatype
-                if class_iris.contains(range_iri.as_str()) || enum_iris.contains(range_iri.as_str())
-                {
-                    slot_def.range = Some(range_id);
-                } else {
-                    // Map XSD types to LinkML built-in types
-                    slot_def.range = Some(Self::map_xsd_to_linkml(&range_id));
-                }
+                slot_def.range = Some(
+                    datatype_ids
+                        .get(range_iri.as_str())
+                        .cloned()
+                        .unwrap_or_else(|| Self::map_xsd_to_linkml(range_iri)),
+                );
             }
 
             // Map inverse relationship
@@ -887,18 +1062,7 @@ impl OwlReader {
             slot_def.irreflexive = chars.irreflexive;
             slot_def.transitive = chars.transitive;
 
-            // SKOS / editorial cross-references.
-            let ann = &owl_prop.annotations;
-            if ann.deprecated {
-                slot_def.deprecated = Some(String::new());
-            }
-            slot_def.aliases = ann.aliases.clone();
-            slot_def.see_also = ann.see_also.clone();
-            slot_def.exact_mappings = ann.exact_mappings.clone();
-            slot_def.close_mappings = ann.close_mappings.clone();
-            slot_def.related_mappings = ann.related_mappings.clone();
-            slot_def.narrow_mappings = ann.narrow_mappings.clone();
-            slot_def.broad_mappings = ann.broad_mappings.clone();
+            read_annotations_into!(slot_def, owl_prop.annotations);
 
             // Store property type in annotations
             let prop_type = match owl_prop.property_type {
@@ -996,19 +1160,11 @@ impl OwlReader {
         schema
     }
 
-    /// Map XSD datatypes to LinkML built-in types
-    fn map_xsd_to_linkml(xsd_type: &str) -> String {
-        match xsd_type {
-            "string" => "string".to_string(),
-            "integer" | "int" | "long" | "short" | "byte" => "integer".to_string(),
-            "float" | "double" | "decimal" => "float".to_string(),
-            "boolean" => "boolean".to_string(),
-            "date" => "date".to_string(),
-            "dateTime" => "datetime".to_string(),
-            "time" => "time".to_string(),
-            "anyURI" => "uri".to_string(),
-            _ => xsd_type.to_string(), // Keep unknown types as-is
-        }
+    /// The LinkML type a datatype range IRI reads as: the primitive of an
+    /// XSD datatype, else the IRI's local name.
+    fn map_xsd_to_linkml(range_iri: &str) -> String {
+        crate::primitives::primitive_of_xsd(range_iri)
+            .map_or_else(|| extract_id_from_iri(range_iri), str::to_string)
     }
 }
 
@@ -1073,6 +1229,207 @@ mod tests {
         let path = dir.path().join("schema.ttl");
         std::fs::write(&path, ttl).expect("write ttl");
         OwlReader::new().read(&path).expect("read ttl")
+    }
+
+    /// A datatype panschema writes for a custom type reads back as a type
+    /// of the primitive its XSD datatype has, with the facets it restricts
+    /// that datatype by, at its own IRI; where the XSD datatype is narrower
+    /// than the primitive's own, the type's `uri` names that datatype
+    /// instead, and its IRI is kept as the type's `definition_uri`. A
+    /// pattern reads in LinkML's searching form. A slot ranged on it keeps
+    /// the type as its range. A datatype defined any other way, or sharing
+    /// its name with another element, is not read, with a warning naming it
+    /// and saying why, and a datatype RDF or XSD defines is theirs.
+    #[test]
+    fn a_datatype_reads_back_as_a_type_with_its_facets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("schema.ttl");
+        std::fs::write(
+            &path,
+            r#"@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix t: <https://example.org/t/> .
+@prefix a: <https://example.org/a/> .
+@prefix b: <https://example.org/b/> .
+@prefix c: <https://example.org/c/> .
+<https://example.org/t> a owl:Ontology .
+t:Zip a rdfs:Datatype ; rdfs:comment "A postal code." ;
+  owl:equivalentClass [ a rdfs:Datatype ; owl:onDatatype xsd:string ;
+    owl:withRestrictions ( [ xsd:pattern "[0-9]{5}" ] ) ] .
+t:Price a rdfs:Datatype ;
+  owl:equivalentClass [ a rdfs:Datatype ; owl:onDatatype xsd:string ;
+    owl:withRestrictions ( [ xsd:pattern "$[0-9]+|free" ] ) ] .
+t:Small a rdfs:Datatype ;
+  owl:equivalentClass [ a rdfs:Datatype ; owl:onDatatype xsd:integer ;
+    owl:withRestrictions ( [ xsd:minInclusive 1 ] [ xsd:maxInclusive 10 ] ) ] .
+t:Ratio a rdfs:Datatype ; owl:equivalentClass xsd:double .
+t:Tally a rdfs:Datatype ; owl:equivalentClass xsd:nonNegativeInteger .
+t:zip a owl:DatatypeProperty ; rdfs:range t:Zip .
+t:tally a owl:DatatypeProperty ; rdfs:range t:Tally .
+xsd:string a rdfs:Datatype .
+t:Len a rdfs:Datatype ;
+  owl:equivalentClass [ a rdfs:Datatype ; owl:onDatatype xsd:string ;
+    owl:withRestrictions ( [ xsd:length 5 ] ) ] .
+t:Both a rdfs:Datatype ;
+  owl:equivalentClass [ a rdfs:Datatype ; owl:onDatatype xsd:integer ;
+    owl:withRestrictions ( [ xsd:minInclusive 1 ; xsd:maxInclusive 2 ] ) ] .
+t:Odd a rdfs:Datatype ;
+  owl:equivalentClass [ a rdfs:Datatype ; owl:onDatatype t:Zip ;
+    owl:withRestrictions ( [ xsd:pattern "^1" ] ) ] .
+t:Two a rdfs:Datatype ; owl:equivalentClass xsd:string, xsd:integer .
+rdf:PlainLiteral a rdfs:Datatype .
+t:Twice a rdfs:Datatype ;
+  owl:equivalentClass [ a rdfs:Datatype ; owl:onDatatype xsd:string ;
+    owl:withRestrictions ( [ xsd:pattern "[0-9]{5}" ] [ xsd:pattern "9.*" ] ) ] .
+t:Recent a rdfs:Datatype ;
+  owl:equivalentClass [ a rdfs:Datatype ; owl:onDatatype xsd:date ;
+    owl:withRestrictions ( [ xsd:minInclusive "2020-01-01"^^xsd:date ] ) ] .
+t:Endless a rdfs:Datatype ;
+  owl:equivalentClass [ a rdfs:Datatype ; owl:onDatatype xsd:double ;
+    owl:withRestrictions ( [ xsd:minInclusive "NaN"^^xsd:double ] ) ] .
+t:Digits a rdfs:Datatype ;
+  owl:equivalentClass [ a rdfs:Datatype ; owl:onDatatype xsd:integer ;
+    owl:withRestrictions ( [ xsd:pattern "[0-9]{3}" ] ) ] .
+t:Name a rdfs:Datatype ;
+  owl:equivalentClass [ a rdfs:Datatype ; owl:onDatatype xsd:string ;
+    owl:withRestrictions ( [ xsd:pattern "\\i\\c*" ] ) ] .
+a:Code a rdfs:Datatype ; owl:equivalentClass xsd:string .
+b:Code a rdfs:Datatype ; owl:equivalentClass xsd:integer .
+t:Widget a rdfs:Datatype ; owl:equivalentClass xsd:string .
+c:Widget a owl:Class .
+"#,
+        )
+        .expect("write ttl");
+        let (schema, warnings) = OwlReader::new()
+            .read_with_warnings(&path)
+            .expect("read ttl");
+        let mut declined: Vec<(&str, &str)> = warnings
+            .iter()
+            .filter_map(|warning| {
+                let (iri, reason) = warning.strip_prefix("datatype <")?.split_once('>')?;
+                Some((
+                    iri.strip_prefix("https://example.org/")?,
+                    reason.strip_prefix(" is not read as a type: ")?,
+                ))
+            })
+            .collect();
+        declined.sort_unstable();
+        let unread = "it is not one XSD datatype, alone or restricted by facets";
+        assert_eq!(
+            declined,
+            [
+                (
+                    "a/Code",
+                    "another datatype, class, or enum is also named `Code`"
+                ),
+                (
+                    "b/Code",
+                    "another datatype, class, or enum is also named `Code`"
+                ),
+                ("t/Both", unread),
+                (
+                    "t/Digits",
+                    "it restricts a datatype that is not text by a pattern"
+                ),
+                ("t/Endless", "a bound is not a finite number"),
+                (
+                    "t/Len",
+                    "it restricts a facet other than a pattern and inclusive bounds"
+                ),
+                (
+                    "t/Name",
+                    "its pattern uses XSD syntax LinkML's patterns have no form for"
+                ),
+                ("t/Odd", unread),
+                ("t/Recent", "it bounds a datatype that is not a number"),
+                ("t/Twice", "it restricts one facet twice"),
+                ("t/Two", unread),
+                (
+                    "t/Widget",
+                    "another datatype, class, or enum is also named `Widget`"
+                ),
+            ],
+            "each datatype the reader cannot read is named once, with the reason: \
+             {warnings:?}"
+        );
+        let read: Vec<_> = schema
+            .types
+            .iter()
+            .map(|(name, t)| {
+                (
+                    name.as_str(),
+                    t.typeof_.as_deref(),
+                    t.uri.as_deref(),
+                    t.pattern.as_deref(),
+                    t.minimum_value,
+                    t.maximum_value,
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (
+                    "Price",
+                    Some("string"),
+                    Some("https://example.org/t/Price"),
+                    Some("^\\$[0-9]+$|^free$"),
+                    None,
+                    None
+                ),
+                (
+                    "Ratio",
+                    Some("double"),
+                    Some("https://example.org/t/Ratio"),
+                    None,
+                    None,
+                    None
+                ),
+                (
+                    "Small",
+                    Some("integer"),
+                    Some("https://example.org/t/Small"),
+                    None,
+                    Some(1.0),
+                    Some(10.0)
+                ),
+                (
+                    "Tally",
+                    Some("integer"),
+                    Some("http://www.w3.org/2001/XMLSchema#nonNegativeInteger"),
+                    None,
+                    None,
+                    None
+                ),
+                (
+                    "Zip",
+                    Some("string"),
+                    Some("https://example.org/t/Zip"),
+                    Some("^[0-9]{5}$"),
+                    None,
+                    None
+                ),
+            ]
+        );
+        assert_eq!(
+            schema.types["Zip"].description.as_deref(),
+            Some("A postal code.")
+        );
+        assert_eq!(
+            (
+                schema.slots["zip"].range.as_deref(),
+                schema.slots["tally"].range.as_deref()
+            ),
+            (Some("Zip"), Some("Tally")),
+            "a slot ranged on a datatype keeps the type as its range"
+        );
+        assert_eq!(
+            crate::linkml_resolve::type_iri_string("Tally", &schema.types["Tally"], &schema),
+            "https://example.org/t/Tally",
+            "a type read at a narrower XSD datatype keeps its datatype's IRI"
+        );
     }
 
     // Turtle resolves a relative IRI against the document's own location when
@@ -2033,30 +2390,32 @@ ex:morgon a owl:NamedIndividual, ex:Wine ; rdfs:label "Morgon" .
     }
 
     #[test]
-    fn xsd_type_mapping() {
-        assert_eq!(OwlReader::map_xsd_to_linkml("string"), "string");
-        assert_eq!(OwlReader::map_xsd_to_linkml("integer"), "integer");
-        assert_eq!(OwlReader::map_xsd_to_linkml("int"), "integer");
-        assert_eq!(OwlReader::map_xsd_to_linkml("boolean"), "boolean");
-        assert_eq!(OwlReader::map_xsd_to_linkml("float"), "float");
-        assert_eq!(OwlReader::map_xsd_to_linkml("anyURI"), "uri");
-        assert_eq!(OwlReader::map_xsd_to_linkml("customType"), "customType");
-
-        // Pin down every match arm so deleting any of them is caught.
-        // The fallback `_` arm would silently substitute the original
-        // XSD name (e.g. "dateTime" instead of "datetime"), which is
-        // observably wrong downstream.
-        assert_eq!(OwlReader::map_xsd_to_linkml("string"), "string");
-        assert_eq!(OwlReader::map_xsd_to_linkml("integer"), "integer");
-        assert_eq!(OwlReader::map_xsd_to_linkml("long"), "integer");
-        assert_eq!(OwlReader::map_xsd_to_linkml("short"), "integer");
-        assert_eq!(OwlReader::map_xsd_to_linkml("byte"), "integer");
-        assert_eq!(OwlReader::map_xsd_to_linkml("double"), "float");
-        assert_eq!(OwlReader::map_xsd_to_linkml("decimal"), "float");
-        assert_eq!(OwlReader::map_xsd_to_linkml("date"), "date");
-        // dateTime — capitalisation differs from LinkML's `datetime`.
-        assert_eq!(OwlReader::map_xsd_to_linkml("dateTime"), "datetime");
-        assert_eq!(OwlReader::map_xsd_to_linkml("time"), "time");
+    fn an_xsd_range_reads_as_the_linkml_type_whose_uri_it_is() {
+        for (local, linkml) in [
+            ("string", "string"),
+            ("integer", "integer"),
+            ("int", "integer"),
+            ("long", "integer"),
+            ("short", "integer"),
+            ("byte", "integer"),
+            ("nonNegativeInteger", "integer"),
+            ("boolean", "boolean"),
+            ("float", "float"),
+            ("double", "double"),
+            ("decimal", "decimal"),
+            ("date", "date"),
+            ("dateTime", "datetime"),
+            ("time", "time"),
+            ("anyURI", "uri"),
+            ("NCName", "ncname"),
+            ("customType", "customType"),
+        ] {
+            assert_eq!(
+                OwlReader::map_xsd_to_linkml(&format!("{}{local}", crate::primitives::XSD_NS)),
+                linkml,
+                "xsd:{local}"
+            );
+        }
     }
 
     #[test]

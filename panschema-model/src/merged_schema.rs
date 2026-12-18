@@ -82,8 +82,9 @@ fn read_document(path: &Path) -> Result<Mapping, IoError> {
 
 /// Add the elements and prefixes of an imported `document` that `merged`
 /// does not already hold. Each class, slot, attribute, and enum carries
-/// the URI the loaded `schema` gives it, which for an import's element is
-/// the IRI its own file mints.
+/// the URI the loaded `schema` gives it, and each type its
+/// `definition_uri`, which for an import's element is the IRI its own file
+/// mints.
 fn fold(merged: &mut Mapping, mut document: Mapping, schema: &SchemaDefinition) {
     for section in ELEMENT_SECTIONS.into_iter().chain(["prefixes"]) {
         let Some(Value::Mapping(entries)) = document.remove(section) else {
@@ -137,6 +138,13 @@ fn pin_uris(section: &str, name: &str, definition: &mut Value, schema: &SchemaDe
         "enums" => {
             let uri = schema.enums.get(name).and_then(|e| e.enum_uri.as_deref());
             set_uri(definition, "enum_uri", uri);
+        }
+        "types" => {
+            let uri = schema
+                .types
+                .get(name)
+                .and_then(|t| t.definition_uri.as_deref());
+            set_uri(definition, "definition_uri", uri);
         }
         _ => {}
     }
@@ -215,6 +223,12 @@ enums:
   Color:
     permissible_values:
       red:
+types:
+  zip_code:
+    typeof: string
+  tally:
+    typeof: integer
+    uri: xsd:nonNegativeInteger
 ";
 
     const DEEP: &str = "\
@@ -313,9 +327,9 @@ subsets:
         );
     }
 
-    /// An import's element is written with the IRI its own file mints, one
-    /// whose file has no default prefix gets none, and the root's own
-    /// elements are left as written.
+    /// An import's element is written with the IRI its own file mints (a
+    /// type's as its `definition_uri`), one whose file has no default
+    /// prefix gets none, and the root's own elements are left as written.
     #[test]
     fn an_imported_element_is_written_with_its_own_files_iri() {
         let tmp = tempfile::tempdir().unwrap();
@@ -327,6 +341,8 @@ subsets:
                 uri(&["classes", "Gadget", "attributes", "size", "slot_uri"]),
                 uri(&["slots", "label", "slot_uri"]),
                 uri(&["enums", "Color", "enum_uri"]),
+                uri(&["types", "zip_code", "definition_uri"]),
+                uri(&["types", "tally", "definition_uri"]),
                 uri(&["classes", "Deep", "class_uri"]),
                 uri(&["classes", "Widget", "class_uri"]),
             ),
@@ -335,9 +351,19 @@ subsets:
                 Some("https://example.org/lib/size"),
                 Some("https://example.org/lib/label"),
                 Some("https://example.org/lib/Color"),
+                Some("https://example.org/lib/ZipCode"),
+                Some("https://example.org/lib/Tally"),
                 None,
                 None,
             )
+        );
+        assert_eq!(
+            (
+                uri(&["types", "zip_code", "uri"]),
+                uri(&["types", "tally", "uri"]),
+            ),
+            (None, Some("xsd:nonNegativeInteger")),
+            "a type's `uri` is its literals' datatype, so its own IRI goes elsewhere"
         );
     }
 

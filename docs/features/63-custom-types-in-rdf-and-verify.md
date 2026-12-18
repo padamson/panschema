@@ -189,25 +189,58 @@ whatever its `uri` names.
 
 ### Slice 4: Custom types as OWL datatypes
 
-**Status:** Not Started
+**Status:** Complete
 
 **User Value:** The OWL states what a custom-typed slot holds, so a
 reasoner or a reader of the ontology sees the type, and panschema reads
 its own OWL back with the type intact.
 
 **Acceptance Criteria:**
-- [ ] Each custom type is an `rdfs:Datatype` at its IRI (its `uri` where
-      that is not an XSD datatype, else its name in the default prefix),
-      equivalent to its base XSD datatype restricted by its facets as
-      `verify` reads them: `Zip` by `xsd:pattern "^[0-9]{5}$"`,
-      `LocalZip` by `^9` alone, `Wider` by `xsd:minInclusive 1` and
-      `xsd:maxInclusive 20`, and a type with no facets equivalent to its
-      datatype.
-- [ ] A slot ranged on a custom type is an `owl:DatatypeProperty` whose
-      `rdfs:range` is the type's IRI.
-- [ ] The OWL reader reads such a declaration back as a type with its
-      base and facets, and a slot ranged on it keeps that range.
-- [ ] The CHANGELOG says how a custom type is declared in the OWL.
+- [x] Each custom type is an `rdfs:Datatype` at its IRI (its `uri` where
+      that is not a term of RDF, RDFS, OWL, or XSD, else its IRI in the
+      file that defines it, its CamelCased name in that file's default
+      prefix, as `gen-owl` mints it)
+      (`a_type_s_datatype_iri_is_its_uri_outside_the_builtin_vocabularies`),
+      equivalent to the XSD datatype its values are literals of,
+      restricted by its facets as `verify` reads them: `Zip` by
+      `xsd:pattern "[0-9]{5}"`, `LocalZip` by `9.*` alone, `Wider` by
+      `xsd:minInclusive 1` and `xsd:maxInclusive 20`, and a type with no
+      facets equivalent to its datatype
+      (`a_custom_type_is_an_owl_datatype_and_its_slot_ranges_there`).
+- [x] A pattern is stated in XSD's anchored form, matching a whole value
+      exactly where LinkML's validator finds a match in it (`9` as `.*9.*`,
+      `^a|b$` as `a.*|.*b`), and one XSD has no form for (`(?=a)`) is left
+      out of the datatype and reported by every RDF writer
+      (`a_pattern_reads_in_xsd_as_the_strings_it_finds_a_match_in`,
+      `a_custom_type_is_an_owl_datatype_and_its_slot_ranges_there`).
+- [x] A slot ranged on a custom type is an `owl:DatatypeProperty` whose
+      `rdfs:range` is the type's IRI
+      (`a_custom_type_is_an_owl_datatype_and_its_slot_ranges_there`).
+- [x] A type whose IRI a class, an enum, or another type mints is
+      reported as `schema/class-iri-collision`, which `--strict`
+      refuses, and the OWL declares no datatype there; a slot ranged on
+      it ranges at its XSD datatype
+      (`a_type_minting_a_class_s_or_another_type_s_iri_collides`,
+      `a_custom_type_is_an_owl_datatype_and_its_slot_ranges_there`).
+- [x] A type an import defines without a `uri`, or at a `uri` naming an
+      XSD datatype, keeps the IRI it has in its own file, as a class does,
+      carried as its `definition_uri` so its `uri` still names its
+      literals' datatype; the merged schema writes it there too, and a
+      type the root and an import declare alike is one type
+      (`an_imported_element_keeps_its_own_files_iri`,
+      `an_imported_element_is_written_with_its_own_files_iri`,
+      `a_merged_schema_loads_as_the_schema_it_merges`).
+- [x] The OWL reader reads such a declaration back as a type with its
+      primitive, its facets (a pattern in LinkML's searching form), and
+      its IRI, and a slot ranged on it keeps that range; a datatype it
+      cannot read, or one sharing its name with another element, is
+      reported with the reason
+      (`a_datatype_reads_back_as_a_type_with_its_facets`,
+      `roundtrip_preserves_a_custom_type_and_the_slots_ranged_on_it`).
+- [x] A type's `uri`, `see_also`, and mappings that no declared prefix
+      expands are reported, as a class's are
+      (`an_unexpandable_declared_uri_is_a_load_diagnostic`).
+- [x] The CHANGELOG says how a custom type is declared in the OWL.
 
 ---
 
@@ -221,7 +254,8 @@ its own OWL back with the type intact.
   shapes, a query cannot compare the values, and OWL 2 DL does not allow
   the literal. panschema keeps the base primitive's XSD datatype there,
   in the record and in the shape (`0.5` an `xsd:double`, `c-1` a plain
-  string). The type's IRI names its OWL datatype (slice 4).
+  string). The type's own IRI names its OWL datatype, equal to that XSD
+  datatype (slice 4).
 - An XSD datatype panschema has no check for (`xsd:gYear`,
   `xsd:hexBinary`) is passed over the same way, and so is a `uri` that a
   miscased name or an unknown prefix keeps from naming one. panschema
@@ -290,8 +324,44 @@ its own OWL back with the type intact.
   (`owl:allValuesFrom`) and gives the property no `rdfs:range`. panschema
   writes `rdfs:range`, as it does for every other slot.
 - A `uri` may name a term that is already a class (a unit ontology's
-  `ratio`). OWL 2 DL does not let one IRI be a class and a datatype, so
-  slice 4 has to decide what such a type's datatype IRI is.
+  `ratio`). OWL 2 DL does not let one IRI be a class and a datatype, and
+  `gen-owl` makes such an IRI both (the probe's `Punned`, whose `uri` is
+  the class `Box`'s). panschema reports a type whose IRI a class, an
+  enum, or another type in the schema mints, and declares no datatype
+  there. It cannot see a class another ontology declares, so a `uri`
+  naming one is declared a datatype as written.
+- With types as literals, `gen-owl` declares a type at an XSD `uri` by
+  restating that datatype (`xsd:dateTime owl:equivalentClass
+  xsd:string`), which OWL 2 forbids for a built-in datatype. panschema
+  declares such a type at its own name, equal to the XSD datatype, and
+  does the same for a `uri` naming a term of RDF, RDFS, or OWL
+  (`rdf:langString`).
+- `gen-owl` writes a pattern as `xsd:pattern` verbatim. XSD anchors a
+  pattern at both ends and reads `^` and `$` as plain characters, so
+  `^9` there admits only the two-character string `^9`, and a reasoner
+  finds records `verify` takes inconsistent with the ontology. panschema
+  translates the pattern, and leaves out one XSD's regular expressions
+  cannot state (a lookaround, a word boundary, a lazy quantifier), with
+  a warning. The shapes keep the pattern as written, since `sh:pattern`
+  searches as LinkML's validator does.
+- OWL 2 gives `xsd:pattern` to its string datatypes and `xsd:anyURI`
+  alone, so a pattern on a type whose datatype is a date, a time, or a
+  number is not stated in the OWL; `verify` and the shapes still apply
+  one on text.
+- The OWL reader reads a datatype equal to an XSD datatype narrower than
+  its primitive's (`xsd:nonNegativeInteger`) as a type whose `uri` names
+  that datatype, since a LinkML type has one `uri`, and keeps the IRI it
+  was read from as the type's `definition_uri`, LinkML's own slot for an
+  element's IRI in its defining file. A datatype defined any other way
+  (by intersection, by another facet, by one facet twice, or by bounds
+  on a datatype that is not a number) is reported with the reason and
+  not read; a slot ranged on it keeps the datatype's name as a range
+  nothing defines.
+- LinkML merges two declarations of one element that differ only in
+  where they come from (`definition_uri`, `from_schema`). panschema does
+  so for a type; a class the root and an import both declare still
+  differs by the `class_uri` each file mints, and is reported as a
+  collision.
 - A branch naming the default range beside a union of its own binds no
   kind, as at a slot, while its type's facets still bind: the probe
   takes the number `12345` at such a branch naming the string type

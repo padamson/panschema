@@ -66,11 +66,18 @@ pub trait Writer {
     /// typed diagnostic functions describe, since those stay public for
     /// callers that want the data rather than the prose.
     fn projection_gaps(&self, schema: &SchemaDefinition) -> Vec<String> {
-        crate::diagnostics::classes_with_unprojected_constructs(schema, self.format_id())
-            .into_iter()
-            .map(|u| u.message(self.format_id()))
-            .collect()
+        unprojected_construct_gaps(schema, self.format_id())
     }
+}
+
+/// The cross-format gaps a writer of `format` reports by default: each
+/// class construct it does not project
+/// ([`crate::diagnostics::classes_with_unprojected_constructs`]).
+pub fn unprojected_construct_gaps(schema: &SchemaDefinition, format: &str) -> Vec<String> {
+    crate::diagnostics::classes_with_unprojected_constructs(schema, format)
+        .into_iter()
+        .map(|u| u.message(format))
+        .collect()
 }
 
 /// Registry of available readers and writers
@@ -184,8 +191,8 @@ mod tests {
     /// A writer that does not override `projection_gaps` must still surface
     /// the cross-format unprojected-construct diagnostic for its own format
     /// id — that default is the whole reason a new writer needs no CLI
-    /// block. `rust` projects neither `rules` nor `unique_keys`, so both
-    /// warnings must come through, format-named, and nothing else.
+    /// block. A format projecting neither `rules` nor `unique_keys` gets
+    /// both warnings, format-named, and nothing else.
     #[test]
     fn default_projection_gaps_carry_the_unprojected_constructs() {
         use crate::linkml::{ClassDefinition, ClassRule, UniqueKey};
@@ -206,15 +213,16 @@ mod tests {
         );
         schema.classes.insert("Deployment".to_string(), class);
 
-        let gaps = RustWriter::new().projection_gaps(&schema);
+        let gaps = MockWriter { format: "mock" }.projection_gaps(&schema);
         let expected: Vec<String> =
-            crate::diagnostics::classes_with_unprojected_constructs(&schema, "rust")
+            crate::diagnostics::classes_with_unprojected_constructs(&schema, "mock")
                 .into_iter()
-                .map(|u| u.message("rust"))
+                .map(|u| u.message("mock"))
                 .collect();
-        assert!(
-            !expected.is_empty(),
-            "the fixture must produce unprojected constructs for rust"
+        assert_eq!(
+            expected.len(),
+            2,
+            "the fixture must produce both unprojected constructs"
         );
         assert_eq!(
             gaps, expected,

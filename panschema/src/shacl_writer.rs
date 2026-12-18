@@ -69,10 +69,7 @@ impl Writer for ShaclWriter {
     /// fabricated property IRI. Prose over the same data
     /// [`crate::rdf_serializers::shacl_skipped_rules`] exposes.
     fn projection_gaps(&self, schema: &SchemaDefinition) -> Vec<String> {
-        let mut gaps = crate::diagnostics::classes_with_unprojected_constructs(schema, "shacl")
-            .into_iter()
-            .map(|u| u.message("shacl"))
-            .collect::<Vec<_>>();
+        let mut gaps = crate::io::unprojected_construct_gaps(schema, "shacl");
         gaps.extend(
             crate::rdf_serializers::shacl_skipped_rules(schema)
                 .into_iter()

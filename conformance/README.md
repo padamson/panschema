@@ -165,7 +165,9 @@ their own) and puts them through `gen-owl`,
 `gen-shacl`, `gen-json-schema`, `gen-pydantic`, `gen-sqltables`,
 `linkml-convert`, and `linkml.validator`. The validator
 applies the nearest pattern, the slot's own first and then each type's up
-the `typeof` chain, and to a string alone; it takes each bound from the
+the `typeof` chain, and to a string alone. It searches the value for a
+match, so `9` takes `1290`, and an anchor binds only its own branch
+(`^a|b$` takes `ax` and `xb` and rejects `xa`). It takes each bound from the
 nearest declaration that states it; it reads the nearest `base` up the
 chain as the value's kind, a derived type's own before its parent's
 (`{typeof: integer, base: str}` takes `abc` and rejects `7`), and a
@@ -198,8 +200,16 @@ value as a literal of the nearest `uri`, including one outside XSD
 (`"tomorrow"^^xsd:dateTime`), and types a union value by its branches'
 ranges alone, so `11` beyond a bounded type's branch is still an
 `xsd:integer`. `gen-owl` declares a type an `rdfs:Datatype`
-only with types as literals, and gives a typed slot no `rdfs:range`. It
-is what `verify`, the property shapes, and the record RDF are compared
+only with types as literals, at its own `uri` or else its CamelCased name,
+and gives a typed slot no `rdfs:range`. It restates an XSD datatype a
+type's `uri` names (`xsd:dateTime owl:equivalentClass xsd:string`, which
+OWL 2 forbids for a built-in datatype), intersects a derived type with
+the type it is built on (so `LocalZip` keeps `Zip`'s pattern, where the
+validator replaces it), writes each pattern as the `xsd:pattern` facet
+verbatim (where XSD anchors a pattern at both ends and reads `^` and `$`
+as plain characters, so `^9` admits only the string `^9`), and makes a class's IRI that a type's `uri` names
+both an `owl:Class` and an `rdfs:Datatype`, which OWL 2 DL forbids;
+`linkml-lint` reports none of it. It is what `verify`, the property shapes, and the record RDF are compared
 against for a custom type. `gen-owl` and `gen-shacl` fetch from
 `w3id.org`, so run it with network access.
 

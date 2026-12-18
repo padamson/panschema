@@ -411,13 +411,33 @@ pub struct StatedFacets<'a> {
 
 impl<'a> StatedFacets<'a> {
     fn at(def: &'a SlotDefinition, range: Option<&str>, schema: &'a SchemaDefinition) -> Self {
+        Self::stated(Some(def), range, schema)
+    }
+
+    /// The facets every value of type `name` meets: the nearest of each
+    /// up its `typeof` chain, as at a slot that states none of its own.
+    pub fn of_type(name: &str, schema: &'a SchemaDefinition) -> Self {
+        Self::stated(None, Some(name), schema)
+    }
+
+    fn stated(
+        own: Option<&'a SlotDefinition>,
+        range: Option<&str>,
+        schema: &'a SchemaDefinition,
+    ) -> Self {
         let chain = range
             .map(|range| crate::primitives::type_chain(schema, range))
             .unwrap_or_default();
         Self {
-            pattern: nearest(def.pattern.as_deref(), &chain, |t| t.pattern.as_deref()),
-            minimum: nearest(def.minimum_value, &chain, |t| t.minimum_value),
-            maximum: nearest(def.maximum_value, &chain, |t| t.maximum_value),
+            pattern: nearest(own.and_then(|def| def.pattern.as_deref()), &chain, |t| {
+                t.pattern.as_deref()
+            }),
+            minimum: nearest(own.and_then(|def| def.minimum_value), &chain, |t| {
+                t.minimum_value
+            }),
+            maximum: nearest(own.and_then(|def| def.maximum_value), &chain, |t| {
+                t.maximum_value
+            }),
         }
     }
 
@@ -1344,12 +1364,13 @@ fn default_iri(name: &str, case: fn(&str) -> String, schema: &SchemaDefinition) 
 
 /// Give each class, slot, attribute, and enum `imported` defines without a
 /// URI the IRI LinkML mints for it in its own file, under that file's
-/// default prefix. Merged into a root whose default namespace is
-/// `root_namespace`, a bare name would mint there instead, so an element
-/// would change IRI by being imported. Nothing changes when the two
-/// namespaces are the same, or when `imported` has no bound default prefix
-/// to mint under. The pin is the full IRI, which no prefix the merge
-/// rebinds can move.
+/// default prefix, and each type that IRI as its `definition_uri` (its
+/// `uri` names its literals' datatype, so it cannot carry the pin). Merged
+/// into a root whose default namespace is `root_namespace`, a bare name
+/// would mint there instead, so an element would change IRI by being
+/// imported. Nothing changes when the two namespaces are the same, or when
+/// `imported` has no bound default prefix to mint under. The pin is the
+/// full IRI, which no prefix the merge rebinds can move.
 pub(crate) fn pin_default_uris(imported: &mut SchemaDefinition, root_namespace: Option<&str>) {
     let Some(namespace) = default_namespace(imported).map(str::to_string) else {
         return;
@@ -1371,6 +1392,9 @@ pub(crate) fn pin_default_uris(imported: &mut SchemaDefinition, root_namespace: 
     }
     for (name, enum_def) in imported.enums.iter_mut() {
         pin(&mut enum_def.enum_uri, name, camelcase);
+    }
+    for (name, type_def) in imported.types.iter_mut() {
+        pin(&mut type_def.definition_uri, name, camelcase);
     }
 }
 
@@ -1559,6 +1583,93 @@ pub fn enum_iri_string(name: &str, schema: &SchemaDefinition) -> String {
         .and_then(|e| e.enum_uri.as_deref())
         .map(|uri| expand_curie_or_verbatim(schema, uri))
         .unwrap_or_else(|| default_iri(name, camelcase, schema))
+}
+
+/// Absolute IRI for a custom type's OWL datatype: its `uri`
+/// (CURIE-expanded) where that is outside the built-in vocabularies, else
+/// its own IRI in the file that defines it, which is its `definition_uri`
+/// where the type has one and otherwise its CamelCased name under the
+/// default prefix. A datatype RDF or XSD defines is theirs to define, so a
+/// type whose `uri` names one is declared at its own IRI and stated equal
+/// to it.
+pub fn type_iri_string(
+    name: &str,
+    type_def: &crate::linkml::TypeDefinition,
+    schema: &SchemaDefinition,
+) -> String {
+    type_def
+        .uri
+        .as_deref()
+        .map(|uri| crate::primitives::type_uri_iri(schema, uri))
+        .filter(|iri| !crate::primitives::in_builtin_vocabulary(iri))
+        .or_else(|| type_def.definition_uri.clone())
+        .unwrap_or_else(|| default_iri(name, camelcase, schema))
+}
+
+/// The kind of element that mints a class-level IRI: a class or an enum
+/// (each an `owl:Class`), or a custom type (an `rdfs:Datatype`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ElementKind {
+    Class,
+    Enum,
+    Type,
+}
+
+impl std::fmt::Display for ElementKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Class => "class",
+            Self::Enum => "enum",
+            Self::Type => "type",
+        })
+    }
+}
+
+/// Every class, enum, and custom type by the IRI it mints
+/// ([`class_iri_string`], [`enum_iri_string`], [`type_iri_string`]), each
+/// IRI's elements sorted. A type named as one of LinkML's own is LinkML's,
+/// and mints nothing here.
+pub fn element_iris(schema: &SchemaDefinition) -> BTreeMap<String, Vec<(ElementKind, &str)>> {
+    let mut by_iri: BTreeMap<String, Vec<(ElementKind, &str)>> = BTreeMap::new();
+    for (name, class) in &schema.classes {
+        by_iri
+            .entry(class_iri_string(name, class, schema))
+            .or_default()
+            .push((ElementKind::Class, name));
+    }
+    for name in schema.enums.keys() {
+        by_iri
+            .entry(enum_iri_string(name, schema))
+            .or_default()
+            .push((ElementKind::Enum, name));
+    }
+    for (name, type_def) in &schema.types {
+        if crate::primitives::canonical_primitive(name).is_none() {
+            by_iri
+                .entry(type_iri_string(name, type_def, schema))
+                .or_default()
+                .push((ElementKind::Type, name));
+        }
+    }
+    for elements in by_iri.values_mut() {
+        elements.sort_unstable();
+    }
+    by_iri
+}
+
+/// The custom types the OWL declares as datatypes, by name, with each
+/// one's IRI: every type [`element_iris`] lists that reaches a primitive
+/// and whose IRI no other element mints. OWL 2 DL lets no IRI name both a
+/// class and a datatype, and gives a datatype one definition.
+pub fn datatype_iris(schema: &SchemaDefinition) -> BTreeMap<&str, String> {
+    element_iris(schema)
+        .into_iter()
+        .filter_map(|(iri, elements)| match elements.as_slice() {
+            [(ElementKind::Type, name)] => Some((*name, iri)),
+            _ => None,
+        })
+        .filter(|(name, _)| crate::primitives::effective_primitive(schema, name).is_some())
+        .collect()
 }
 
 /// Absolute IRI for a slot: its `slot_uri` (CURIE-expanded) or LinkML's
@@ -3181,6 +3292,67 @@ classes:
             .expect("parse schema")
     }
 
+    /// The OWL declares a datatype for a custom type alone at its IRI: not
+    /// for one minting a class's or another type's IRI, and not for one
+    /// named as LinkML's own.
+    #[test]
+    fn a_datatype_is_a_type_minting_an_iri_of_its_own() {
+        let schema = parse(
+            "prefixes:
+  t: https://example.org/t/
+default_prefix: t
+types:
+  Punned: {typeof: double, uri: t:Ratio}
+  Code: {typeof: string, uri: t:Code}
+  Coded: {typeof: integer, uri: t:Code}
+  Tally: {typeof: integer, uri: xsd:nonNegativeInteger}
+  string: {uri: xsd:string, base: str}
+classes:
+  Ratio: {}
+",
+        );
+        assert_eq!(
+            datatype_iris(&schema),
+            BTreeMap::from([("Tally", "https://example.org/t/Tally".to_string())])
+        );
+    }
+
+    /// A type's facets are the nearest of each up its `typeof` chain.
+    #[test]
+    fn a_type_s_facets_are_the_nearest_of_each_up_its_typeof_chain() {
+        let schema = parse(
+            "types:
+  Zip: {typeof: string, pattern: '^[0-9]{5}$', minimum_value: 0}
+  Local: {typeof: Zip, pattern: '^9', minimum_value: 1}
+  Leaf: {typeof: Local, maximum_value: 20}
+",
+        );
+        let facets = |name| {
+            let facets = StatedFacets::of_type(name, &schema);
+            (
+                facets.pattern.map(|p| (p.value, p.of_type)),
+                facets.minimum.map(|b| (b.value, b.of_type)),
+                facets.maximum.map(|b| (b.value, b.of_type)),
+            )
+        };
+        assert_eq!(
+            facets("Leaf"),
+            (
+                Some(("^9", Some("Local"))),
+                Some((1.0, Some("Local"))),
+                Some((20.0, Some("Leaf")))
+            )
+        );
+        assert_eq!(
+            facets("Zip"),
+            (
+                Some(("^[0-9]{5}$", Some("Zip"))),
+                Some((0.0, Some("Zip"))),
+                None
+            )
+        );
+    }
+
     /// The order `conformance/probe_mixin_merge.py` reads from LinkML's
     /// `SchemaView.class_ancestors`.
     #[test]
@@ -3359,6 +3531,57 @@ classes:
         ] {
             assert_eq!(minted, format!("{ns}{expected}"));
         }
+    }
+
+    /// A type's datatype is at its own `uri` where that is not XSD's, and
+    /// otherwise at the CamelCased name gen-owl gives it
+    /// (`conformance/probe_custom_types.py`); an XSD datatype is XSD's to
+    /// define.
+    #[test]
+    fn a_type_s_datatype_iri_is_its_uri_outside_the_builtin_vocabularies() {
+        let schema: SchemaDefinition = serde_norway::from_str(
+            "name: t
+prefixes:
+  t: https://example.org/t/
+  u: https://example.org/units/
+default_prefix: t
+types:
+  zip_code: {typeof: string}
+  Ratio: {typeof: double, uri: u:ratio}
+  Tally: {typeof: integer, uri: xsd:nonNegativeInteger}
+  Spelled: {uri: 'http://www.w3.org/2001/XMLSchema#integer', base: str}
+  Tagged: {typeof: string, uri: 'http://www.w3.org/1999/02/22-rdf-syntax-ns#langString'}
+  Real: {typeof: double, uri: 'http://www.w3.org/2002/07/owl#real'}
+  Counted:
+    typeof: integer
+    uri: xsd:nonNegativeInteger
+    definition_uri: https://example.org/lib/Counted
+",
+        )
+        .expect("parse");
+        let iri = |name: &str| type_iri_string(name, &schema.types[name], &schema);
+        assert_eq!(
+            [
+                iri("zip_code"),
+                iri("Ratio"),
+                iri("Tally"),
+                iri("Spelled"),
+                iri("Tagged"),
+                iri("Real"),
+                iri("Counted"),
+            ],
+            [
+                "https://example.org/t/ZipCode",
+                "https://example.org/units/ratio",
+                "https://example.org/t/Tally",
+                "https://example.org/t/Spelled",
+                "https://example.org/t/Tagged",
+                "https://example.org/t/Real",
+                "https://example.org/lib/Counted",
+            ],
+            "a `uri` outside RDF, RDFS, OWL, and XSD is the IRI, else the type's \
+             `definition_uri`, else its name under the default prefix"
+        );
     }
 
     #[test]

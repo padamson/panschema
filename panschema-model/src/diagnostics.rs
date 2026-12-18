@@ -286,53 +286,70 @@ pub fn colliding_slot_definitions(schema: &SchemaDefinition) -> Vec<CollidingSlo
         .collect()
 }
 
-/// Distinct classes and enums that mint one RDF IRI, most often names
-/// LinkML's casing evens out (a class `status` and an enum `Status` are
-/// both `Status`). Both are `owl:Class` in RDF, so the output declares one
-/// class for them.
+/// Distinct classes, enums, and types that mint one RDF IRI, most often
+/// names LinkML's casing evens out (a class `status` and an enum `Status`
+/// are both `Status`). Classes and enums are each `owl:Class` in RDF, so
+/// the output declares one class for them; a type is an `rdfs:Datatype`,
+/// which OWL 2 DL lets no class share and gives one definition, so the
+/// output declares no datatype there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollidingElementIri {
     /// The IRI they share.
     pub iri: String,
-    /// Each element, sorted: `` class `X` `` or `` enum `X` ``.
-    pub elements: Vec<String>,
+    /// Each element, sorted by kind and then name.
+    pub elements: Vec<(crate::linkml_resolve::ElementKind, String)>,
 }
 
 impl CollidingElementIri {
+    /// Whether a custom type mints the IRI, so the OWL declares no datatype
+    /// there; else classes and enums share it, and the OWL declares one
+    /// class for them.
+    pub fn involves_type(&self) -> bool {
+        self.elements
+            .iter()
+            .any(|(kind, _)| *kind == crate::linkml_resolve::ElementKind::Type)
+    }
+
     pub fn message(&self) -> String {
+        let elements = self
+            .elements
+            .iter()
+            .map(|(kind, name)| format!("{kind} `{name}`"))
+            .collect::<Vec<_>>()
+            .join(" and ");
+        if self.involves_type() {
+            return format!(
+                "{elements} mint one IRI <{}>, which OWL lets name one datatype and no \
+                 class, so the OWL output declares no datatype there and ranges a slot on \
+                 the type at its XSD datatype — give one of them an IRI of its own: a \
+                 class a `class_uri`, an enum an `enum_uri`, a type a new name, or a type \
+                 whose `uri` is outside XSD another `uri`",
+                self.iri
+            );
+        }
         format!(
-            "{} mint one IRI <{}>, so RDF output declares one class for them and only \
-             one survives a read-back — rename one, or give it an explicit `class_uri` \
-             or `enum_uri`",
-            self.elements.join(" and "),
+            "{elements} mint one IRI <{}>, so RDF output declares one class for them and \
+             only one survives a read-back — rename one, or give it an explicit \
+             `class_uri` or `enum_uri`",
             self.iri
         )
     }
 }
 
-/// Classes and enums whose IRIs ([`crate::linkml_resolve::class_iri_string`],
-/// [`crate::linkml_resolve::enum_iri_string`]) coincide. A slot sharing a
-/// class's IRI is not reported: OWL 2 lets one IRI name a class and a
-/// property.
+/// Classes, enums, and custom types whose IRIs coincide
+/// ([`crate::linkml_resolve::element_iris`]). A slot sharing a class's IRI
+/// is not reported: OWL 2 lets one IRI name a class and a property.
 pub fn colliding_element_iris(schema: &SchemaDefinition) -> Vec<CollidingElementIri> {
-    use crate::linkml_resolve::{class_iri_string, enum_iri_string};
-    let mut by_iri: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (name, class) in &schema.classes {
-        by_iri
-            .entry(class_iri_string(name, class, schema))
-            .or_default()
-            .push(format!("class `{name}`"));
-    }
-    for name in schema.enums.keys() {
-        by_iri
-            .entry(enum_iri_string(name, schema))
-            .or_default()
-            .push(format!("enum `{name}`"));
-    }
-    by_iri
+    crate::linkml_resolve::element_iris(schema)
         .into_iter()
         .filter(|(_, elements)| elements.len() > 1)
-        .map(|(iri, elements)| CollidingElementIri { iri, elements })
+        .map(|(iri, elements)| CollidingElementIri {
+            iri,
+            elements: elements
+                .into_iter()
+                .map(|(kind, name)| (kind, name.to_string()))
+                .collect(),
+        })
         .collect()
 }
 
@@ -791,6 +808,26 @@ pub fn unexpandable_declared_uris(schema: &SchemaDefinition) -> Vec<Unexpandable
                 check(&format!("enum `{name}` value `{key}`"), "meaning", meaning);
             }
         }
+    }
+    for (name, type_def) in &schema.types {
+        let element = format!("type `{name}`");
+        if let Some(uri) = type_def.uri.as_deref()
+            && crate::primitives::expand_type_uri(schema, uri).is_none()
+        {
+            check(&element, "uri", uri);
+        }
+        for value in &type_def.see_also {
+            check(&element, "see_also", value);
+        }
+        mappings(
+            &mut check,
+            &element,
+            &type_def.exact_mappings,
+            &type_def.close_mappings,
+            &type_def.related_mappings,
+            &type_def.narrow_mappings,
+            &type_def.broad_mappings,
+        );
     }
     out
 }
@@ -6085,15 +6122,99 @@ enums:
                 CollidingElementIri {
                     iri: "https://example.org/s/PersonRecord".to_string(),
                     elements: vec![
-                        "class `PersonRecord`".to_string(),
-                        "class `person_record`".to_string(),
+                        (ElementKind::Class, "PersonRecord".to_string()),
+                        (ElementKind::Class, "person_record".to_string()),
                     ],
                 },
                 CollidingElementIri {
                     iri: "https://example.org/s/Status".to_string(),
-                    elements: vec!["class `status`".to_string(), "enum `Status`".to_string()],
+                    elements: vec![
+                        (ElementKind::Class, "status".to_string()),
+                        (ElementKind::Enum, "Status".to_string())
+                    ],
                 },
             ]
+        );
+    }
+
+    /// OWL 2 DL lets an IRI name a datatype or a class, never both, and one
+    /// datatype has one definition; a type named as one of LinkML's own is
+    /// LinkML's, and mints nothing here.
+    #[test]
+    fn a_type_minting_a_class_s_or_another_type_s_iri_collides() {
+        let schema = parse(
+            "name: s
+prefixes:
+  ex: https://example.org/s/
+default_prefix: ex
+types:
+  Punned: {typeof: double, uri: ex:Ratio}
+  Code: {typeof: string, uri: ex:Code}
+  Coded: {typeof: integer, uri: ex:Code}
+  Tally: {typeof: integer, uri: xsd:nonNegativeInteger}
+  string: {uri: xsd:string, base: str}
+classes:
+  Ratio: {}
+  String: {}
+",
+        );
+        let found = super::colliding_element_iris(&schema);
+        assert_eq!(
+            found,
+            vec![
+                CollidingElementIri {
+                    iri: "https://example.org/s/Code".to_string(),
+                    elements: vec![
+                        (ElementKind::Type, "Code".to_string()),
+                        (ElementKind::Type, "Coded".to_string())
+                    ],
+                },
+                CollidingElementIri {
+                    iri: "https://example.org/s/Ratio".to_string(),
+                    elements: vec![
+                        (ElementKind::Class, "Ratio".to_string()),
+                        (ElementKind::Type, "Punned".to_string())
+                    ],
+                },
+            ]
+        );
+        for collision in &found {
+            assert!(
+                collision.involves_type(),
+                "{} involves a type",
+                collision.iri
+            );
+            assert!(
+                collision
+                    .message()
+                    .contains(&format!("<{}>", collision.iri)),
+                "the message names the shared IRI; got: {}",
+                collision.message()
+            );
+        }
+        assert!(
+            found[1]
+                .message()
+                .starts_with("class `Ratio` and type `Punned` mint one IRI"),
+            "the message names each element by kind; got: {}",
+            found[1].message()
+        );
+        assert!(
+            found[1].message().ends_with(
+                "give one of them an IRI of its own: a class a `class_uri`, an enum an \
+                 `enum_uri`, a type a new name, or a type whose `uri` is outside XSD \
+                 another `uri`"
+            ),
+            "the advice never has a type trade its XSD `uri` for its literals' sake; got: {}",
+            found[1].message()
+        );
+        let class_and_enum = super::colliding_element_iris(&parse(
+            "name: s\nprefixes:\n  ex: https://example.org/s/\ndefault_prefix: ex\n\
+             classes:\n  status: {}\nenums:\n  Status: {}\n",
+        ));
+        assert!(
+            !class_and_enum[0].involves_type(),
+            "a class and an enum sharing an IRI involve no type"
         );
     }
 
@@ -6340,6 +6461,7 @@ classes:
     }
 
     use super::*;
+    use crate::linkml_resolve::ElementKind;
 
     fn parse(yaml: &str) -> SchemaDefinition {
         serde_norway::from_str(yaml).expect("parse schema")
@@ -12316,6 +12438,14 @@ classes:
         red.meaning = Some("missing:red".to_string());
         color.permissible_values.insert("red".to_string(), red);
         schema.enums.insert("Color".to_string(), color);
+        let mut zip = crate::linkml::TypeDefinition::new("Zip");
+        zip.uri = Some("schema:PostalCode".to_string());
+        zip.see_also = vec!["gone:zip".to_string()];
+        zip.close_mappings = vec!["ex:Postcode".to_string()];
+        schema.types.insert("Zip".to_string(), zip);
+        let mut tally = crate::linkml::TypeDefinition::new("Tally");
+        tally.uri = Some("xsd:nonNegativeInteger".to_string());
+        schema.types.insert("Tally".to_string(), tally);
 
         let found = unexpandable_declared_uris(&schema);
         let seen: Vec<(String, &str, String)> = found
@@ -12345,8 +12475,14 @@ classes:
                     "meaning",
                     "missing:red".to_string()
                 ),
+                (
+                    "type `Zip`".to_string(),
+                    "uri",
+                    "schema:PostalCode".to_string()
+                ),
+                ("type `Zip`".to_string(), "see_also", "gone:zip".to_string()),
             ],
-            "only the undeclared prefixes are findings"
+            "only the undeclared prefixes are findings, and `xsd:` needs no binding"
         );
         assert_eq!(
             found[0].message(),

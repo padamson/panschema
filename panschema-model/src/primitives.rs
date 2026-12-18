@@ -36,6 +36,214 @@ pub fn canonical_primitive(name: &str) -> Option<&'static str> {
 /// The XSD namespace, which a type's `uri` may name with the `xsd:` prefix
 /// whether or not the schema declares it.
 pub const XSD_NS: &str = "http://www.w3.org/2001/XMLSchema#";
+/// The RDF namespace.
+pub const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+/// The RDFS namespace.
+pub const RDFS_NS: &str = "http://www.w3.org/2000/01/rdf-schema#";
+/// The OWL namespace.
+pub const OWL_NS: &str = "http://www.w3.org/2002/07/owl#";
+
+/// Whether `iri` is a term of RDF, RDFS, OWL, or XSD, which a schema may
+/// use but OWL 2 DL forbids it to define (`rdf:langString`, `rdfs:label`).
+pub fn in_builtin_vocabulary(iri: &str) -> bool {
+    [RDF_NS, RDFS_NS, OWL_NS, XSD_NS]
+        .iter()
+        .any(|namespace| iri.starts_with(namespace))
+}
+
+/// Whether OWL 2 lets the XSD datatype at `iri` take `xsd:pattern`: its
+/// string datatypes and `xsd:anyURI` alone.
+pub fn xsd_takes_pattern(iri: &str) -> bool {
+    matches!(
+        iri.strip_prefix(XSD_NS),
+        Some("string" | "normalizedString" | "token" | "NCName" | "anyURI")
+    )
+}
+
+/// The XSD regular expression matching a whole string exactly where the
+/// LinkML `pattern` finds a match in it, as LinkML's validator searches.
+/// XSD anchors a pattern at both ends and reads `^` and `$` as plain
+/// characters, so an anchor the pattern states is dropped and an end it
+/// leaves open takes `.*`, branch by branch. `None` for a pattern XSD has no
+/// form for: a group modifier (`(?`), a word boundary or other letter
+/// escape XSD lacks, a back-reference, a lazy quantifier, or an anchor
+/// anywhere but a branch's ends.
+pub fn xsd_pattern(pattern: &str) -> Option<String> {
+    #[derive(Default)]
+    struct Branch {
+        body: String,
+        from_start: bool,
+        to_end: bool,
+    }
+    let mut branches = vec![Branch::default()];
+    let mut chars = pattern.chars();
+    let mut in_class = false;
+    let mut depth = 0usize;
+    while let Some(c) = chars.next() {
+        let branch = branches.last_mut().expect("at least one branch");
+        if c == '\\' {
+            let escaped = chars.next()?;
+            match escaped {
+                'n' | 'r' | 't' | '\\' | '|' | '.' | '?' | '*' | '+' | '(' | ')' | '{' | '}'
+                | '-' | '[' | ']' | '^' | 'd' | 'D' | 's' | 'S' | 'w' | 'W' => {
+                    branch.body.push('\\');
+                    branch.body.push(escaped);
+                }
+                // Python escapes any punctuation; XSD only its own metacharacters.
+                _ if !escaped.is_alphanumeric() => branch.body.push(escaped),
+                _ => return None,
+            }
+            continue;
+        }
+        if in_class {
+            match c {
+                '[' => return None,
+                ']' => in_class = false,
+                _ => {}
+            }
+            branch.body.push(c);
+            continue;
+        }
+        match c {
+            '[' => {
+                in_class = true;
+                branch.body.push('[');
+                for (opener, written) in [('^', "^"), (']', "\\]")] {
+                    if let Some(rest) = chars.as_str().strip_prefix(opener) {
+                        branch.body.push_str(written);
+                        chars = rest.chars();
+                    }
+                }
+            }
+            '(' => {
+                if chars.as_str().starts_with('?') {
+                    return None;
+                }
+                depth += 1;
+                branch.body.push('(');
+            }
+            ')' => {
+                depth = depth.checked_sub(1)?;
+                branch.body.push(')');
+            }
+            '|' if depth == 0 => branches.push(Branch::default()),
+            '^' if branch.body.is_empty() && !branch.from_start => {
+                branch.from_start = true;
+            }
+            '$' if depth == 0 && matches!(chars.clone().next(), None | Some('|')) => {
+                branch.to_end = true;
+            }
+            '^' | '$' => return None,
+            '*' | '+' | '?' => {
+                if chars.as_str().starts_with(['?', '+']) {
+                    return None;
+                }
+                branch.body.push(c);
+            }
+            '{' => {
+                let rest = chars.as_str();
+                let digits = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+                let quantifier = rest.split_once('}').filter(|(inside, _)| {
+                    let (low, high) = inside.split_once(',').unwrap_or((inside, "0"));
+                    digits(low) && digits(high) && !(low.is_empty() && high.is_empty())
+                });
+                match quantifier {
+                    Some((inside, after)) => {
+                        branch.body.push('{');
+                        // Python reads `{,n}` as `{0,n}`, which XSD spells out.
+                        if inside.starts_with(',') {
+                            branch.body.push('0');
+                        }
+                        branch.body.push_str(inside);
+                        branch.body.push('}');
+                        if after.starts_with(['?', '+']) {
+                            return None;
+                        }
+                        chars = after.chars();
+                    }
+                    // Python reads a brace that opens no quantifier as itself.
+                    None => branch.body.push_str("\\{"),
+                }
+            }
+            '}' => branch.body.push_str("\\}"),
+            _ => branch.body.push(c),
+        }
+    }
+    if in_class || depth != 0 {
+        return None;
+    }
+    Some(
+        branches
+            .into_iter()
+            .map(|branch| {
+                let open = |anchored: bool| if anchored { "" } else { ".*" };
+                let to_end = branch.to_end || (branch.body.is_empty() && !branch.from_start);
+                format!("{}{}{}", open(branch.from_start), branch.body, open(to_end))
+            })
+            .collect::<Vec<_>>()
+            .join("|"),
+    )
+}
+
+/// The LinkML `pattern` an `xsd:pattern` facet states: each top-level
+/// branch anchored where XSD anchors it, except an end a `.*` leaves open,
+/// with the `^` and `$` XSD reads as plain characters escaped, so it
+/// inverts [`xsd_pattern`]. `None` for one using XSD syntax Python's
+/// regular expressions lack (`\i`, `\c`, `\p{..}`, class subtraction).
+pub fn linkml_pattern_of_xsd(xsd: &str) -> Option<String> {
+    let mut branches = vec![String::new()];
+    let mut chars = xsd.chars().peekable();
+    let mut in_class = false;
+    let mut depth = 0usize;
+    while let Some(c) = chars.next() {
+        let branch = branches.last_mut().expect("at least one branch");
+        match c {
+            '\\' => {
+                let escaped = chars.next()?;
+                if matches!(escaped, 'i' | 'I' | 'c' | 'C' | 'p' | 'P') {
+                    return None;
+                }
+                branch.push('\\');
+                branch.push(escaped);
+                continue;
+            }
+            '-' if in_class && chars.peek() == Some(&'[') => return None,
+            '[' => in_class = true,
+            ']' => in_class = false,
+            '(' if !in_class => depth += 1,
+            ')' if !in_class => depth = depth.checked_sub(1)?,
+            '|' if !in_class && depth == 0 => {
+                branches.push(String::new());
+                continue;
+            }
+            '^' | '$' if !in_class => branch.push('\\'),
+            _ => {}
+        }
+        branch.push(c);
+    }
+    Some(
+        branches
+            .iter()
+            .map(|branch| {
+                let (from_start, body) = match branch.strip_prefix(".*") {
+                    Some(rest) => (false, rest),
+                    None => (true, branch.as_str()),
+                };
+                // A `.*` ends the branch unless its dot is escaped.
+                let open_end = body
+                    .strip_suffix(".*")
+                    .filter(|rest| rest.chars().rev().take_while(|&c| c == '\\').count() % 2 == 0);
+                format!(
+                    "{}{}{}",
+                    if from_start { "^" } else { "" },
+                    open_end.unwrap_or(body),
+                    if open_end.is_some() { "" } else { "$" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("|"),
+    )
+}
 
 /// The absolute XSD datatype IRI for a LinkML primitive range, or `None` when
 /// `name` is not a built-in primitive. Callers emit no datatype for `None`
@@ -315,6 +523,61 @@ pub fn base_primitive(base: &str) -> Option<&'static str> {
     })
 }
 
+/// The IRI a type's `uri` names: CURIE-expanded, with `xsd:` read as XSD's
+/// namespace whether or not the schema binds it. `None` for a `uri` no
+/// declared prefix expands.
+pub fn expand_type_uri(schema: &crate::linkml::SchemaDefinition, uri: &str) -> Option<String> {
+    crate::linkml_resolve::expand_curie(schema, uri).or_else(|| {
+        uri.strip_prefix("xsd:")
+            .map(|local| format!("{XSD_NS}{local}"))
+    })
+}
+
+/// [`expand_type_uri`], else the `uri` as written.
+pub fn type_uri_iri(schema: &crate::linkml::SchemaDefinition, uri: &str) -> String {
+    expand_type_uri(schema, uri).unwrap_or_else(|| uri.to_string())
+}
+
+/// The LinkML primitive whose lexical space the XSD datatype at `iri` has
+/// (`integer` for `xsd:nonNegativeInteger`), for a datatype panschema can
+/// check a value against.
+pub fn primitive_of_xsd(iri: &str) -> Option<&'static str> {
+    xsd_datatype_named(iri.strip_prefix(XSD_NS)?).map(|datatype| datatype.primitive)
+}
+
+/// The type an OWL datatype reads back as ([`type_of_datatype`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeOfDatatype {
+    /// The primitive the type's values have.
+    pub primitive: &'static str,
+    /// The type's `uri`.
+    pub uri: String,
+    /// The datatype's IRI, where `uri` names another.
+    pub definition_uri: Option<String>,
+}
+
+/// The type read back from an OWL datatype at `own_iri` equal to (or
+/// restricting) the XSD datatype `on_datatype`: the inverse of
+/// [`LiteralType::of`] and [`crate::linkml_resolve::type_iri_string`]. The
+/// type keeps its own IRI as its `uri` where `on_datatype` is its
+/// primitive's own datatype. Where that is narrower
+/// (`xsd:nonNegativeInteger`), its `uri` names `on_datatype`, since a
+/// LinkML type has one `uri`, and its `definition_uri` keeps its own IRI.
+/// `None` for a datatype panschema cannot check a value against.
+pub fn type_of_datatype(own_iri: &str, on_datatype: &str) -> Option<TypeOfDatatype> {
+    let primitive = primitive_of_xsd(on_datatype)?;
+    let (uri, definition_uri) = if xsd_datatype(primitive) == Some(on_datatype) {
+        (own_iri, None)
+    } else {
+        (on_datatype, Some(own_iri.to_string()))
+    };
+    Some(TypeOfDatatype {
+        primitive,
+        uri: uri.to_string(),
+        definition_uri,
+    })
+}
+
 /// How a value under a range is written as a typed literal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiteralType {
@@ -341,18 +604,21 @@ impl LiteralType {
         let stated = type_chain(schema, range)
             .into_iter()
             .find_map(|(_, type_def)| {
-                let uri = type_def.uri.as_deref()?;
-                let iri = crate::linkml_resolve::expand_curie(schema, uri).or_else(|| {
-                    uri.strip_prefix("xsd:")
-                        .map(|local| format!("{XSD_NS}{local}"))
-                })?;
-                xsd_datatype_named(iri.strip_prefix(XSD_NS)?)
+                xsd_datatype_named(
+                    type_uri_iri(schema, type_def.uri.as_deref()?).strip_prefix(XSD_NS)?,
+                )
             });
         Some(Self {
             primitive,
             datatype: stated.map_or_else(|| xsd_datatype(primitive), |stated| Some(stated.iri))?,
             stated,
         })
+    }
+
+    /// Whether OWL 2 lets this literal type's datatype take `xsd:pattern`
+    /// ([`xsd_takes_pattern`]).
+    pub fn takes_pattern(&self) -> bool {
+        xsd_takes_pattern(self.datatype)
     }
 
     /// The lexical form a **conforming** value takes as a literal of this
@@ -387,13 +653,15 @@ impl LiteralType {
     }
 }
 
+/// Whether a value of `primitive` is a number, which a bound applies to.
+pub fn is_numeric(primitive: &str) -> bool {
+    matches!(primitive, "integer" | "float" | "double" | "decimal")
+}
+
 /// Whether a value of `primitive` is text, which a pattern applies to: a
 /// number or a boolean is not.
 pub fn is_text(primitive: &str) -> bool {
-    !matches!(
-        primitive,
-        "integer" | "float" | "double" | "decimal" | "boolean"
-    )
+    !is_numeric(primitive) && primitive != "boolean"
 }
 
 /// Whether a scalar's kind satisfies a primitive range, with JSON Schema
@@ -529,6 +797,156 @@ fn xsd_datatype_named(local: &str) -> Option<XsdDatatype> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A datatype reads back as a type of its XSD datatype's primitive, at
+    /// its own IRI, or naming the XSD datatype where that is narrower than
+    /// the primitive's own and keeping its IRI as the type's
+    /// `definition_uri`, so the type writes back where it was read from;
+    /// one outside XSD reads as no type.
+    #[test]
+    fn a_datatype_reads_as_the_type_it_was_written_from() {
+        let own = "https://example.org/t/Zip";
+        assert_eq!(
+            type_of_datatype(own, &format!("{XSD_NS}string")),
+            Some(TypeOfDatatype {
+                primitive: "string",
+                uri: own.to_string(),
+                definition_uri: None
+            })
+        );
+        let narrower =
+            type_of_datatype(own, &format!("{XSD_NS}nonNegativeInteger")).expect("an XSD datatype");
+        assert_eq!(
+            narrower,
+            TypeOfDatatype {
+                primitive: "integer",
+                uri: format!("{XSD_NS}nonNegativeInteger"),
+                definition_uri: Some(own.to_string())
+            }
+        );
+        let mut type_def = crate::linkml::TypeDefinition::new("Zip");
+        type_def.uri = Some(narrower.uri);
+        type_def.definition_uri = narrower.definition_uri;
+        assert_eq!(
+            crate::linkml_resolve::type_iri_string(
+                "Zip",
+                &type_def,
+                &crate::linkml::SchemaDefinition::new("t")
+            ),
+            own,
+            "the type is declared at the datatype it was read from"
+        );
+        assert_eq!(type_of_datatype(own, "https://example.org/t/Code"), None);
+    }
+
+    /// A bound binds a number, and OWL 2 lets a pattern restrict only its
+    /// string datatypes and `xsd:anyURI`.
+    #[test]
+    fn a_bound_binds_numbers_and_a_pattern_binds_owl_s_text_datatypes() {
+        let numeric: Vec<_> = ["integer", "float", "double", "decimal", "boolean", "string"]
+            .into_iter()
+            .filter(|primitive| is_numeric(primitive))
+            .collect();
+        assert_eq!(numeric, ["integer", "float", "double", "decimal"]);
+        let schema: crate::linkml::SchemaDefinition = serde_norway::from_str(
+            "id: https://example.org/t\nname: t\ntypes:\n  Token: {typeof: string, uri: xsd:token}\n",
+        )
+        .expect("parse schema");
+        let takes: Vec<_> = [
+            "string", "Token", "uri", "ncname", "integer", "date", "boolean",
+        ]
+        .into_iter()
+        .filter(|range| {
+            LiteralType::of(&schema, range).is_some_and(|literal| literal.takes_pattern())
+        })
+        .collect();
+        assert_eq!(takes, ["string", "Token", "uri", "ncname"]);
+    }
+
+    /// XSD anchors a pattern at both ends and reads `^` and `$` as plain
+    /// characters, where LinkML's validator searches for a match.
+    #[test]
+    fn a_pattern_reads_in_xsd_as_the_strings_it_finds_a_match_in() {
+        for (linkml, xsd) in [
+            ("^[0-9]{5}$", Some("[0-9]{5}")),
+            ("^9", Some("9.*")),
+            ("9", Some(".*9.*")),
+            ("", Some(".*")),
+            ("^a|b$", Some("a.*|.*b")),
+            ("^(a|b)$", Some("(a|b)")),
+            (r"^https?:\/\/", Some("https?://.*")),
+            (r"^\$[0-9]+$", Some("$[0-9]+")),
+            (r"^[^$\]]$", Some(r"[^$\]]")),
+            (r"^[]a]$", Some(r"[\]a]")),
+            (r"^\d+\.\d{2,}$", Some(r"\d+\.\d{2,}")),
+            ("^a{,3}$", Some("a{0,3}")),
+            ("^a{x}$", Some(r"a\{x\}")),
+            ("(?i)a", None),
+            (r"\bword", None),
+            ("a*?", None),
+            ("a{2}+", None),
+            ("a$b", None),
+            ("a^b", None),
+            ("^^a", None),
+            ("(^a)", None),
+            (r"(a)\1", None),
+            ("[a[b]", None),
+            ("(a", None),
+            ("a)", None),
+        ] {
+            assert_eq!(xsd_pattern(linkml).as_deref(), xsd, "{linkml}");
+        }
+    }
+
+    /// An `xsd:pattern` read back matches what XSD matches it against,
+    /// and one panschema wrote reads as the pattern it was written from.
+    #[test]
+    fn an_xsd_pattern_reads_as_the_linkml_pattern_it_was_written_from() {
+        for (xsd, linkml) in [
+            ("[0-9]{5}", Some("^[0-9]{5}$")),
+            ("9.*", Some("^9")),
+            (".*9.*", Some("9")),
+            ("a|b", Some("^a$|^b$")),
+            ("a.*|.*b", Some("^a|b$")),
+            ("(a|b)c", Some("^(a|b)c$")),
+            ("(a)|b", Some("^(a)$|^b$")),
+            ("[(]a|b", Some("^[(]a$|^b$")),
+            ("[)]", Some("^[)]$")),
+            ("[a^$]", Some("^[a^$]$")),
+            (r"a\.*", Some(r"^a\.*$")),
+            (r"a\\.*", Some(r"^a\\")),
+            ("$[0-9]+^", Some(r"^\$[0-9]+\^$")),
+            ("[^$]", Some("^[^$]$")),
+            (r"\$", Some(r"^\$$")),
+            (r"\i\c*", None),
+            (r"\p{L}", None),
+            ("[a-z-[aeiou]]", None),
+        ] {
+            assert_eq!(linkml_pattern_of_xsd(xsd).as_deref(), linkml, "{xsd}");
+        }
+        for pattern in ["^[0-9]{5}$", "^9", "9", "^a|b$", r"^\d+\.\d$"] {
+            assert_eq!(
+                xsd_pattern(pattern).and_then(|xsd| linkml_pattern_of_xsd(&xsd)),
+                Some(pattern.to_string()),
+                "a pattern written to XSD reads back as written"
+            );
+        }
+    }
+
+    #[test]
+    fn rdf_rdfs_owl_and_xsd_are_built_in_vocabularies() {
+        let builtin: Vec<_> = [
+            "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString",
+            "http://www.w3.org/2000/01/rdf-schema#Literal",
+            "http://www.w3.org/2002/07/owl#real",
+            "http://www.w3.org/2001/XMLSchema#string",
+            "https://example.org/t/Zip",
+        ]
+        .into_iter()
+        .map(in_builtin_vocabulary)
+        .collect();
+        assert_eq!(builtin, [true, true, true, true, false]);
+    }
 
     #[test]
     fn text_is_read_as_its_primitive_reads_it_or_not_at_all() {

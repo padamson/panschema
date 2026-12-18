@@ -22,6 +22,8 @@ pub struct OntologyMetadata {
     pub individuals: Vec<OntologyIndividual>,
     /// Enumerations (`owl:oneOf`-closed classes) defined in the ontology
     pub enums: Vec<OntologyEnum>,
+    /// Datatypes (`rdfs:Datatype`) the ontology defines at its own IRIs
+    pub datatypes: Vec<OntologyDatatype>,
 }
 
 /// SKOS / editorial cross-references attached to a class or property.
@@ -161,6 +163,35 @@ pub struct OntologyEnum {
     pub values: Vec<OntologyEnumValue>,
 }
 
+/// A datatype the ontology defines: equal to an XSD datatype, or to one
+/// restricted by facets, as panschema writes a custom type.
+#[derive(Debug, Clone)]
+pub struct OntologyDatatype {
+    /// The datatype IRI
+    pub iri: String,
+    /// A short identifier derived from the IRI
+    pub id: String,
+    /// The datatype description (rdfs:comment)
+    pub comment: Option<String>,
+    /// SKOS mappings and editorial cross-references
+    pub annotations: Annotations,
+    /// How it is defined, where the reader can read it; else why it cannot
+    pub definition: Result<DatatypeRestriction, &'static str>,
+}
+
+/// An XSD datatype and the facets restricting it.
+#[derive(Debug, Clone, Default)]
+pub struct DatatypeRestriction {
+    /// The XSD datatype IRI restricted
+    pub on_datatype: String,
+    /// `xsd:pattern`, as the LinkML pattern matching what it matches
+    pub pattern: Option<String>,
+    /// `xsd:minInclusive`
+    pub minimum: Option<f64>,
+    /// `xsd:maxInclusive`
+    pub maximum: Option<f64>,
+}
+
 /// One permissible value: a member of an enum's `owl:oneOf` list.
 #[derive(Debug, Clone)]
 pub struct OntologyEnumValue {
@@ -218,6 +249,7 @@ mod tests {
             properties: vec![],
             individuals: vec![],
             enums: vec![],
+            datatypes: vec![],
         };
         assert_eq!(meta.title(), "My Ontology");
     }
@@ -233,6 +265,7 @@ mod tests {
             properties: vec![],
             individuals: vec![],
             enums: vec![],
+            datatypes: vec![],
         };
         assert_eq!(meta.title(), "http://example.org/onto");
     }

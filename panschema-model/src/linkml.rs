@@ -1132,6 +1132,12 @@ pub struct TypeDefinition {
     /// URI for the underlying datatype (e.g., xsd:string)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uri: Option<String>,
+    /// The type's own IRI in the file that defines it, which LinkML calls
+    /// its native URI: its CamelCased name under that file's default
+    /// prefix. Its OWL datatype is declared there when `uri` names a
+    /// datatype a built-in vocabulary defines, or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition_uri: Option<String>,
     /// The Python type the type's values are, named as LinkML's own types
     /// name it (`str`, `int`, `Bool`, `XSDDate`, ...): the nearest one up
     /// the `typeof` chain decides the type's primitive.
@@ -1181,6 +1187,7 @@ impl TypeDefinition {
             examples: Vec::new(),
             typeof_: None,
             uri: None,
+            definition_uri: None,
             base: None,
             pattern: None,
             minimum_value: None,
@@ -1193,6 +1200,16 @@ impl TypeDefinition {
             annotations: Annotations::default(),
             unmodeled: BTreeMap::new(),
         }
+    }
+
+    /// Whether `other` declares the same type, whatever file defines each:
+    /// `definition_uri` records where a type comes from, so LinkML's merge
+    /// ignores it.
+    pub(crate) fn declares_same(&self, other: &Self) -> bool {
+        Self {
+            definition_uri: other.definition_uri.clone(),
+            ..self.clone()
+        } == *other
     }
 }
 

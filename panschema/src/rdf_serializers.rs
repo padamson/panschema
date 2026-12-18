@@ -24,14 +24,11 @@ use crate::linkml_resolve::{
 };
 
 // Namespace constants
-pub(crate) const OWL_NS: &str = "http://www.w3.org/2002/07/owl#";
 pub(crate) const DCTERMS_NS: &str = "http://purl.org/dc/terms/";
 pub(crate) const DCAT_NS: &str = "http://www.w3.org/ns/dcat#";
 const SKOS_NS: &str = "http://www.w3.org/2004/02/skos/core#";
 pub(crate) const SH_NS: &str = "http://www.w3.org/ns/shacl#";
-pub(crate) use crate::primitives::XSD_NS;
-pub(crate) const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
-pub(crate) const RDFS_NS: &str = "http://www.w3.org/2000/01/rdf-schema#";
+pub(crate) use crate::primitives::{OWL_NS, RDF_NS, RDFS_NS, XSD_NS};
 
 /// Build a sophia Turtle prefix map from the schema's `prefixes:` block plus
 /// the given per-writer builtin prefixes (e.g. `xsd:` for OWL, `sh:` for
@@ -341,6 +338,90 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
         emit_rdf_list(&mut graph, &enum_iri, owl_one_of, value_iris)?;
     }
 
+    // Custom types: each an `rdfs:Datatype` equal to the XSD datatype its
+    // values are literals of, restricted by the facets `verify` reads of it.
+    let datatypes = owl_datatypes(schema);
+    let owl_equivalent_class = owl
+        .get("equivalentClass")
+        .map_err(|e| IoError::Parse(e.to_string()))?;
+    let owl_on_datatype = owl
+        .get("onDatatype")
+        .map_err(|e| IoError::Parse(e.to_string()))?;
+    let owl_with_restrictions = owl
+        .get("withRestrictions")
+        .map_err(|e| IoError::Parse(e.to_string()))?;
+    let xsd_pattern = make_iri(&format!("{XSD_NS}pattern"))?;
+    let xsd_min_inclusive = make_iri(&format!("{XSD_NS}minInclusive"))?;
+    let xsd_max_inclusive = make_iri(&format!("{XSD_NS}maxInclusive"))?;
+    for (
+        name,
+        OwlDatatype {
+            iri: type_iri,
+            definition: type_def,
+            literal,
+            facets,
+        },
+    ) in &datatypes
+    {
+        let type_iri = make_iri(type_iri)?;
+        triple(&mut graph, &type_iri, rdf::type_, rdfs::Datatype)?;
+        triple(&mut graph, &type_iri, rdfs::label, *name)?;
+        if let Some(description) = &type_def.description {
+            triple(&mut graph, &type_iri, rdfs::comment, description.as_str())?;
+        }
+        if type_def.deprecated.is_some() {
+            triple(&mut graph, &type_iri, owl_deprecated, true)?;
+        }
+        emit_mappings(
+            &mut graph,
+            &type_iri,
+            schema,
+            &type_def.exact_mappings,
+            &type_def.close_mappings,
+            &type_def.related_mappings,
+            &type_def.narrow_mappings,
+            &type_def.broad_mappings,
+        )?;
+        emit_aliases_and_see_also(
+            &mut graph,
+            &type_iri,
+            schema,
+            &type_def.aliases,
+            &type_def.see_also,
+        )?;
+        let datatype = make_iri(literal.datatype)?;
+        if facets.is_empty() {
+            triple(&mut graph, &type_iri, owl_equivalent_class, &datatype)?;
+            continue;
+        }
+        let restricted = fresh_node();
+        triple(&mut graph, &type_iri, owl_equivalent_class, &restricted)?;
+        triple(&mut graph, &restricted, rdf::type_, rdfs::Datatype)?;
+        triple(&mut graph, &restricted, owl_on_datatype, &datatype)?;
+        let mut cells = Vec::new();
+        if let Some((_, Some(pattern))) = &facets.pattern {
+            let cell = fresh_node();
+            triple(&mut graph, &cell, &xsd_pattern, pattern.as_str())?;
+            cells.push(cell);
+        }
+        for (facet, bound) in [
+            (&xsd_min_inclusive, &facets.minimum),
+            (&xsd_max_inclusive, &facets.maximum),
+        ] {
+            if let Some((lexical, bound_datatype)) = bound {
+                let cell = fresh_node();
+                triple(
+                    &mut graph,
+                    &cell,
+                    facet,
+                    typed_literal(lexical, bound_datatype),
+                )?;
+                cells.push(cell);
+            }
+        }
+        emit_rdf_list(&mut graph, &restricted, owl_with_restrictions, cells)?;
+    }
+
     // Properties (slots)
     let owl_object_property = owl
         .get("ObjectProperty")
@@ -412,10 +493,7 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
         // A term of RDF, RDFS, OWL, or XSD (`slot_uri: rdfs:label`) is that
         // vocabulary's to declare, and OWL 2 DL forbids redeclaring it. A
         // domain on it would type every term that uses it.
-        if [RDF_NS, RDFS_NS, OWL_NS, XSD_NS]
-            .iter()
-            .any(|reserved| prop_iri_str.starts_with(reserved))
-        {
+        if crate::primitives::in_builtin_vocabulary(&prop_iri_str) {
             continue;
         }
         let prop_iri = make_iri(&prop_iri_str)?;
@@ -477,14 +555,20 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
             triple(&mut graph, &prop_iri, rdfs::domain, &domain_iri)?;
         }
 
-        // rdfs:range. For a datatype property the range must be a built-in
-        // primitive to get an `rdfs:range` — an enum, a class the writer
-        // didn't recognize as an object property, or a typo has no XSD
-        // datatype, so emit none rather than fabricating a nonexistent
-        // `xsd:{name}` (`xsd_datatype_iri` returns `None` for all of those).
+        // rdfs:range. A datatype property ranges on its custom type's
+        // datatype, else on the XSD datatype its values are literals of. An
+        // enum, a class the writer didn't recognize as an object property,
+        // or a typo has neither, so it gets no range rather than a
+        // fabricated `xsd:{name}`.
         if let Some(range) = crate::linkml_resolve::binding_range(slot_def, schema) {
             let range_iri_str = if !is_object_property {
-                crate::primitives::xsd_datatype_iri(range)
+                datatypes
+                    .get(range)
+                    .map(|datatype| datatype.iri.clone())
+                    .or_else(|| {
+                        crate::primitives::LiteralType::of(schema, range)
+                            .map(|literal| literal.datatype.to_string())
+                    })
             } else if schema.enums.contains_key(range) {
                 Some(enum_iri_string(range, schema))
             } else {
@@ -583,6 +667,125 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
     }
 
     label_blank_nodes(&graph)
+}
+
+/// A custom type the OWL declares as a datatype.
+struct OwlDatatype<'a> {
+    iri: String,
+    definition: &'a crate::linkml::TypeDefinition,
+    literal: crate::primitives::LiteralType,
+    facets: DatatypeFacets<'a>,
+}
+
+/// The custom types the OWL declares as datatypes
+/// ([`crate::linkml_resolve::datatype_iris`]), by name.
+fn owl_datatypes(schema: &SchemaDefinition) -> BTreeMap<&str, OwlDatatype<'_>> {
+    crate::linkml_resolve::datatype_iris(schema)
+        .into_iter()
+        .filter_map(|(name, iri)| {
+            let literal = crate::primitives::LiteralType::of(schema, name)?;
+            let datatype = OwlDatatype {
+                iri,
+                definition: &schema.types[name],
+                literal,
+                facets: DatatypeFacets::of(name, &literal, schema),
+            };
+            Some((name, datatype))
+        })
+        .collect()
+}
+
+/// A custom type whose pattern its OWL datatype cannot state, since XSD's
+/// regular expressions have no form for it ([`crate::primitives::xsd_pattern`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnstatedPattern {
+    pub type_name: String,
+    pub pattern: String,
+}
+
+impl UnstatedPattern {
+    pub fn message(&self) -> String {
+        format!(
+            "type `{}`'s pattern `{}` has no XSD form, so its OWL datatype states no \
+             pattern; `verify` and the SHACL shapes still check it",
+            self.type_name, self.pattern
+        )
+    }
+}
+
+/// Every type the OWL declares as a datatype whose pattern it cannot state.
+pub fn unstated_datatype_patterns(schema: &SchemaDefinition) -> Vec<UnstatedPattern> {
+    owl_datatypes(schema)
+        .into_iter()
+        .filter_map(|(name, datatype)| match datatype.facets.pattern {
+            Some((stated, None)) => Some(UnstatedPattern {
+                type_name: name.to_string(),
+                pattern: stated.to_string(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What an RDF writer of `format` drops: the cross-format gaps, and each
+/// pattern a type's OWL datatype cannot state.
+pub(crate) fn owl_projection_gaps(schema: &SchemaDefinition, format: &str) -> Vec<String> {
+    crate::io::unprojected_construct_gaps(schema, format)
+        .into_iter()
+        .chain(
+            unstated_datatype_patterns(schema)
+                .iter()
+                .map(UnstatedPattern::message),
+        )
+        .collect()
+}
+
+/// The facets a type's OWL datatype restricts its XSD datatype by, as
+/// `verify` reads them of the type ([`crate::linkml_resolve::StatedFacets::of_type`]):
+/// its pattern in XSD's form where OWL 2 lets the datatype take one, and
+/// its bounds where its values are numbers, each a literal of the type's
+/// datatype (of `xsd:decimal` where that datatype cannot hold the bound).
+struct DatatypeFacets<'a> {
+    /// The pattern as stated, and in XSD's form where it has one.
+    pattern: Option<(&'a str, Option<String>)>,
+    minimum: Option<(String, &'static str)>,
+    maximum: Option<(String, &'static str)>,
+}
+
+impl<'a> DatatypeFacets<'a> {
+    fn of(
+        name: &str,
+        literal: &crate::primitives::LiteralType,
+        schema: &'a SchemaDefinition,
+    ) -> Self {
+        let stated = crate::linkml_resolve::StatedFacets::of_type(name, schema);
+        let numeric = crate::primitives::is_numeric(literal.primitive);
+        let bound = |bound: Option<crate::linkml_resolve::StatedBound<'_>>| {
+            let scalar = as_authored_number(bound.filter(|_| numeric)?.value);
+            if let Some(lexical) = literal.lexical(&scalar) {
+                return Some((lexical.into_owned(), literal.datatype));
+            }
+            let lexical = crate::primitives::typed_lexical("decimal", &scalar)?;
+            Some((
+                lexical.into_owned(),
+                crate::primitives::xsd_datatype("decimal")?,
+            ))
+        };
+        Self {
+            pattern: stated
+                .pattern
+                .filter(|_| literal.takes_pattern())
+                .map(|pattern| (pattern.value, crate::primitives::xsd_pattern(pattern.value))),
+            minimum: bound(stated.minimum),
+            maximum: bound(stated.maximum),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        !matches!(self.pattern, Some((_, Some(_))))
+            && self.minimum.is_none()
+            && self.maximum.is_none()
+    }
 }
 
 /// An individual the OWL reader recorded in the schema's annotations: its
@@ -2146,6 +2349,10 @@ impl Writer for JsonLdWriter {
     fn format_id(&self) -> &str {
         "jsonld"
     }
+
+    fn projection_gaps(&self, schema: &SchemaDefinition) -> Vec<String> {
+        crate::rdf_serializers::owl_projection_gaps(schema, self.format_id())
+    }
 }
 
 // ============================================================================
@@ -2204,6 +2411,10 @@ impl Writer for RdfXmlWriter {
     fn format_id(&self) -> &str {
         "rdfxml"
     }
+
+    fn projection_gaps(&self, schema: &SchemaDefinition) -> Vec<String> {
+        crate::rdf_serializers::owl_projection_gaps(schema, self.format_id())
+    }
 }
 
 // ============================================================================
@@ -2261,6 +2472,10 @@ impl Writer for NTriplesWriter {
 
     fn format_id(&self) -> &str {
         "ntriples"
+    }
+
+    fn projection_gaps(&self, schema: &SchemaDefinition) -> Vec<String> {
+        crate::rdf_serializers::owl_projection_gaps(schema, self.format_id())
     }
 }
 
@@ -4120,7 +4335,8 @@ parcels:
                      FILTER(isIRI(?o)) }} UNION {{ ?p a <{owl}ObjectProperty> . \
                      ?record ?p ?o FILTER(isLiteral(?o)) }} UNION \
                      {{ ?p a <{owl}DatatypeProperty> ; <{RDFS_NS}range> ?o \
-                     FILTER(!STRSTARTS(STR(?o), \"{xsd}\")) }} UNION \
+                     FILTER(!STRSTARTS(STR(?o), \"{xsd}\") \
+                            && NOT EXISTS {{ ?o a <{RDFS_NS}Datatype> }}) }} UNION \
                      {{ <{u}rank> <{RDFS_NS}range> ?o BIND(<{u}rank> AS ?p) }} \
                      BIND(STRAFTER(STR(?p), \"{u}\") AS ?v) }}"
                 )
@@ -5259,6 +5475,183 @@ classes:
             .collect();
         literals.sort_unstable();
         literals
+    }
+
+    /// A custom type is an `rdfs:Datatype` at its IRI, equal to the XSD
+    /// datatype its values are literals of, restricted by the facets
+    /// `verify` reads of it: its nearest pattern where OWL lets the
+    /// datatype take one, and its nearest bounds where it is a number, each
+    /// a literal of the datatype (of `xsd:decimal` where the datatype cannot
+    /// hold it). A slot ranged on it ranges there. A type minting a class's
+    /// IRI is left undeclared, since OWL lets no IRI be both, and its slot
+    /// ranges at the XSD datatype; a type named as LinkML's own is LinkML's.
+    #[test]
+    fn a_custom_type_is_an_owl_datatype_and_its_slot_ranges_there() {
+        let t = "https://example.org/t/";
+        let xsd = XSD_NS;
+        let owl = OWL_NS;
+        let restriction = |facet: &str| {
+            format!(
+                "OPTIONAL {{ ?e <{owl}withRestrictions>/<{RDF_NS}rest>*/<{RDF_NS}first>/<{xsd}{facet}> ?{facet} }}"
+            )
+        };
+        let bound = |facet: &str| {
+            format!(
+                "COALESCE(CONCAT(STR(?{facet}), \"^^\", STRAFTER(STR(DATATYPE(?{facet})), \"{xsd}\")), \"-\")"
+            )
+        };
+        let datatypes_query = format!(
+            "SELECT ?v WHERE {{ ?d a <{RDFS_NS}Datatype> ; <{owl}equivalentClass> ?e \
+             FILTER(STRSTARTS(STR(?d), \"{t}\")) \
+             OPTIONAL {{ ?e <{owl}onDatatype> ?on }} {} {} {} \
+             BIND(CONCAT(STRAFTER(STR(?d), \"{t}\"), \" \", \
+                  STRAFTER(STR(COALESCE(?on, ?e)), \"{xsd}\"), \" \", \
+                  IF(isBlank(?e), \"restricted\", \"equal\"), \" \", \
+                  COALESCE(?pattern, \"-\"), \" \", {}, \" \", {}) AS ?v) }}",
+            restriction("pattern"),
+            restriction("minInclusive"),
+            restriction("maxInclusive"),
+            bound("minInclusive"),
+            bound("maxInclusive"),
+        );
+        let ranges_query = format!(
+            "SELECT ?v WHERE {{ ?p a <{owl}DatatypeProperty> ; <{RDFS_NS}range> ?r \
+             FILTER(STRSTARTS(STR(?p), \"{t}\")) \
+             BIND(CONCAT(STRAFTER(STR(?p), \"{t}\"), \" \", \
+                  REPLACE(REPLACE(STR(?r), \"{t}\", \"\"), \"{xsd}\", \"xsd:\")) AS ?v) }}"
+        );
+
+        let (schema, set) = abox(CUSTOM_TYPES.0, CUSTOM_TYPES.1);
+        let store = oracle::load(
+            oxigraph::io::RdfFormat::NTriples,
+            &ntriples(&schema, set, None),
+        );
+        assert_eq!(
+            oracle::select(&store, &datatypes_query),
+            [
+                "Code string equal - - -",
+                "Count nonNegativeInteger equal - - -",
+                "Counted integer equal - - -",
+                "LocalZip string restricted 9.* - -",
+                "Moment dateTime equal - - -",
+                "PlainZip string restricted [0-9]{5} - -",
+                "Port integer equal - - -",
+                "Quotient double equal - - -",
+                "Small integer restricted - 1^^integer 10^^integer",
+                "Spelled integer equal - - -",
+                "Stamp string equal - - -",
+                "Tally nonNegativeInteger equal - - -",
+                "Wider integer restricted - 1^^integer 20^^integer",
+                "Year integer equal - - -",
+                "Zip string restricted [0-9]{5} - -",
+            ],
+            "each type is declared once, equal to its literals' datatype as `verify` and \
+             the shapes restrict it"
+        );
+        assert_eq!(
+            oracle::select(&store, &ranges_query),
+            [
+                "code Code",
+                "count Count",
+                "counted Counted",
+                "gated xsd:integer",
+                "id xsd:string",
+                "local LocalZip",
+                "moment Moment",
+                "ones Zip",
+                "plain PlainZip",
+                "port Port",
+                "raised Small",
+                "ratio Quotient",
+                "small Small",
+                "spelled Spelled",
+                "tally Tally",
+                "wider Wider",
+                "year Year",
+                "zip Zip",
+            ],
+            "a slot ranged on a custom type ranges at the type's datatype"
+        );
+
+        let (edges, set) = abox(
+            "id: https://example.org/t
+name: t
+prefixes:
+  t: https://example.org/t/
+  rdf: http://www.w3.org/1999/02/22-rdf-syntax-ns#
+default_prefix: t
+default_range: string
+types:
+  string: {uri: xsd:string, base: str}
+  Punned: {typeof: double, uri: t:Ratio}
+  Tagged: {typeof: string, uri: rdf:langString}
+  Lookahead: {typeof: string, pattern: '^(?=a)'}
+  Lettered: {typeof: string, minimum_value: 1, maximum_value: 9}
+  Flag: {typeof: boolean, minimum_value: 0}
+  Half: {typeof: integer, minimum_value: 0.5}
+  Unit: {typeof: double, minimum_value: 0, maximum_value: 1}
+  Link: {typeof: uri, pattern: '^https:'}
+  Tally: {typeof: integer, uri: xsd:nonNegativeInteger, minimum_value: 1}
+classes:
+  Ratio:
+    attributes:
+      size: {range: Punned}
+      label: {range: string}
+",
+            "{}",
+        );
+        let written = ntriples(&edges, set, None);
+        let store = oracle::load(oxigraph::io::RdfFormat::NTriples, &written);
+        assert!(
+            written.contains(&format!(
+                "<{xsd}minInclusive>\t\"1\"^^<{xsd}nonNegativeInteger>"
+            )),
+            "a bound under a narrower XSD datatype is a literal of it, which the store \
+             reads as the datatype it derives from:\n{written}"
+        );
+        assert_eq!(
+            oracle::select(&store, &datatypes_query),
+            [
+                "Flag boolean equal - - -",
+                "Half integer restricted - 0.5^^decimal -",
+                "Lettered string equal - - -",
+                "Link anyURI restricted https:.* - -",
+                "Lookahead string equal - - -",
+                "Tagged string equal - - -",
+                "Tally nonNegativeInteger restricted - 1^^integer -",
+                "Unit double restricted - 0^^double 1^^double",
+            ],
+            "a bound binds numbers alone, as a literal of the type's datatype; a pattern \
+             binds text, `uri` too, in XSD's anchored form where it has one; a type at a \
+             term of RDF is declared at its own name; a type minting a class's IRI, or \
+             named as LinkML's own, declares no datatype"
+        );
+        assert!(
+            !written.contains("<http://www.w3.org/1999/02/22-rdf-syntax-ns#langString> <"),
+            "a term of RDF is RDF's to define:\n{written}"
+        );
+        let writers: [Box<dyn Writer>; 4] = [
+            Box::new(crate::owl_writer::OwlWriter::new()),
+            Box::new(JsonLdWriter::new()),
+            Box::new(RdfXmlWriter::new()),
+            Box::new(NTriplesWriter::new()),
+        ];
+        for writer in writers {
+            assert_eq!(
+                writer.projection_gaps(&edges),
+                [
+                    "type `Lookahead`'s pattern `^(?=a)` has no XSD form, so its OWL datatype \
+                     states no pattern; `verify` and the SHACL shapes still check it"
+                ],
+                "every RDF writer reports a pattern the OWL cannot state ({})",
+                writer.format_id()
+            );
+        }
+        assert_eq!(
+            oracle::select(&store, &ranges_query),
+            ["label xsd:string", "size xsd:double"],
+            "a slot on a type with no datatype ranges at the XSD datatype"
+        );
     }
 
     /// The shape's datatype is the nearest `uri` up the type's `typeof`
