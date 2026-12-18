@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-18
+
 ### Fixed
 - **A container's slot cites a record as a record's slot does, and a number cites a record named by an integer as LinkML reads it.** On the dataset container, a value at a slot ranged on classes was read by rules of its own: `featured: 42` citing a record whose identifier is an integer was rejected as a string, a list of such numbers was refused entry by entry, a quoted `'42'` in a list was accepted, and a boolean or a non-integer number was read as a reference to a record of that name. LinkML's validator reads the container as any other record, and `verify` now does too. On the container and on a record alike: a number with no fractional part (`42`, `42.0`, or one past the largest 64-bit signed integer) cites a record named by an integer where the slot declares references, including at a union where only one member is named by an integer; a slot that holds its records inline takes no number; a number at an `expand_against` slot expands, on the container as on a record; a quoted number cites no such record, at a union of classes too; and a scalar citing no record is a value of the wrong kind. A tagged value outside a slot's range is reported as `a tagged value`.
 
@@ -466,7 +468,8 @@ Initial release of rontodoc — a fast, single-binary ontology documentation gen
 - Responsive two-column layout with dark mode support.
 - Component-driven UI with style guide (`--features dev`).
 
-[Unreleased]: https://github.com/padamson/panschema/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/padamson/panschema/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/padamson/panschema/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/padamson/panschema/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/padamson/panschema/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/padamson/panschema/compare/v0.4.0...v0.5.0
