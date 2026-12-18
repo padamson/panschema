@@ -445,19 +445,50 @@ container that declares no identifier (a `null` in its list of scalars,
 an object or a wrong-kind value at a scalar slot, a field its class does
 not declare, a bare number or a record at its union of classes, a
 required slot left out, a number where its required collection belongs,
-a bare string where a list belongs, a list where one value belongs, and a
-list inside its collection) and prints `linkml-validate`'s verdict. Each is refused, as on any
-record, the number in place of the collection with one error (`7 is not
-of type 'array'`). An id at the union is accepted, and so is a number at
-a range that also allows integers, whether it joins them with one class
-or two. The tools split on an empty list at the required collection:
+a bare string where a list belongs, a list where one value belongs, a
+list inside its collection, and a boolean or a number at its reference
+to a class with a string identifier) and prints `linkml-validate`'s
+verdict. Each is refused, as on any record, the number in place of the
+collection with one error (`7 is not of type 'array'`). An id at the
+union is accepted, and so is a number at a range that also allows
+integers, whether it joins them with one class or two. At a reference to
+a class whose identifier is an integer, a number is accepted, alone or
+in a list, and a quoted one is refused (`'42' is not of type
+'integer'`). The tools split on an empty list at the required collection:
 `linkml-validate` accepts it and `linkml-convert`, loading through the
 runtime, refuses it (`shelves must be supplied`). The same container
 declaring an identifier and leaving it out is refused too (`'id' is a
 required property`). It is the evidence behind `verify` checking a
-container's own fields whether or not the container is a record, reading
+container's own fields whether or not the container is a record, and
+reading a value at its class-ranged slots as a record's, reading
 an empty list at a required slot as absent, as the runtime does, and
 reporting a record written inline at a union that declares references.
+
+```bash
+uv run --project conformance conformance/probe_scalar_citations.py
+```
+
+The scalar-citations probe sets one value at a time at slots shared by a
+`tree_root` container and its records, once on each, and prints
+`linkml-validate`'s verdict. `Bin` and `Box` name their records by an
+integer identifier, `Shelf` by a string, and `Can` has only an integer
+`key`. At a slot that declares references, a bare integer cites an
+integer-identified record, and so do `42.0` and an integer past the
+largest signed 64-bit one; a quoted `'42'` is refused (`'42' is not of
+type 'integer'`), and so is `42.5`. At a union of a string- and an integer-identified class
+an integer is accepted, alone or in a list beside an id, and at a union
+of two integer-identified classes a quoted one is refused. At a slot that
+holds its records inline (a list, a dict, a single record, or a class
+with only a key) every scalar is refused, an id string included (`'s1'
+is not of type 'object'`). A union of the two classes that declares
+`inlined_as_list` still reads its branches as references: it accepts an
+integer citing a record and refuses a record written inline. The
+container and a record read alike. It is
+the evidence behind panschema's one rule for a scalar at a class-ranged
+slot, and behind `verify` checking the value that cites a record at a
+union. panschema still reads an id string at an inlined slot as a
+reference, and a union by the slot's inlining, both recorded in
+`docs/linkml-coverage.md`.
 
 ```bash
 uv run --project conformance conformance/probe_metamodel_extension.py

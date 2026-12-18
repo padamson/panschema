@@ -362,7 +362,8 @@ impl ViolationKind {
                 shape,
                 ranges,
             } => format!(
-                "slot `{slot}` (class `{class}`) has {shape} value, which isn't valid for its range `{}`",
+                "slot `{slot}` (class `{class}`) has {} value, which isn't valid for its range `{}`",
+                shape.strip_suffix(" value").unwrap_or(shape),
                 if ranges.is_empty() {
                     "?".to_string()
                 } else {
@@ -907,8 +908,9 @@ pub fn validate_instances(schema: &SchemaDefinition, set: &InstanceSet) -> Vec<V
                                 ranges: ranges.to_vec(),
                             });
                         } else if let Some(union) = &check.union
-                            && let Some(violation) =
-                                union.reference_violation(target, actual, &citation, schema, here)
+                            && let Some(violation) = union.reference_violation(
+                                target, actual, &citation, *written, schema, here,
+                            )
                         {
                             push(violation);
                         }
@@ -1550,10 +1552,16 @@ fn numeric(scalar: &ScalarValue) -> Option<f64> {
 /// integer, anything else as the string; a record inlined there is read
 /// as its identifier.
 fn citation(target: &str, written: ValueShape) -> ScalarValue {
-    match (written, target.parse()) {
-        (ValueShape::Number, Ok(integer)) => ScalarValue::Integer(integer),
-        _ => ScalarValue::String(target.to_string()),
-    }
+    let number = (written == ValueShape::Number)
+        .then(|| {
+            target
+                .parse()
+                .map(ScalarValue::Integer)
+                .or_else(|_| target.parse().map(ScalarValue::Float))
+                .ok()
+        })
+        .flatten();
+    number.unwrap_or_else(|| ScalarValue::String(target.to_string()))
 }
 
 /// What a slot asks of each scalar value, read once per class and slot.
@@ -1727,7 +1735,11 @@ impl<'s> UnionCheck<'s> {
 
     /// What a reference to `target`, a record of `actual`, breaks: a class
     /// branch is met by the record's class, as its `sh:class` member asks,
-    /// and any other by the `citation`, as LinkML's validator reads it. A
+    /// and by a `citation` of the kind its identifier is, where it names
+    /// one, unless the record was `written` inline, as at a single class
+    /// range; any other branch is met by the `citation`, as
+    /// LinkML's validator reads it. A record whose class fits a branch,
+    /// cited by a value of the wrong kind, is that value's report. A
     /// miss is outside the union where a branch names a class, and is the
     /// citing value's own report otherwise.
     fn reference_violation(
@@ -1735,6 +1747,7 @@ impl<'s> UnionCheck<'s> {
         target: &str,
         actual: &str,
         citation: &ScalarValue,
+        written: ValueShape,
         schema: &SchemaDefinition,
         here: impl FnOnce() -> (String, String),
     ) -> Option<ViolationKind> {
@@ -1743,12 +1756,34 @@ impl<'s> UnionCheck<'s> {
                 .range
                 .filter(|range| schema.classes.contains_key(*range))
         };
+        let mut class_fits = false;
         let met = self.branches.iter().any(|branch| match class_of(branch) {
-            Some(class) => crate::linkml_resolve::record_is_a(schema, actual, class),
+            Some(class) => {
+                let fits = crate::linkml_resolve::record_is_a(schema, actual, class);
+                class_fits |= fits;
+                fits && (written == ValueShape::Object
+                    || !matches!(branch.admits, Admits::Kind(_))
+                    || branch.admits.admits_kind(citation))
+            }
             None => branch.accepts(citation),
         });
         if met {
             return None;
+        }
+        let ranges = || {
+            self.branches
+                .iter()
+                .filter_map(|branch| branch.range.map(str::to_string))
+                .collect()
+        };
+        if class_fits {
+            let (class, slot) = here();
+            return Some(ViolationKind::ValueShapeOutsideRange {
+                class,
+                slot,
+                shape: written.to_string(),
+                ranges: ranges(),
+            });
         }
         if !self
             .branches
@@ -1763,11 +1798,7 @@ impl<'s> UnionCheck<'s> {
             slot,
             target: target.to_string(),
             actual: actual.to_string(),
-            ranges: self
-                .branches
-                .iter()
-                .filter_map(|branch| branch.range.map(str::to_string))
-                .collect(),
+            ranges: ranges(),
         })
     }
 }
@@ -4154,6 +4185,102 @@ classes:
             .collect()
     }
 
+    /// A number with no fractional part, or one past the largest `i64`,
+    /// cites a record named by an integer where the slot declares
+    /// references, at a single class or a union, where one member named by
+    /// an integer is enough; a slot holding its records inline takes none.
+    /// A quoted number does not cite such a record. The container and a
+    /// record read alike. Each verdict is LinkML's
+    /// (`conformance/probe_scalar_citations.py`).
+    #[test]
+    fn a_scalar_cites_a_record_only_where_the_slot_holds_references() {
+        const STORE: &str = "\
+name: t
+default_range: string
+slots:
+  bin: {range: Bin}
+  bins: {range: Bin, multivalued: true}
+  stock: {range: Bin, multivalued: true, inlined_as_list: true}
+  racks: {range: Shelf, multivalued: true, inlined_as_list: true}
+  dshelves: {range: Shelf, multivalued: true, inlined: true}
+  one: {range: Bin, inlined: true}
+  can: {range: Can}
+  mix: {any_of: [{range: Shelf}, {range: Bin}]}
+  mixes: {multivalued: true, any_of: [{range: Shelf}, {range: Bin}]}
+  mixone: {inlined: true, any_of: [{range: Shelf}, {range: Bin}]}
+  pick: {any_of: [{range: Bin}, {range: Box}]}
+classes:
+  Bin:
+    attributes:
+      number: {identifier: true, range: integer}
+  Box:
+    attributes:
+      code: {identifier: true, range: integer}
+  Shelf:
+    attributes:
+      id: {identifier: true}
+  Can:
+    attributes:
+      k: {key: true, range: integer}
+  Holder:
+    attributes:
+      id: {identifier: true}
+    slots: [bin, bins, stock, racks, dshelves, one, can, mix, mixes, mixone, pick]
+  Store:
+    tree_root: true
+    attributes:
+      bin_records: {range: Bin, multivalued: true, inlined_as_list: true}
+      box_records: {range: Box, multivalued: true, inlined_as_list: true}
+      shelf_records: {range: Shelf, multivalued: true, inlined_as_list: true}
+      holders: {range: Holder, multivalued: true, inlined_as_list: true}
+    slots: [bin, bins, stock, racks, dshelves, one, can, mix, mixes, mixone, pick]
+";
+        let schema: SchemaDefinition = serde_norway::from_str(STORE).expect("schema");
+        let base = "bin_records:\n  - number: 42\n  - number: 9223372036854775808\n\
+                    box_records:\n  - code: 7\nshelf_records:\n  - id: s1\n";
+        let shape = kind::VALUE_SHAPE_OUTSIDE_RANGE;
+        let unusable = kind::UNUSABLE_COLLECTION_ENTRY;
+        // Each field, with what `verify` reports on the container and on a
+        // holder; an empty list is LinkML's acceptance.
+        type Found<'a> = Vec<(&'a str, &'a str)>;
+        let cases: [(&str, Found, Found); 14] = [
+            ("bin: 42", vec![], vec![]),
+            ("bin: '42'", vec![(DATASET, shape)], vec![("h1", shape)]),
+            ("bin: 42.0", vec![], vec![]),
+            ("bins: [42.0]", vec![], vec![]),
+            ("bin: 42.5", vec![(DATASET, shape)], vec![("h1", shape)]),
+            ("bin: 9223372036854775808", vec![], vec![]),
+            (
+                "stock: [42]",
+                vec![("stock", unusable)],
+                vec![("h1", shape)],
+            ),
+            ("one: 42", vec![(DATASET, shape)], vec![("h1", shape)]),
+            ("can: 5", vec![(DATASET, shape)], vec![("h1", shape)]),
+            ("mix: 42", vec![], vec![]),
+            ("mixes: [s1, 42]", vec![], vec![]),
+            ("mixone: true", vec![(DATASET, shape)], vec![("h1", shape)]),
+            ("pick: 7", vec![], vec![]),
+            ("pick: '7'", vec![(DATASET, shape)], vec![("h1", shape)]),
+        ];
+        for (field, on_container, on_holder) in cases {
+            for (yaml, want) in [
+                (format!("{base}{field}\n"), on_container),
+                (
+                    format!("{base}holders:\n  - id: h1\n    {field}\n"),
+                    on_holder,
+                ),
+            ] {
+                let violations = validate_instance_data(&schema, &data(&yaml));
+                let got: Vec<(&str, &str)> = violations
+                    .iter()
+                    .map(|v| (v.record.as_str(), Finding::kind(v)))
+                    .collect();
+                assert_eq!(got, want, "for:\n{yaml}got: {violations:?}");
+            }
+        }
+    }
+
     /// The loader reads a reference wherever the OWL declares the slot an
     /// object property: where its binding range is a class, or it has none
     /// and its branches name only classes, a default range beside a union
@@ -5038,6 +5165,12 @@ classes:
       many: {multivalued: true, any_of: [{range: Shelf}, {range: integer}]}
       featured: {range: Shelf}
       mixed_many: {multivalued: true, any_of: [{range: Shelf}, {range: Crate}, {range: integer}]}
+      stock: {range: Bin, multivalued: true, inlined_as_list: true}
+      bin: {range: Bin}
+      bins: {range: Bin, multivalued: true}
+  Bin:
+    attributes:
+      number: {identifier: true, range: integer}
   Shelf:
     attributes:
       id: {identifier: true}
@@ -5048,7 +5181,8 @@ classes:
 ";
         let schema: SchemaDefinition = serde_norway::from_str(DEPOT).expect("schema");
         let base = "title: T\nshelves:\n  - id: s1\n";
-        let cases: [(String, Vec<(&str, &str)>); 21] = [
+        let stocked = format!("{base}stock:\n  - number: 42\n");
+        let cases: [(String, Vec<(&str, &str)>); 27] = [
             (
                 format!("{base}notes: north\n"),
                 vec![(DATASET, kind::VALUE_NOT_A_LIST)],
@@ -5115,11 +5249,29 @@ classes:
             ),
             (
                 format!("{base}pick: 42\n"),
-                vec![("pick", kind::UNUSABLE_COLLECTION_ENTRY)],
+                vec![(DATASET, kind::VALUE_SHAPE_OUTSIDE_RANGE)],
             ),
             (
                 base.replace("title: T\n", ""),
                 vec![(DATASET, kind::REQUIRED_SLOT_ABSENT)],
+            ),
+            (
+                format!("{base}featured: true\n"),
+                vec![(DATASET, kind::VALUE_SHAPE_OUTSIDE_RANGE)],
+            ),
+            (
+                format!("{base}featured: 7\n"),
+                vec![(DATASET, kind::VALUE_SHAPE_OUTSIDE_RANGE)],
+            ),
+            (format!("{stocked}bin: 42\n"), vec![]),
+            (
+                format!("{stocked}bin: '42'\n"),
+                vec![(DATASET, kind::VALUE_SHAPE_OUTSIDE_RANGE)],
+            ),
+            (format!("{stocked}bins: [42]\n"), vec![]),
+            (
+                format!("{stocked}bins: ['42']\n"),
+                vec![(DATASET, kind::VALUE_SHAPE_OUTSIDE_RANGE)],
             ),
         ];
         for (yaml, want) in cases {
@@ -6660,7 +6812,7 @@ classes:
         );
         assert_eq!(
             shapes_outside_range(&in_a_dataset("{id: p1, label: L, tags: !custom [a, b]}")),
-            vec![("p1", "tags", "a value")],
+            vec![("p1", "tags", "a tagged value")],
             "a tagged list is refused as a tagged value, not as one value where a list belongs"
         );
     }

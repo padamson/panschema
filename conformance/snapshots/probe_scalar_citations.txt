@@ -1,0 +1,76 @@
+== an integer at a reference, on the container
+   validate: No issues found
+== an integer at a reference, on a holder
+   validate: No issues found
+== a quoted integer at a reference, on the container
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] '42' is not of type 'integer', 'null' in /bin
+== a quoted integer at a reference, on a holder
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] '42' is not of type 'integer', 'null' in /holders/0/bin
+== an integer written as a float at a reference, on the container
+   validate: No issues found
+== an integer written as a float at a reference, on a holder
+   validate: No issues found
+== an integer written as a float at a list of references, on the container
+   validate: No issues found
+== an integer written as a float at a list of references, on a holder
+   validate: No issues found
+== a number with a fractional part at a reference, on the container
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 42.5 is not of type 'integer', 'null' in /bin
+== a number with a fractional part at a reference, on a holder
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 42.5 is not of type 'integer', 'null' in /holders/0/bin
+== an integer past the largest signed 64-bit one at a reference, on the container
+   validate: No issues found
+== an integer past the largest signed 64-bit one at a reference, on a holder
+   validate: No issues found
+== an integer at an inlined list, on the container
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 42 is not of type 'object' in /stock/0
+== an integer at an inlined list, on a holder
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 42 is not of type 'object' in /holders/0/stock/0
+== an id at an inlined list, on the container
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 's1' is not of type 'object' in /racks/0
+== an id at an inlined list, on a holder
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 's1' is not of type 'object' in /holders/0/racks/0
+== an id at an inlined dict, on the container
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] ['s1'] is not of type 'object', 'null' in /dshelves
+== an id at an inlined dict, on a holder
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] ['s1'] is not of type 'object', 'null' in /holders/0/dshelves
+== an integer at an inlined single record, on the container
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 42 is not valid under any of the given schemas in /one
+== an integer at an inlined single record, on a holder
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 42 is not valid under any of the given schemas in /holders/0/one
+== an integer at a class with only a key, on the container
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 5 is not valid under any of the given schemas in /can
+== an integer at a class with only a key, on a holder
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 5 is not valid under any of the given schemas in /holders/0/can
+== an integer at a union of a string- and an integer-identified class, on the container
+   validate: No issues found
+== an integer at a union of a string- and an integer-identified class, on a holder
+   validate: No issues found
+== an id and an integer at a list of that union, on the container
+   validate: No issues found
+== an id and an integer at a list of that union, on a holder
+   validate: No issues found
+== an integer at an inlined list of that union, on the container
+   validate: No issues found
+== an integer at an inlined list of that union, on a holder
+   validate: No issues found
+== a record at an inlined list of that union, on the container
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] {'id': 's9'} is not valid under any of the given schemas in /mixstock/0
+== a record at an inlined list of that union, on a holder
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] {'id': 's9'} is not valid under any of the given schemas in /holders/0/mixstock/0
+== a boolean at an inlined list of that union, on the container
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] True is not valid under any of the given schemas in /mixstock/0
+== a boolean at an inlined list of that union, on a holder
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] True is not valid under any of the given schemas in /holders/0/mixstock/0
+== a boolean at an inlined single record of that union, on the container
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] True is not valid under any of the given schemas in /mixone
+== a boolean at an inlined single record of that union, on a holder
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] True is not valid under any of the given schemas in /holders/0/mixone
+== an integer at a union of two integer-identified classes, on the container
+   validate: No issues found
+== an integer at a union of two integer-identified classes, on a holder
+   validate: No issues found
+== a quoted integer at a union of two integer-identified classes, on the container
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] '7' is not valid under any of the given schemas in /pick
+== a quoted integer at a union of two integer-identified classes, on a holder
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] '7' is not valid under any of the given schemas in /holders/0/pick

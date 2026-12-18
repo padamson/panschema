@@ -9,8 +9,11 @@ or a wrong-kind value at a scalar slot, a field the class does not
 declare, a bare number at its union of classes, a required slot left
 out, a number or an empty list where its required collection belongs, a
 bare string where a list belongs, a list where one value belongs, a list
-inside its collection) or sets an id or a record at the union, or a
-number at a union that also allows integers, and prints
+inside its collection, a boolean or a number at its reference) or sets an id or a
+record at the union, or a number at a union that also allows integers.
+The integer-identified `Bin` cases cite a record by its integer
+identifier, bare and quoted, at a single reference and in a list of
+references. Each case prints
 `linkml-validate`'s verdict, with `linkml-convert`'s for the empty list.
 A last case gives `Depot` an identifier and leaves it out. panschema
 checks such a container's fields as it checks any record's, without
@@ -45,6 +48,12 @@ classes:
       one: {any_of: [{range: Shelf}, {range: integer}]}
       many: {multivalued: true, any_of: [{range: Shelf}, {range: integer}]}
       featured: {range: Shelf}
+      stock: {range: Bin, multivalued: true, inlined_as_list: true}
+      bin: {range: Bin}
+      bins: {range: Bin, multivalued: true}
+  Bin:
+    attributes:
+      number: {identifier: true, range: integer}
   Shelf:
     attributes:
       id: {identifier: true}
@@ -56,6 +65,7 @@ classes:
 """
 
 BASE = "title: T\nshelves:\n  - id: s1\n"
+STOCK = "stock:\n  - number: 42\n"
 
 # The one case the runtime's verdict is printed for too: the two tools split.
 EMPTY = "an empty list at the container's required collection"
@@ -79,6 +89,12 @@ CASES = {
     "a required slot of the container left out": BASE.replace("title: T\n", ""),
     "a number where the container's required collection belongs": "title: T\nshelves: 7\n",
     EMPTY: "title: T\nshelves: []\n",
+    "a boolean at the container's single-valued reference": BASE + "featured: true\n",
+    "a number at the container's single-valued reference": BASE + "featured: 7\n",
+    "a number citing an integer-identified record": BASE + STOCK + "bin: 42\n",
+    "a quoted number citing an integer-identified record": BASE + STOCK + "bin: '42'\n",
+    "numbers citing integer-identified records": BASE + STOCK + "bins: [42]\n",
+    "quoted numbers citing integer-identified records": BASE + STOCK + "bins: ['42']\n",
 }
 
 # The same container declaring an identifier, which the data leaves out.

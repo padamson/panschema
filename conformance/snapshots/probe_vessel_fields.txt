@@ -35,5 +35,17 @@
 == an empty list at the container's required collection
    validate: No issues found
    convert: ValueError: shelves must be supplied
+== a boolean at the container's single-valued reference
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] True is not of type 'string', 'null' in /featured
+== a number at the container's single-valued reference
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 7 is not of type 'string', 'null' in /featured
+== a number citing an integer-identified record
+   validate: No issues found
+== a quoted number citing an integer-identified record
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] '42' is not of type 'integer', 'null' in /bin
+== numbers citing integer-identified records
+   validate: No issues found
+== quoted numbers citing integer-identified records
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] '42' is not of type 'integer' in /bins/0
 == a container leaving its declared identifier out
    validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 'id' is a required property in /

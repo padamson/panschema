@@ -10369,8 +10369,8 @@ classes:
         }
         assert_eq!(
             reasons(&schema, "id: b1\nanchors: [7]\n"),
-            vec!["an anchor value is an unusable entry, not a reference or IRI"],
-            "an entry reported unusable is no anchor"
+            vec!["an anchor value is a number, not a reference or IRI"],
+            "a number citing no record is no anchor"
         );
 
         let vessel = scoped_set(&schema, "anchors:\n  - cellar:w1\n  - cellar:f1\n");

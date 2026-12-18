@@ -99,7 +99,7 @@ impl std::fmt::Display for ValueShape {
             Self::String => "a string",
             Self::Object => "an object",
             Self::List => "a list",
-            Self::Other => "a value",
+            Self::Other => "a tagged value",
             Self::NotAList => "one value where a list belongs",
             Self::UnusableEntry => "an unusable entry",
         })
@@ -338,10 +338,34 @@ fn leaves_dataset(
 /// What one class-ranged container slot carried.
 struct ContainedSlot {
     slot: String,
-    /// Each record's id, paired with whether the edge is containment.
-    ids: Vec<(String, bool)>,
+    /// Each value read from it, in order: a record or a value of the
+    /// wrong kind.
+    ids: Vec<Contained>,
     /// How many of its entries were reported unusable.
     unusable: usize,
+}
+
+/// One value a container's class-ranged slot gave: a record, whether the
+/// container holds it, and how the data wrote it, or a scalar no record
+/// answers to.
+enum Contained {
+    Record {
+        id: String,
+        held: bool,
+        written: ValueShape,
+    },
+    Unexpected(ValueShape),
+}
+
+impl Contained {
+    /// A record written as an object, inline or restating one.
+    fn object((id, held): (String, bool)) -> Self {
+        Self::Record {
+            id,
+            held,
+            written: ValueShape::Object,
+        }
+    }
 }
 
 /// Give the container `inst` an edge to each record its class-ranged
@@ -366,7 +390,18 @@ fn attach_contained(
                 InstanceValue::Unexpected(ValueShape::UnusableEntry),
             );
         }
-        for (id, held) in ids {
+        for contained in ids {
+            let (id, held, written) = match contained {
+                Contained::Record { id, held, written } => (id, held, written),
+                Contained::Unexpected(shape) => {
+                    push_slot_value(
+                        &mut inst.slot_values,
+                        &slot,
+                        InstanceValue::Unexpected(shape),
+                    );
+                    continue;
+                }
+            };
             inst.references.push(Reference {
                 property: slot.clone(),
                 target: id.clone(),
@@ -378,11 +413,7 @@ fn attach_contained(
                 InstanceValue::Reference {
                     target: id,
                     held,
-                    written: if held {
-                        ValueShape::Object
-                    } else {
-                        ValueShape::String
-                    },
+                    written,
                 },
             );
         }
@@ -874,6 +905,7 @@ impl InstanceSet {
                 let value: &serde_norway::Value = match loader.expand_root_class_value(
                     root_name,
                     slot_name,
+                    resolved,
                     container,
                     value,
                     root_in_findings,
@@ -1411,6 +1443,35 @@ impl<'a> LinkmlLoader<'a> {
         )
     }
 
+    /// The record a scalar at `slot_def`, a slot ranged only on
+    /// `class_targets`, cites, and how it was written: a string by its
+    /// text, and a number with no fractional part where the slot declares
+    /// references and some class names its records by an integer, spelled
+    /// as that record's identifier is. A slot holding its records inline
+    /// takes no number. Any other scalar cites none. This is how LinkML
+    /// reads them (`conformance/probe_scalar_citations.py`).
+    fn citation(
+        &mut self,
+        value: &serde_norway::Value,
+        slot_def: Option<&crate::linkml::SlotDefinition>,
+        class_targets: &[&String],
+    ) -> Option<(String, ValueShape)> {
+        match scalar_value(value)? {
+            ScalarValue::String(text) => Some((text, ValueShape::String)),
+            number @ (ScalarValue::Integer(_) | ScalarValue::Float(_))
+                if is_integral(&number)
+                    && slot_def
+                        .is_none_or(|slot| self.declares_references_only(slot, class_targets))
+                    && class_targets
+                        .iter()
+                        .any(|class| self.cited_by_integer(class)) =>
+            {
+                Some((scalar_to_display(&number), ValueShape::Number))
+            }
+            _ => None,
+        }
+    }
+
     /// The slot a compact SimpleDict entry fills for `class_name`
     /// ([`compact_dict_slot`](crate::linkml_resolve::compact_dict_slot)).
     fn simple_dict_slot(&mut self, class_name: &str) -> Option<String> {
@@ -1463,6 +1524,7 @@ impl<'a> LinkmlLoader<'a> {
         &mut self,
         root_class: &str,
         slot: &str,
+        resolved_slot: &crate::linkml_resolve::ResolvedSlot,
         container: &serde_norway::Mapping,
         value: &serde_norway::Value,
         record: &str,
@@ -1483,17 +1545,25 @@ impl<'a> LinkmlLoader<'a> {
             supplied_by: None,
             resolved,
         });
+        // A number expands where it cites a record, as a string does on a
+        // record's slot.
+        let (class_targets, _) = class_targets_of(self.schema, resolved_slot.effective_ranges());
+        let expand_cited = |loader: &mut Self, item: &serde_norway::Value| {
+            let (text, _) =
+                loader.citation(item, Some(&resolved_slot.definition), &class_targets)?;
+            loader.expand_bare(expand, slot, record, &text, true)
+        };
         match value {
-            serde_norway::Value::String(text) => self
-                .expand_bare(expand, slot, record, text, true)
-                .map(serde_norway::Value::String),
+            serde_norway::Value::String(_) | serde_norway::Value::Number(_) => {
+                expand_cited(self, value).map(serde_norway::Value::String)
+            }
             serde_norway::Value::Sequence(items) => {
                 let mut out = Vec::with_capacity(items.len());
                 let mut changed = false;
                 for item in items {
                     match item {
-                        serde_norway::Value::String(text) => {
-                            match self.expand_bare(expand, slot, record, text, true) {
+                        serde_norway::Value::String(_) | serde_norway::Value::Number(_) => {
+                            match expand_cited(self, item) {
                                 Some(expanded) => {
                                     changed = true;
                                     out.push(serde_norway::Value::String(expanded));
@@ -1981,26 +2051,33 @@ impl<'a> LinkmlLoader<'a> {
     }
 
     /// Read the single-valued union of classes on a container that is no
-    /// record: a mapping naming one member is built, a string cites a
-    /// record by its id, and any other scalar is reported (a list or a
-    /// null is read with the container's own fields). Returns each id
-    /// with whether the edge is containment.
+    /// record: a mapping naming one member is built, a scalar cites a
+    /// record where [`citation`](Self::citation) says it does, and any
+    /// other scalar is the wrong kind, as at a single class (a list or a
+    /// null is read with the container's own fields).
     fn collect_union_records(
         &mut self,
         slot: &str,
         slot_def: &crate::linkml::SlotDefinition,
         candidates: &[&String],
         value: &serde_norway::Value,
-    ) -> Vec<(String, bool)> {
+    ) -> Vec<Contained> {
+        if let Some((id, written)) = self.citation(value, Some(slot_def), candidates) {
+            return vec![Contained::Record {
+                id,
+                held: false,
+                written,
+            }];
+        }
         match value {
             serde_norway::Value::Mapping(map) => {
                 let reason = match self.disambiguate_class(candidates, map) {
                     ClassChoice::One(class) => {
                         return match self.build_record(&class, None, value) {
-                            Some((id, materialized)) => {
-                                self.note_top_level_id(id.clone());
+                            Some(built) => {
+                                self.note_top_level_id(built.0.clone());
                                 self.note_inline_records(None, slot_def, slot, candidates, 1);
-                                vec![(id, materialized)]
+                                vec![Contained::object(built)]
                             }
                             None => Vec::new(),
                         };
@@ -2011,18 +2088,9 @@ impl<'a> LinkmlLoader<'a> {
                 self.note_unusable(slot, None, reason.to_string());
                 Vec::new()
             }
-            // A string is a reference to a member's record by its id.
-            serde_norway::Value::String(id) => vec![(id.clone(), false)],
-            // LinkML refuses any other scalar at a union of classes
+            // LinkML refuses a scalar citing no member's record
             // (`conformance/probe_vessel_fields.py`).
-            other => {
-                self.note_unusable(
-                    slot,
-                    None,
-                    format!("is {}, not a record or a record's id", yaml_shape(other)),
-                );
-                Vec::new()
-            }
+            other => vec![Contained::Unexpected(yaml_shape(other))],
         }
     }
 
@@ -2041,7 +2109,7 @@ impl<'a> LinkmlLoader<'a> {
         holder: &Option<String>,
         candidates: &[&String],
         value: &serde_norway::Value,
-    ) -> Vec<(String, bool)> {
+    ) -> Vec<Contained> {
         let mut ids = Vec::new();
         match value {
             serde_norway::Value::Sequence(items) => {
@@ -2059,7 +2127,7 @@ impl<'a> LinkmlLoader<'a> {
                 self.note_inline_records(holder.clone(), slot_def, slot, candidates, entries.len());
                 for (id, _) in entries {
                     self.note_top_level_id(id.clone());
-                    ids.push((id, true));
+                    ids.push(Contained::object((id, true)));
                 }
             }
             // The container reads a null, and one value where the list
@@ -2087,13 +2155,20 @@ impl<'a> LinkmlLoader<'a> {
         holder: &Option<String>,
         candidates: &[&String],
         item: &serde_norway::Value,
-        ids: &mut Vec<(String, bool)>,
+        ids: &mut Vec<Contained>,
     ) {
+        // A scalar citing a record is LinkML's non-inlined form, held by
+        // role like an inline entry. Whether it resolves is the integrity
+        // pass's question.
+        if let Some((id, written)) = self.citation(item, Some(slot_def), candidates) {
+            ids.push(Contained::Record {
+                id,
+                held: true,
+                written,
+            });
+            return;
+        }
         match item {
-            // A bare string is LinkML's non-inlined form: a
-            // reference to a record by its identifier. Whether
-            // it resolves is the integrity pass's question.
-            serde_norway::Value::String(text) => ids.push((text.clone(), true)),
             // LinkML refuses a list inside the collection's list
             // (`conformance/probe_value_arity.py`).
             serde_norway::Value::Sequence(_) => {
@@ -2103,7 +2178,7 @@ impl<'a> LinkmlLoader<'a> {
                 ClassChoice::One(class) => {
                     if let Some((id, _)) = self.build_record(&class, None, item) {
                         self.note_top_level_id(id.clone());
-                        ids.push((id, true));
+                        ids.push(Contained::object((id, true)));
                         self.note_inline_records(holder.clone(), slot_def, slot, candidates, 1);
                     }
                 }
@@ -2117,14 +2192,13 @@ impl<'a> LinkmlLoader<'a> {
             serde_norway::Value::Null => {
                 self.note_unusable(slot, None, NULL_ENTRY_REASON.to_string())
             }
-            other => self.note_unusable(
-                slot,
-                None,
-                format!(
-                    "is {}; a collection entry must be a record or an id string",
-                    yaml_shape(other)
-                ),
-            ),
+            // A scalar citing no record is the wrong kind where the slot
+            // holds references, as at a record's slot; where it holds its
+            // records inline, no scalar is an entry.
+            other if self.declares_references_only(slot_def, candidates) => {
+                ids.push(Contained::Unexpected(yaml_shape(other)))
+            }
+            other => self.note_unusable(slot, None, inline_only_reason(other)),
         }
     }
 
@@ -2315,8 +2389,9 @@ impl<'a> LinkmlLoader<'a> {
     }
 
     /// One record at a single-valued class-ranged container slot: an inline
-    /// mapping materializes that record (containment), a bare scalar cites
-    /// an existing record by id. The container reads a list here, or a
+    /// mapping materializes that record (containment), a scalar cites one
+    /// where [`citation`](Self::citation) says it does, and any other
+    /// scalar is the wrong kind. The container reads a list here, or a
     /// null, with its own fields, so neither reaches this.
     fn collect_single(
         &mut self,
@@ -2325,18 +2400,25 @@ impl<'a> LinkmlLoader<'a> {
         holder: &Option<String>,
         class_name: &str,
         value: &serde_norway::Value,
-    ) -> Vec<(String, bool)> {
+    ) -> Vec<Contained> {
+        let class_string = class_name.to_string();
+        if let Some((id, written)) = self.citation(value, Some(slot_def), &[&class_string]) {
+            return vec![Contained::Record {
+                id,
+                held: false,
+                written,
+            }];
+        }
         match value {
             serde_norway::Value::Mapping(map) => {
                 // The class is fixed, but the shape still chooses: a
                 // mapping reading as an id-keyed dict is refused here
                 // exactly as a collection entry would be.
-                let class_string = class_name.to_string();
                 match self.disambiguate_class(&[&class_string], map) {
                     ClassChoice::One(class) => self
                         .build_record(&class, None, value)
-                        .map(|(id, materialized)| {
-                            self.note_top_level_id(id.clone());
+                        .map(|built| {
+                            self.note_top_level_id(built.0.clone());
                             self.note_inline_records(
                                 holder.clone(),
                                 slot_def,
@@ -2344,7 +2426,7 @@ impl<'a> LinkmlLoader<'a> {
                                 &[&class_string],
                                 1,
                             );
-                            vec![(id, materialized)]
+                            vec![Contained::object(built)]
                         })
                         .unwrap_or_default(),
                     ClassChoice::Ambiguous => Vec::new(),
@@ -2354,9 +2436,9 @@ impl<'a> LinkmlLoader<'a> {
                     }
                 }
             }
-            other => scalar_value(other)
-                .map(|s| vec![(scalar_to_display(&s), false)])
-                .unwrap_or_default(),
+            // A scalar citing no record is the wrong kind, as LinkML reads
+            // it (`conformance/probe_vessel_fields.py`).
+            other => vec![Contained::Unexpected(yaml_shape(other))],
         }
     }
 
@@ -2872,59 +2954,28 @@ impl<'a> LinkmlLoader<'a> {
                     }
                 }
             }
-            // A string at an all-class range references a record by id —
-            // unless the slot declares expansion, in which case a bare
-            // scheme-less value is an anchor into the declared base's
-            // namespace (the declaration only binds when no local record
-            // of the range class can exist, so nothing is shadowed).
-            serde_norway::Value::String(text) if all_classes => {
-                let record = self.holder_in_findings();
-                let target = self
-                    .expand_bare(expand, slot, &record, text, true)
-                    .unwrap_or_else(|| text.clone());
-                let external = self.leaves_dataset(&target);
-                reference_to(
-                    target,
-                    false,
-                    ValueShape::String,
-                    external,
-                    references,
+            // A scalar at an all-class range cites a record
+            // ([`LinkmlLoader::citation`]) — unless the slot declares expansion,
+            // in which case a bare scheme-less value is an anchor into the
+            // declared base's namespace (the declaration only binds when no
+            // local record of the range class can exist, so nothing is
+            // shadowed). Any other scalar is recorded as the mismatch it
+            // is, keeping the display references well-formed.
+            other if all_classes => match self.citation(other, slot_def, &class_targets) {
+                Some((text, written)) => {
+                    let record = self.holder_in_findings();
+                    let target = self
+                        .expand_bare(expand, slot, &record, &text, true)
+                        .unwrap_or(text);
+                    let external = self.leaves_dataset(&target);
+                    reference_to(target, false, written, external, references, slot_values);
+                }
+                None => push_slot_value(
                     slot_values,
-                );
-            }
-            // An integer cites a record whose identifier is an integer, as
-            // LinkML reads it (`conformance/probe_property_shapes.py`), and
-            // expands as a bare string would.
-            serde_norway::Value::Number(n)
-                if all_classes
-                    && !n.is_f64()
-                    && class_targets
-                        .iter()
-                        .all(|class| self.cited_by_integer(class)) =>
-            {
-                let text = n.to_string();
-                let record = self.holder_in_findings();
-                let target = self
-                    .expand_bare(expand, slot, &record, &text, true)
-                    .unwrap_or(text);
-                let external = self.leaves_dataset(&target);
-                reference_to(
-                    target,
-                    false,
-                    ValueShape::Number,
-                    external,
-                    references,
-                    slot_values,
-                );
-            }
-            // Any other number, or a boolean, is no reference — record the
-            // mismatch rather than dropping it, keeping the display
-            // references well-formed.
-            other if all_classes => push_slot_value(
-                slot_values,
-                slot,
-                InstanceValue::Unexpected(yaml_shape(other)),
-            ),
+                    slot,
+                    InstanceValue::Unexpected(yaml_shape(other)),
+                ),
+            },
             // Scalar range, or a union mixing classes with types/enums: keep
             // the value as authored and let validation judge the branches.
             other => {
@@ -3074,6 +3125,24 @@ fn own_id(map: &serde_norway::Mapping, id_name: &str) -> Option<String> {
             ScalarValue::String(id) => id,
             other => scalar_to_display(&other),
         })
+}
+
+/// Why a scalar is no entry of a slot holding its records inline.
+fn inline_only_reason(value: &serde_norway::Value) -> String {
+    format!(
+        "is {}; the slot holds its records inline, so an entry must be a record",
+        yaml_shape(value)
+    )
+}
+
+/// Whether a number has no fractional part, as an integer identifier's
+/// value must not.
+fn is_integral(number: &ScalarValue) -> bool {
+    match number {
+        ScalarValue::Integer(_) => true,
+        ScalarValue::Float(f) => f.is_finite() && f.fract() == 0.0,
+        _ => false,
+    }
 }
 
 /// A YAML value's shape, for a value that does not fit where it was
@@ -3683,17 +3752,22 @@ mod tests {
     fn a_container_with_no_identifier_expands_its_own_values() {
         let schema: SchemaDefinition = serde_norway::from_str(
             "id: https://example.org/cqa\nname: cqa\ndefault_range: string\nclasses:\n  \
-             Benchmark:\n    tree_root: true\n    slots: [target_schema, pick, homepage]\n  \
-             DomainRecord:\n    slots: [id]\n  Other:\n    slots: [id]\nslots:\n  id: \
-             {identifier: true}\n  target_schema: {range: uri}\n  pick:\n    any_of: [{range: \
-             DomainRecord}, {range: Other}]\n    annotations:\n      expand_against: \
+             Benchmark:\n    tree_root: true\n    slots: [target_schema, pick, homepage, \
+             numbered, first]\n  DomainRecord:\n    slots: [id]\n  Other:\n    slots: [id]\n  \
+             Numbered:\n    attributes:\n      n: {identifier: true, range: integer}\nslots:\n  \
+             id: {identifier: true}\n  target_schema: {range: uri}\n  pick:\n    any_of: \
+             [{range: DomainRecord}, {range: Other}]\n    annotations:\n      expand_against: \
              target_schema\n  homepage:\n    range: uri\n    annotations:\n      \
-             expand_against: target_schema\n",
+             expand_against: target_schema\n  numbered:\n    range: Numbered\n    \
+             multivalued: true\n    annotations:\n      expand_against: target_schema\n  \
+             first:\n    range: Numbered\n    annotations:\n      expand_against: \
+             target_schema\n",
         )
         .expect("schema");
-        let data: serde_norway::Value =
-            serde_norway::from_str("target_schema: https://ns.example/\npick: cabernet\n")
-                .expect("data");
+        let data: serde_norway::Value = serde_norway::from_str(
+            "target_schema: https://ns.example/\npick: cabernet\nnumbered: [7]\nfirst: 8\n",
+        )
+        .expect("data");
         let set = InstanceSet::from_linkml_data(&schema, &data);
         let vessel = set
             .vessel
@@ -3707,6 +3781,15 @@ mod tests {
                 written: ValueShape::String,
             }],
             "a bare id at the container's union expands against its base"
+        );
+        assert_eq!(
+            ["numbered", "first"]
+                .into_iter()
+                .flat_map(|slot| vessel.values_at(slot).map(value_display))
+                .collect::<Vec<_>>(),
+            ["https://ns.example/7", "https://ns.example/8"],
+            "a number citing a record named by an integer expands as an id does, in a list \
+             and alone"
         );
         assert_eq!(
             set.external_references,
@@ -5060,12 +5143,9 @@ classes:
             set.vessel
                 .as_ref()
                 .map(|v| v.values_at("featured").cloned().collect::<Vec<_>>()),
-            Some(vec![InstanceValue::Reference {
-                target: "7".into(),
-                held: false,
-                written: ValueShape::String,
-            }]),
-            "a number at a single class range cites the record it names, as an id it names"
+            Some(vec![InstanceValue::Unexpected(ValueShape::Number)]),
+            "a number cites no record whose identifier is a string, as LinkML reads it \
+             (`conformance/probe_vessel_fields.py`)"
         );
 
         let set = read("shelves: {s1: {}, s2: {id: zz}}\n");
@@ -7782,15 +7862,14 @@ classes:
         );
         assert!(
             !root.references.iter().any(|r| r.target == "5"),
-            "a number can never cite a record; got: {:?}",
+            "a number cites no record named by a string; got: {:?}",
             root.references
         );
         assert!(
-            set.unusable_collection_entries
-                .iter()
-                .any(|u| u.slot == "things" && u.reason.contains("a number")),
-            "the entry is reported, not dropped; got: {:?}",
-            set.unusable_collection_entries
+            root.values_at("things")
+                .any(|v| *v == InstanceValue::Unexpected(ValueShape::Number)),
+            "the entry is kept as a value of the wrong kind, not dropped; got: {:?}",
+            root.slot_values
         );
 
         let schema: SchemaDefinition =
@@ -7808,6 +7887,34 @@ classes:
             ),
             (false, vec![("things", NESTED_LIST_REASON)]),
             "a list inside the collection's list builds nothing and is reported"
+        );
+
+        let schema: SchemaDefinition = serde_norway::from_str(&UNION_CONTAINER_SCHEMA.replace(
+            "multivalued: true\n        any_of:",
+            "multivalued: true\n        inlined_as_list: true\n        any_of:",
+        ))
+        .expect("schema");
+        let data: serde_norway::Value =
+            serde_norway::from_str("id: est\nthings:\n  - true\n").expect("data");
+        let set = InstanceSet::from_linkml_data(&schema, &data);
+        let root = set.instances.iter().find(|i| i.id == "est").expect("est");
+        assert_eq!(
+            (
+                root.values_at("things").collect::<Vec<_>>(),
+                set.unusable_collection_entries
+                    .iter()
+                    .map(|u| (u.slot.as_str(), u.reason.as_str()))
+                    .collect::<Vec<_>>()
+            ),
+            (
+                vec![&InstanceValue::Unexpected(ValueShape::UnusableEntry)],
+                vec![(
+                    "things",
+                    "is a boolean; the slot holds its records inline, so an entry must be a record"
+                )]
+            ),
+            "a scalar in a union list that holds its records inline is an unusable entry, not a \
+             value of the wrong kind"
         );
     }
 

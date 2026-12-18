@@ -337,7 +337,13 @@ URIs-and-mappings), not against this file's own claims. Ranked by impact.
    flagged; a union mixing the two kinds is left alone. **Still lenient,
    deliberately:** reading stays shape-inferred, so the records load
    either way; an id string at a slot that declares inlining is read as a
-   reference and not reported; and the list-versus-dict spelling
+   reference and not reported, where LinkML refuses it (a number there is
+   the wrong kind, as LinkML reads it, `conformance/probe_scalar_citations.py`);
+   a union of classes is read by the slot's inlining, as a single class
+   is, where LinkML reads every branch as a reference whatever the slot
+   says (at `inlined_as_list`, it takes an integer citing a record and
+   refuses a record written inline, the same probe);
+   and the list-versus-dict spelling
    (`inlined_as_list`) is not enforced. The reference direction is tied
    to how references to key-only classes should work and waits on a
    consumer settling that.
