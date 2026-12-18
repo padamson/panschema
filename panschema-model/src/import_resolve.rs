@@ -774,8 +774,12 @@ fn merge_schema(
         };
     }
 
-    merge_map!(classes, "class");
-    merge_map!(slots, "slot");
+    merge_map!(
+        classes,
+        "class",
+        crate::linkml::ClassDefinition::declares_same
+    );
+    merge_map!(slots, "slot", crate::linkml::SlotDefinition::declares_same);
     merge_map!(enums, "enum");
     merge_map!(types, "type", crate::linkml::TypeDefinition::declares_same);
 
@@ -1832,10 +1836,13 @@ mod tests {
             dir.join("lib.yaml"),
             "name: lib\nid: https://example.org/lib\n\
              prefixes:\n  lib: https://example.org/lib/\n  ext: https://example.org/ext/\n\
+             \x20 dcterms: http://purl.org/dc/terms/\n\
              default_prefix: lib\nimports:\n  - deep\n  - same\n\
              classes:\n  lib_thing:\n    attributes:\n      raw count: {}\n\
+             \x20     maker: {slot_uri: 'dcterms:creator'}\n\
              \x20 Declared: {class_uri: 'ext:Declared'}\n\
-             slots:\n  item-count: {}\nenums:\n  color_scheme: {permissible_values: {red: {}}}\n\
+             slots:\n  item-count: {}\n  tally_of: {slot_uri: 'https://example.org/lib/tallied'}\n\
+             \x20 subject: {slot_uri: 'dcterms:subject'}\nenums:\n  color_scheme: {permissible_values: {red: {}}}\n\
              types:\n  zip_code: {typeof: string}\n  postal: {typeof: string}\n\
              \x20 region: {typeof: string}\n\
              \x20 tally: {typeof: integer, uri: xsd:nonNegativeInteger}\n",
@@ -1916,6 +1923,38 @@ mod tests {
             (None, Some("xsd:nonNegativeInteger")),
             "a type's `uri` is its literals' datatype, so the pin leaves it alone"
         );
+        let lib_thing = &schema.classes["lib_thing"].attributes;
+        let foreign = |slot: &crate::linkml::SlotDefinition| {
+            crate::linkml_resolve::foreign_slot_iri(&slot.name, slot, &schema)
+        };
+        assert_eq!(
+            [
+                foreign(&schema.slots["item-count"]),
+                foreign(&schema.slots["tally_of"]),
+                foreign(&schema.slots["subject"]),
+                foreign(&lib_thing["raw count"]),
+                foreign(&lib_thing["maker"]),
+            ],
+            [
+                None,
+                None,
+                Some("http://purl.org/dc/terms/subject".to_string()),
+                None,
+                Some("http://purl.org/dc/terms/creator".to_string()),
+            ],
+            "an imported slot is judged against its own file's namespace, not the root's"
+        );
+        assert_eq!(
+            (
+                schema.slots["item-count"].definition_uri.as_deref(),
+                lib_thing["maker"].definition_uri.as_deref()
+            ),
+            (
+                Some("https://example.org/lib/item_count"),
+                Some("https://example.org/lib/maker")
+            ),
+            "an imported slot's native IRI is pinned as its `definition_uri`"
+        );
         assert_eq!(class("Deep"), "https://example.org/deep/Deep");
         assert_eq!(class("Declared"), "https://example.org/ext/Declared");
         assert_eq!(class("Shared"), "https://example.org/main/Shared");
@@ -1938,6 +1977,53 @@ mod tests {
             ),
             (None, None),
             "an element already minting under the root's namespace gains no URI"
+        );
+    }
+
+    #[test]
+    fn two_files_declaring_a_borrowed_slot_alike_declare_one_slot() {
+        let registry = YamlReader::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for name in ["a", "b"] {
+            std::fs::write(
+                dir.join(format!("{name}.yaml")),
+                format!(
+                    "name: {name}\nid: https://example.org/{name}\n\
+                     prefixes:\n  {name}: https://example.org/{name}/\n\
+                     \x20 dcterms: http://purl.org/dc/terms/\n\
+                     default_prefix: {name}\n\
+                     classes:\n  Gadget:\n    class_uri: dcterms:Agent\n    attributes:\n\
+                     \x20     maker: {{slot_uri: 'dcterms:creator'}}\n\
+                     slots:\n  title: {{slot_uri: 'dcterms:title'}}\n\
+                     \x20 rating: {{range: string}}\n"
+                ),
+            )
+            .unwrap();
+        }
+        let root_path = dir.join("root.yaml");
+        std::fs::write(
+            &root_path,
+            "name: main\nid: https://example.org/main\n\
+             prefixes:\n  main: https://example.org/main/\n\
+             \x20 dcterms: http://purl.org/dc/terms/\n\
+             default_prefix: main\nimports:\n  - a\n  - b\n\
+             slots:\n  title: {slot_uri: 'dcterms:title'}\n  rating: {range: integer}\n",
+        )
+        .unwrap();
+
+        let (_, report) =
+            load_schema_with_report(&root_path, &registry, &BTreeMap::new()).expect("load");
+        let collided: Vec<_> = report
+            .collisions
+            .iter()
+            .map(|c| (c.kind.as_str(), c.name.as_str()))
+            .collect();
+        assert_eq!(
+            collided,
+            vec![("slot", "rating"), ("slot", "rating")],
+            "a slot or a class two files declare alike is one, whatever namespace each file \
+             mints in; one they declare differently still collides"
         );
     }
 

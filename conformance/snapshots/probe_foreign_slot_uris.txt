@@ -1,0 +1,43 @@
+each slot: definition_uri; get_uri(native=True); get_uri(); slot_uri on the induced slot
+  plain: none; main:plain; main:plain; none
+  title: none; main:title; dcterms:title; dcterms:title
+  extent: none; main:extent; dcterms:extent; dcterms:extent
+  renamed: none; main:renamed; main:labelText; main:labelText
+  name: none; main:name; schema:name; schema:name
+  count: none; lib:count; lib:count; none
+  creator: none; lib:creator; dcterms:creator; dcterms:creator
+  tally: none; lib:tally; lib:tallyOf; lib:tallyOf
+gen-owl: each IRI a slot has
+  plain at main:plain: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; domain none; range none; label
+  title at dcterms:title: undeclared
+  title at main:title: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; domain none; range none; label
+  extent at dcterms:extent: undeclared
+  extent at main:extent: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; domain none; range https://w3id.org/linkml/Integer; label
+  renamed at main:labelText: undeclared
+  renamed at main:renamed: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; domain none; range none; label
+  name at schema:name: undeclared
+  name at main:name: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; domain none; range none; label
+  count at lib:count: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; domain none; range https://w3id.org/linkml/Integer; label
+  creator at dcterms:creator: undeclared
+  creator at lib:creator: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; domain none; range none; label
+  tally at lib:tally: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; domain none; range https://w3id.org/linkml/Integer; label
+  tally at lib:tallyOf: undeclared
+gen-owl --no-use-native-uris: each IRI a slot has
+  plain at main:plain: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; domain none; range none; label
+  title at dcterms:title: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; domain none; range none; label
+  title at main:title: undeclared
+  extent at dcterms:extent: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; domain none; range https://w3id.org/linkml/Integer; label
+  extent at main:extent: undeclared
+  renamed at main:labelText: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; domain none; range none; label
+  renamed at main:renamed: undeclared
+  name at schema:name: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; domain none; range none; label
+  name at main:name: undeclared
+  count at lib:count: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; domain none; range https://w3id.org/linkml/Integer; label
+  creator at dcterms:creator: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; domain none; range none; label
+  creator at lib:creator: undeclared
+  tally at lib:tally: undeclared
+  tally at lib:tallyOf: https://w3id.org/linkml/SlotDefinition, owl:ObjectProperty; domain none; range https://w3id.org/linkml/Integer; label
+gen-shacl: the sh:path of each property shape on Item
+  dcterms:creator, dcterms:extent, dcterms:title, lib:count, lib:tallyOf, main:id, main:labelText, main:plain, schema:name
+linkml-convert: the predicates on the record
+  dcterms:creator, dcterms:extent, dcterms:title, lib:count, lib:tallyOf, main:labelText, main:plain, schema:name

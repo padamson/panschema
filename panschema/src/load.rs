@@ -92,7 +92,7 @@ mod tests {
     use crate::io::FormatRegistry;
 
     /// A rangeless property in an imported OWL/Turtle file stays genuinely
-    /// rangeless: its file carries no default, so the deferred fill never
+    /// rangeless, and is the file's own term: its file carries no default, so the deferred fill never
     /// touches it, and the untyped-slot diagnostic still sees it — a mixed
     /// YAML-root/Turtle-import schema reports what the Turtle file reports
     /// standalone.
@@ -106,9 +106,10 @@ mod tests {
             "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n\
              @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
              @prefix ex: <https://example.org/vocab#> .\n\
-             ex: a owl:Ontology .\n\
+             <https://example.org/vocab> a owl:Ontology .\n\
              ex:Widget a owl:Class .\n\
-             ex:label a owl:DatatypeProperty ; rdfs:domain ex:Widget .\n",
+             ex:label a owl:DatatypeProperty ; rdfs:domain ex:Widget .\n\
+             <http://purl.org/dc/terms/title> a owl:DatatypeProperty .\n",
         )
         .unwrap();
         let root_path = dir.join("root.yaml");
@@ -134,6 +135,21 @@ mod tests {
                 .iter()
                 .any(|u| u.name == "label"),
             "and the untyped-slot diagnostic still reports it"
+        );
+        assert_eq!(
+            crate::linkml_resolve::foreign_slot_iri("label", label, &schema),
+            None,
+            "a property an imported ontology declares in its own namespace is its own term"
+        );
+        let title = schema
+            .slots
+            .get("title")
+            .expect("the borrowed property is read");
+        assert_eq!(
+            crate::linkml_resolve::foreign_slot_iri("title", title, &schema).as_deref(),
+            Some("http://purl.org/dc/terms/title"),
+            "a property declared by its type alone outside the ontology's namespace is still \
+             a borrowed term, as the OWL writer wrote it"
         );
     }
 

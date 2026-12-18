@@ -772,6 +772,20 @@ pub struct ClassDefinition {
 }
 
 impl ClassDefinition {
+    /// Whether `other` declares the same class, whatever file defines each:
+    /// its attributes are compared as [`SlotDefinition::declares_same`]
+    /// compares slots.
+    pub(crate) fn declares_same(&self, other: &Self) -> bool {
+        let mut mine = self.clone();
+        for (name, attribute) in mine.attributes.iter_mut() {
+            attribute.definition_uri = other
+                .attributes
+                .get(name)
+                .and_then(|theirs| theirs.definition_uri.clone());
+        }
+        mine == *other
+    }
+
     /// Create a new class with the given name
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -898,6 +912,12 @@ pub struct SlotDefinition {
     /// URI for semantic interpretation (e.g., owl:ObjectProperty IRI)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slot_uri: Option<String>,
+    /// The slot's own IRI in the file that defines it, which LinkML calls
+    /// its native URI: its underscored name under that file's default
+    /// prefix. A `slot_uri` outside its namespace is a term the schema
+    /// borrows from another vocabulary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition_uri: Option<String>,
     /// Inverse slot (for bidirectional relationships)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inverse: Option<String>,
@@ -957,6 +977,16 @@ pub struct SlotDefinition {
 }
 
 impl SlotDefinition {
+    /// Whether `other` declares the same slot, whatever file defines each:
+    /// `definition_uri` records where a slot comes from, so LinkML's merge
+    /// ignores it.
+    pub(crate) fn declares_same(&self, other: &Self) -> bool {
+        Self {
+            definition_uri: other.definition_uri.clone(),
+            ..self.clone()
+        } == *other
+    }
+
     /// Create a new slot with the given name
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -980,6 +1010,7 @@ impl SlotDefinition {
             inlined: None,
             inlined_as_list: None,
             slot_uri: None,
+            definition_uri: None,
             inverse: None,
             is_a: None,
             symmetric: false,

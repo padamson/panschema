@@ -751,6 +751,9 @@ pub fn unexpandable_declared_uris(schema: &SchemaDefinition) -> Vec<Unexpandable
             if let Some(uri) = slot.slot_uri.as_deref() {
                 m(element, "slot_uri", uri);
             }
+            if let Some(uri) = slot.definition_uri.as_deref() {
+                m(element, "definition_uri", uri);
+            }
             for value in &slot.see_also {
                 m(element, "see_also", value);
             }
@@ -12430,6 +12433,7 @@ classes:
         widget.exact_mappings = vec!["https://schema.org/Thing".to_string()];
         let mut label = SlotDefinition::new("label");
         label.slot_uri = Some("nope:label".to_string());
+        label.definition_uri = Some("gone:label".to_string());
         widget.attributes.insert("label".to_string(), label);
         schema.classes.insert("Widget".to_string(), widget);
         let mut color = EnumDefinition::new("Color");
@@ -12464,6 +12468,11 @@ classes:
                     "attribute `label` of class `Widget`".to_string(),
                     "slot_uri",
                     "nope:label".to_string()
+                ),
+                (
+                    "attribute `label` of class `Widget`".to_string(),
+                    "definition_uri",
+                    "gone:label".to_string()
                 ),
                 (
                     "enum `Color`".to_string(),

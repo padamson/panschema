@@ -862,6 +862,9 @@ fn merge_slot_override(target: &mut SlotDefinition, source: &SlotDefinition) {
         inlined: _,
         inlined_as_list: _,
         slot_uri: _,
+        // A `slot_usage` restates a slot in the class's own file; the slot
+        // is still defined where it was.
+        definition_uri: _,
         inverse: _,
         is_a: _,
         symmetric: _,
@@ -1364,8 +1367,10 @@ fn default_iri(name: &str, case: fn(&str) -> String, schema: &SchemaDefinition) 
 
 /// Give each class, slot, attribute, and enum `imported` defines without a
 /// URI the IRI LinkML mints for it in its own file, under that file's
-/// default prefix, and each type that IRI as its `definition_uri` (its
-/// `uri` names its literals' datatype, so it cannot carry the pin). Merged
+/// default prefix, and each slot, attribute, and type that IRI as its
+/// `definition_uri`: a type's `uri` names its literals' datatype, so it
+/// cannot carry the pin, and a slot's `slot_uri` may be another
+/// vocabulary's term, judged against the namespace the slot is native to. Merged
 /// into a root whose default namespace is `root_namespace`, a bare name
 /// would mint there instead, so an element would change IRI by being
 /// imported. Nothing changes when the two namespaces are the same, or when
@@ -1385,10 +1390,12 @@ pub(crate) fn pin_default_uris(imported: &mut SchemaDefinition, root_namespace: 
         pin(&mut class.class_uri, name, camelcase);
         for (slot_name, attribute) in class.attributes.iter_mut() {
             pin(&mut attribute.slot_uri, slot_name, underscore);
+            pin(&mut attribute.definition_uri, slot_name, underscore);
         }
     }
     for (name, slot) in imported.slots.iter_mut() {
         pin(&mut slot.slot_uri, name, underscore);
+        pin(&mut slot.definition_uri, name, underscore);
     }
     for (name, enum_def) in imported.enums.iter_mut() {
         pin(&mut enum_def.enum_uri, name, camelcase);
@@ -1681,6 +1688,64 @@ pub fn slot_iri_string(name: &str, slot_def: &SlotDefinition, schema: &SchemaDef
         .as_deref()
         .map(|s| expand_curie_or_verbatim(schema, s))
         .unwrap_or_else(|| default_iri(name, underscore, schema))
+}
+
+/// The slot's `slot_uri`, expanded, when it is a term another vocabulary
+/// mints: outside the namespace the slot is native to. A `definition_uri`,
+/// which the loader pins on an imported slot and the OWL reader sets on a
+/// property of the ontology's own, names that namespace: the IRI less the
+/// slot's underscored name it was minted from, else up to its last `/` or
+/// `#`. Without one, or with one no prefix expands, the slot is native to
+/// the schema ([`in_native_namespace`]). A `slot_uri` no prefix expands
+/// names no term to judge.
+pub fn foreign_slot_iri(
+    name: &str,
+    slot_def: &SlotDefinition,
+    schema: &SchemaDefinition,
+) -> Option<String> {
+    let term = expand_curie(schema, slot_def.slot_uri.as_deref()?)?;
+    let native = match slot_def
+        .definition_uri
+        .as_deref()
+        .and_then(|uri| expand_curie(schema, uri))
+    {
+        Some(native) => {
+            let namespace = native
+                .strip_suffix(underscore(name).as_str())
+                .unwrap_or_else(|| namespace_of(&native));
+            term.starts_with(namespace)
+        }
+        None => in_native_namespace(schema, &term),
+    };
+    (!native).then_some(term)
+}
+
+/// Whether `iri` is a term of the schema's own: under its default prefix,
+/// or, with none, under its `id` and `/`, where LinkML mints its elements,
+/// or `#`, where panschema mints them and an OWL source puts its terms.
+pub fn in_native_namespace(schema: &SchemaDefinition, iri: &str) -> bool {
+    if let Some(namespace) = default_namespace(schema) {
+        return iri.starts_with(namespace);
+    }
+    let id = ontology_iri_string(schema);
+    if id.ends_with(['/', '#']) {
+        return iri.starts_with(id);
+    }
+    iri.strip_prefix(id)
+        .is_some_and(|rest| rest.starts_with(['/', '#']))
+}
+
+/// An IRI's namespace: everything up to and including its last `/` or `#`.
+pub fn namespace_of(iri: &str) -> &str {
+    &iri[..iri.rfind(['/', '#']).map_or(0, |end| end + 1)]
+}
+
+/// The namespace panschema mints a schema's elements and records in: its
+/// default prefix's expansion, else its ontology IRI and `#`.
+pub fn native_namespace(schema: &SchemaDefinition) -> String {
+    default_namespace(schema)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{}#", ontology_iri_string(schema)))
 }
 
 /// The IRI a reference target (or bare record id) denotes: prefix or
@@ -3581,6 +3646,131 @@ types:
             ],
             "a `uri` outside RDF, RDFS, OWL, and XSD is the IRI, else the type's \
              `definition_uri`, else its name under the default prefix"
+        );
+    }
+
+    #[test]
+    fn a_slot_is_foreign_when_its_slot_uri_is_outside_its_defining_schemas_namespace() {
+        let schema: SchemaDefinition = serde_norway::from_str(
+            "name: main
+id: https://example.org/main
+prefixes:
+  main: https://example.org/main/
+  lib: https://example.org/lib/
+  dcterms: http://purl.org/dc/terms/
+  rdfs: http://www.w3.org/2000/01/rdf-schema#
+  RO: http://purl.obolibrary.org/obo/RO_
+default_prefix: main
+slots:
+  plain: {}
+  title: {slot_uri: 'dcterms:title'}
+  renamed: {slot_uri: 'main:labelText'}
+  borrowed: {slot_uri: 'lib:count'}
+  count: {slot_uri: 'https://example.org/lib/count', definition_uri: 'https://example.org/lib/count'}
+  creator: {slot_uri: 'dcterms:creator', definition_uri: 'lib:creator'}
+  tally: {slot_uri: 'lib:tallyOf', definition_uri: 'https://example.org/lib/tally'}
+  nearby: {slot_uri: 'https://example.org/library/x', definition_uri: 'lib:nearby'}
+  part: {slot_uri: 'RO:0000057', definition_uri: 'http://purl.obolibrary.org/obo/FOO_part'}
+  urned: {slot_uri: 'dcterms:creator', definition_uri: 'urn:example:lib:urned'}
+  mistyped: {slot_uri: 'dcterms:creator', definition_uri: 'libb:mistyped'}
+  label: {slot_uri: 'rdfs:label'}
+  beside: {slot_uri: 'https://example.org/mainframe/beside'}
+  aliased: {slot_uri: 'https://example.org/lib/aliasedTerm', definition_uri: 'lib:otherName'}
+  strayed: {slot_uri: 'https://example.org/library/y', definition_uri: 'lib:otherName'}
+",
+        )
+        .expect("parse");
+        let foreign = |name: &str| foreign_slot_iri(name, &schema.slots[name], &schema);
+        assert_eq!(
+            [
+                "plain", "title", "renamed", "borrowed", "count", "creator", "tally", "nearby",
+                "part", "urned", "mistyped", "label", "beside", "aliased", "strayed",
+            ]
+            .map(foreign),
+            [
+                None,
+                Some("http://purl.org/dc/terms/title".to_string()),
+                None,
+                Some("https://example.org/lib/count".to_string()),
+                None,
+                Some("http://purl.org/dc/terms/creator".to_string()),
+                None,
+                Some("https://example.org/library/x".to_string()),
+                Some("http://purl.obolibrary.org/obo/RO_0000057".to_string()),
+                Some("http://purl.org/dc/terms/creator".to_string()),
+                Some("http://purl.org/dc/terms/creator".to_string()),
+                Some("http://www.w3.org/2000/01/rdf-schema#label".to_string()),
+                Some("https://example.org/mainframe/beside".to_string()),
+                None,
+                Some("https://example.org/library/y".to_string()),
+            ],
+            "a `slot_uri` is foreign outside the namespace its `definition_uri` mints the \
+             slot's name in (else up to its last `/` or `#`), or, where the `definition_uri` \
+             does not expand or is absent, outside the schema's default prefix"
+        );
+
+        let bare: SchemaDefinition = serde_norway::from_str(
+            "name: bare
+id: https://example.org/bare
+prefixes:
+  bare: https://example.org/bare/
+slots:
+  renamed: {slot_uri: 'bare:labelText'}
+  hashed: {slot_uri: 'https://example.org/bare#hashed'}
+  typo: {slot_uri: 'dct:title'}
+  elsewhere: {slot_uri: 'https://example.org/barefoot/x'}
+",
+        )
+        .expect("parse");
+        let slashed: SchemaDefinition = serde_norway::from_str(
+            "name: slashed
+id: https://example.org/slashed/
+slots:
+  own: {slot_uri: 'https://example.org/slashed/own'}
+",
+        )
+        .expect("parse");
+        assert_eq!(
+            foreign_slot_iri("own", &slashed.slots["own"], &slashed),
+            None,
+            "an `id` ending in `/` is the namespace itself"
+        );
+        let underscored: SchemaDefinition = serde_norway::from_str(
+            "name: underscored
+id: https://example.org/u
+prefixes:
+  ex: https://example.org/ex_
+default_prefix: ex
+slots:
+  own: {slot_uri: 'ex:term'}
+  beside: {slot_uri: 'https://example.org/other/term'}
+",
+        )
+        .expect("parse");
+        assert_eq!(
+            [
+                foreign_slot_iri("renamed", &bare.slots["renamed"], &bare),
+                foreign_slot_iri("hashed", &bare.slots["hashed"], &bare),
+                foreign_slot_iri("typo", &bare.slots["typo"], &bare),
+                foreign_slot_iri("elsewhere", &bare.slots["elsewhere"], &bare),
+            ],
+            [
+                None,
+                None,
+                None,
+                Some("https://example.org/barefoot/x".to_string())
+            ],
+            "with no default prefix a schema's own terms are under its `id` and `/`, where \
+             LinkML mints them, or `#`, where panschema does; a `slot_uri` no prefix expands \
+             names no term to judge"
+        );
+        assert_eq!(
+            [
+                foreign_slot_iri("own", &underscored.slots["own"], &underscored),
+                foreign_slot_iri("beside", &underscored.slots["beside"], &underscored),
+            ],
+            [None, Some("https://example.org/other/term".to_string())],
+            "a default prefix is its namespace as written, whatever it ends in"
         );
     }
 

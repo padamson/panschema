@@ -3,7 +3,7 @@ name: panschema-usage
 description: Use when working with LinkML or OWL schemas — generating schema documentation or a schema graph, converting a schema to RDF/Turtle, JSON Schema, OpenAPI, SHACL shapes, Rust types or Postgres DDL, verifying instance data against a schema, wiring a `panschema.toml` manifest, or publishing versioned schema docs. Also use when a repo contains `panschema.toml`, `panschema-publish.toml`, or `panschema.lock`.
 license: Apache-2.0
 metadata:
-  version: "0.5.37"
+  version: "0.5.38"
 ---
 
 # panschema
@@ -98,7 +98,11 @@ a property that neither the class nor a subclass declares fails validation.
 (A shape cannot tell a record of its class from a subclass's, so only
 `verify` catches a subclass's slot on a parent's record.) For records a
 SPARQL query or an RDF browser can label, map the naming slot:
-`name: {slot_uri: rdfs:label}`.
+`name: {slot_uri: rdfs:label}`. The OWL leaves a term it borrows to its
+vocabulary: `rdfs:label` is not declared, and a `slot_uri` outside the
+namespace of the schema that defines the slot (`dcterms:title`) is
+declared by its property type alone, so the shapes, not the OWL, say
+which class takes it.
 
 **A class with neither flag has records with no identity.** A value object
 (a size, a dataset at a version) declares no `identifier` and no `key`, is

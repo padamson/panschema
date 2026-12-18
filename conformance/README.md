@@ -214,6 +214,26 @@ against for a custom type. `gen-owl` and `gen-shacl` fetch from
 `w3id.org`, so run it with network access.
 
 ```bash
+uv run --project conformance conformance/probe_foreign_slot_uris.py
+```
+
+The foreign-slot-URI probe gives a main schema and a library it imports
+each a native slot, a slot mapped to a `dcterms:` term, and a slot renamed
+inside its own namespace, plus an attribute mapped to `schema:name`. Each
+slot's native IRI (`get_uri(native=True)`) is in the namespace of the
+schema that defines it, `lib:creator` for the library's slot mapped to
+`dcterms:creator`, so LinkML keeps the defining schema through an import.
+`linkml-convert` and `gen-shacl` use the `slot_uri`. `gen-owl` declares
+each slot at its native IRI by default, so it never mentions
+`dcterms:title` and describes `main:title`, which no record uses; with
+`--no-use-native-uris` it declares the `slot_uri`, foreign terms
+included, with a label and, for a range other than a string, a range
+(`dcterms:extent` ranges on `linkml:Integer`, `dcterms:title` on
+nothing). It writes no `rdfs:domain` either way. It is the evidence behind the OWL writer declaring a slot whose
+`slot_uri` is outside its defining schema's namespace by type alone.
+`gen-owl` fetches from `w3id.org`, so run it with network access.
+
+```bash
 uv run --project conformance conformance/probe_mixin_flag.py
 ```
 

@@ -446,48 +446,11 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
         .map(|t| t.map_err(|e| IoError::Parse(e.to_string())))
         .collect::<Result<_, _>>()?;
 
-    // Assemble the properties to declare. Every top-level `schema.slots`
-    // entry emits with its canonical global definition (unchanged). On top of
-    // that, a class using inline `attributes:` (or a slot reached only through
-    // `is_a`/mixin resolution) introduces effective slots that never appear in
-    // `schema.slots`; without these the RDF output declares a class with no
-    // properties, and any SHACL `sh:path` pointing at them has no OWL
-    // counterpart. Fold each such slot in once (dedup by name — the same
-    // name-based IRI SHACL uses), recording an owning class so it gets an
-    // `rdfs:domain`.
-    struct PropEmit {
-        name: String,
-        slot: SlotDefinition,
-        domain_class: Option<String>,
-    }
-    let mut props: Vec<PropEmit> = Vec::new();
-    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for (name, slot_def) in &schema.slots {
-        seen.insert(name.clone());
-        props.push(PropEmit {
-            name: name.clone(),
-            slot: slot_def.clone(),
-            domain_class: None,
-        });
-    }
-    for (class_name, class_def) in &schema.classes {
-        for (slot_name, slot) in crate::linkml_resolve::resolve_effective_slots(class_def, schema) {
-            if !seen.insert(slot_name.clone()) {
-                continue;
-            }
-            props.push(PropEmit {
-                name: slot_name,
-                slot,
-                domain_class: Some(class_name.clone()),
-            });
-        }
-    }
-
-    for PropEmit {
+    for OwlProperty {
         name,
         slot: slot_def,
         domain_class,
-    } in &props
+    } in &owl_properties(schema)
     {
         let prop_iri_str = slot_iri_string(name, slot_def, schema);
         // A term of RDF, RDFS, OWL, or XSD (`slot_uri: rdfs:label`) is that
@@ -512,6 +475,12 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
             triple(&mut graph, &prop_iri, rdf::type_, owl_object_property)?;
         } else {
             triple(&mut graph, &prop_iri, rdf::type_, owl_datatype_property)?;
+        }
+
+        // A term another vocabulary mints is that vocabulary's to describe:
+        // a domain or range here would hold of every use of the term.
+        if crate::linkml_resolve::foreign_slot_iri(name, slot_def, schema).is_some() {
+            continue;
         }
 
         // owl:deprecated true — see the class emission above.
@@ -669,6 +638,113 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
     label_blank_nodes(&graph)
 }
 
+/// A slot the OWL declares as a property, with the class that introduced
+/// it when it is reached only through a class.
+struct OwlProperty {
+    name: String,
+    slot: SlotDefinition,
+    domain_class: Option<String>,
+}
+
+/// The properties the OWL declares: every top-level slot as defined, then
+/// each effective slot a class reaches that no top-level slot names (an
+/// attribute, or a slot reached through `is_a` or a mixin), once by name,
+/// with the class that introduced it as its domain. Without the latter a
+/// class would have no properties, and a SHACL `sh:path` at one would have
+/// no OWL counterpart.
+fn owl_properties(schema: &SchemaDefinition) -> Vec<OwlProperty> {
+    let mut properties: Vec<OwlProperty> = schema
+        .slots
+        .iter()
+        .map(|(name, slot)| OwlProperty {
+            name: name.clone(),
+            slot: slot.clone(),
+            domain_class: None,
+        })
+        .collect();
+    let mut seen: std::collections::BTreeSet<String> = schema.slots.keys().cloned().collect();
+    for (class_name, class_def) in &schema.classes {
+        for (slot_name, slot) in crate::linkml_resolve::resolve_effective_slots(class_def, schema) {
+            if seen.insert(slot_name.clone()) {
+                properties.push(OwlProperty {
+                    name: slot_name,
+                    slot,
+                    domain_class: Some(class_name.clone()),
+                });
+            }
+        }
+    }
+    properties
+}
+
+/// A slot at a term another vocabulary mints, whose OWL declaration
+/// leaves out what the slot states of the term beyond its property type,
+/// or, for a term of RDF, RDFS, OWL, or XSD, which the OWL does not
+/// declare at all. The term's label, comment, aliases, and `see_also` are
+/// left off by design and not reported: they document the slot, which the
+/// schema docs still show, and would restate the vocabulary's own. So is
+/// its range, which every slot has, and which the shapes state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignSlotOmission {
+    pub slot: String,
+    pub term: String,
+    pub omitted: Vec<&'static str>,
+}
+
+impl ForeignSlotOmission {
+    pub fn message(&self) -> String {
+        let omitted = self.omitted.join(", ");
+        if crate::primitives::in_builtin_vocabulary(&self.term) {
+            format!(
+                "slot `{}` is mapped to `{}`, a term of RDF, RDFS, OWL, or XSD, which the OWL \
+                 does not declare, so it leaves out the slot's {omitted}",
+                self.slot, self.term
+            )
+        } else {
+            format!(
+                "slot `{}` is mapped to `{}`, a term the schema does not mint, so its OWL \
+                 declaration states only the property type and leaves out its {omitted}",
+                self.slot, self.term
+            )
+        }
+    }
+}
+
+/// Every slot at a foreign term that states a domain, a relation, a
+/// characteristic, a deprecation, or a mapping the OWL leaves off the term.
+pub fn foreign_slot_omissions(schema: &SchemaDefinition) -> Vec<ForeignSlotOmission> {
+    owl_properties(schema)
+        .into_iter()
+        .filter_map(|OwlProperty { name, slot, .. }| {
+            let term = crate::linkml_resolve::foreign_slot_iri(&name, &slot, schema)?;
+            let omitted: Vec<&'static str> = [
+                ("domain", slot.domain.is_some()),
+                ("is_a", slot.is_a.is_some()),
+                ("inverse", slot.inverse.is_some()),
+                ("symmetric", slot.symmetric),
+                ("asymmetric", slot.asymmetric),
+                ("reflexive", slot.reflexive),
+                ("irreflexive", slot.irreflexive),
+                ("transitive", slot.transitive),
+                ("deprecated", slot.deprecated.is_some()),
+                ("exact_mappings", !slot.exact_mappings.is_empty()),
+                ("close_mappings", !slot.close_mappings.is_empty()),
+                ("related_mappings", !slot.related_mappings.is_empty()),
+                ("narrow_mappings", !slot.narrow_mappings.is_empty()),
+                ("broad_mappings", !slot.broad_mappings.is_empty()),
+            ]
+            .into_iter()
+            .filter_map(|(metaslot, stated)| stated.then_some(metaslot))
+            .collect();
+            (!omitted.is_empty()).then_some(ForeignSlotOmission {
+                slot: name,
+                term,
+                omitted,
+            })
+        })
+        .collect()
+}
+
 /// A custom type the OWL declares as a datatype.
 struct OwlDatatype<'a> {
     iri: String,
@@ -727,8 +803,9 @@ pub fn unstated_datatype_patterns(schema: &SchemaDefinition) -> Vec<UnstatedPatt
         .collect()
 }
 
-/// What an RDF writer of `format` drops: the cross-format gaps, and each
-/// pattern a type's OWL datatype cannot state.
+/// What an RDF writer of `format` drops: the cross-format gaps, each
+/// pattern a type's OWL datatype cannot state, and what a slot at a
+/// foreign term states beyond its property type.
 pub(crate) fn owl_projection_gaps(schema: &SchemaDefinition, format: &str) -> Vec<String> {
     crate::io::unprojected_construct_gaps(schema, format)
         .into_iter()
@@ -736,6 +813,11 @@ pub(crate) fn owl_projection_gaps(schema: &SchemaDefinition, format: &str) -> Ve
             unstated_datatype_patterns(schema)
                 .iter()
                 .map(UnstatedPattern::message),
+        )
+        .chain(
+            foreign_slot_omissions(schema)
+                .iter()
+                .map(ForeignSlotOmission::message),
         )
         .collect()
 }
@@ -4938,6 +5020,176 @@ parcels:
             subjects.iter().any(|s| s.ends_with("size")),
             "a slot at the schema's own IRI must still be declared; got {subjects:?}"
         );
+    }
+
+    #[test]
+    fn a_slot_at_a_foreign_term_is_declared_by_its_type_alone() {
+        let schema: SchemaDefinition = serde_norway::from_str(
+            "name: main
+id: https://example.org/main
+prefixes:
+  main: https://example.org/main/
+  lib: https://example.org/lib/
+  dcterms: http://purl.org/dc/terms/
+  schema: http://schema.org/
+  rdfs: http://www.w3.org/2000/01/rdf-schema#
+default_prefix: main
+default_range: string
+classes:
+  Item:
+    slots: [plain, title, renamed, creator, count, related, linked, caption]
+    attributes:
+      name: {slot_uri: 'schema:name', description: what the item is called}
+slots:
+  plain: {description: a native slot}
+  title: {slot_uri: 'dcterms:title', description: a title, domain: Item, range: string}
+  renamed: {slot_uri: 'main:labelText'}
+  creator: {slot_uri: 'dcterms:creator', definition_uri: 'lib:creator'}
+  count: {slot_uri: 'lib:count', definition_uri: 'lib:count', range: integer}
+  related:
+    slot_uri: 'dcterms:relation'
+    range: Item
+    is_a: plain
+    symmetric: true
+    deprecated: use title
+    exact_mappings: ['schema:isRelatedTo']
+  linked:
+    slot_uri: 'dcterms:references'
+    range: Item
+    inverse: related
+    asymmetric: true
+    reflexive: true
+    irreflexive: true
+    transitive: true
+    close_mappings: ['schema:citation']
+    related_mappings: ['schema:mentions']
+    narrow_mappings: ['schema:isBasedOn']
+    broad_mappings: ['schema:about']
+  caption: {slot_uri: 'rdfs:label', deprecated: use title}
+",
+        )
+        .expect("parse");
+        let graph = build_rdf_graph(&schema).expect("graph");
+        let said = |subject: &str| -> Vec<String> {
+            let mut said: Vec<String> = graph
+                .triples()
+                .map(|t| t.expect("triple"))
+                .filter(|t| node_name(t[0]).as_deref() == Some(subject))
+                .map(|t| {
+                    let short = |iri: String| {
+                        iri.rsplit(['/', '#'])
+                            .next()
+                            .unwrap_or_default()
+                            .to_string()
+                    };
+                    let object = node_name(t[2]).map(short).unwrap_or_else(|| "_".into());
+                    format!("{} {object}", short(node_name(t[1]).unwrap_or_default()))
+                })
+                .collect();
+            said.sort();
+            said
+        };
+        for (term, kind) in [
+            ("http://purl.org/dc/terms/title", "DatatypeProperty"),
+            ("http://schema.org/name", "DatatypeProperty"),
+            ("http://purl.org/dc/terms/creator", "DatatypeProperty"),
+            ("http://purl.org/dc/terms/relation", "ObjectProperty"),
+            ("http://purl.org/dc/terms/references", "ObjectProperty"),
+        ] {
+            assert_eq!(
+                said(term),
+                [format!("type {kind}")],
+                "a term another vocabulary mints is declared by its property type alone"
+            );
+        }
+        assert_eq!(
+            said(&format!("{RDFS_NS}label")),
+            Vec::<String>::new(),
+            "an RDFS term is RDFS's to declare"
+        );
+        for own in [
+            "https://example.org/main/plain",
+            "https://example.org/main/labelText",
+        ] {
+            assert!(
+                said(own).iter().any(|s| s.starts_with("label ")),
+                "a slot at its own schema's IRI is declared in full: {own} {:?}",
+                said(own)
+            );
+        }
+        assert_eq!(
+            said("https://example.org/lib/count"),
+            ["label _", "range integer", "type DatatypeProperty"],
+            "an imported slot is judged against its `definition_uri`'s namespace"
+        );
+        let omissions = foreign_slot_omissions(&schema);
+        assert_eq!(
+            omissions,
+            [
+                ForeignSlotOmission {
+                    slot: "caption".into(),
+                    term: format!("{RDFS_NS}label"),
+                    omitted: vec!["deprecated"],
+                },
+                ForeignSlotOmission {
+                    slot: "linked".into(),
+                    term: "http://purl.org/dc/terms/references".into(),
+                    omitted: vec![
+                        "inverse",
+                        "asymmetric",
+                        "reflexive",
+                        "irreflexive",
+                        "transitive",
+                        "close_mappings",
+                        "related_mappings",
+                        "narrow_mappings",
+                        "broad_mappings",
+                    ],
+                },
+                ForeignSlotOmission {
+                    slot: "related".into(),
+                    term: "http://purl.org/dc/terms/relation".into(),
+                    omitted: vec!["is_a", "symmetric", "deprecated", "exact_mappings"],
+                },
+                ForeignSlotOmission {
+                    slot: "title".into(),
+                    term: "http://purl.org/dc/terms/title".into(),
+                    omitted: vec!["domain"],
+                },
+            ],
+            "what a slot states of a borrowed or reserved term beyond its type is left out"
+        );
+        assert!(
+            omissions[0]
+                .message()
+                .contains("which the OWL does not declare")
+                && omissions[2]
+                    .message()
+                    .contains("states only the property type"),
+            "a reserved term is reported as undeclared, a borrowed one as declared by its type: \
+             {:?}",
+            omissions
+                .iter()
+                .map(ForeignSlotOmission::message)
+                .collect::<Vec<_>>()
+        );
+        let writers: [Box<dyn Writer>; 4] = [
+            Box::new(crate::owl_writer::OwlWriter::new()),
+            Box::new(JsonLdWriter::new()),
+            Box::new(RdfXmlWriter::new()),
+            Box::new(NTriplesWriter::new()),
+        ];
+        for writer in writers {
+            assert_eq!(
+                writer.projection_gaps(&schema),
+                omissions
+                    .iter()
+                    .map(ForeignSlotOmission::message)
+                    .collect::<Vec<_>>(),
+                "{} reports each omission among its gaps",
+                writer.format_id()
+            );
+        }
     }
 
     #[test]

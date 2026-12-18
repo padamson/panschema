@@ -113,6 +113,20 @@ fn section_mut<'a>(document: &'a mut Mapping, section: &str) -> &'a mut Mapping 
     entry.as_mapping_mut().expect("set to a mapping above")
 }
 
+/// Write a slot's or an attribute's IRI and its native IRI.
+fn pin_slot_uris(definition: &mut Value, slot: Option<&crate::linkml::SlotDefinition>) {
+    set_uri(
+        definition,
+        "slot_uri",
+        slot.and_then(|s| s.slot_uri.as_deref()),
+    );
+    set_uri(
+        definition,
+        "definition_uri",
+        slot.and_then(|s| s.definition_uri.as_deref()),
+    );
+}
+
 fn pin_uris(section: &str, name: &str, definition: &mut Value, schema: &SchemaDefinition) {
     match section {
         "classes" => {
@@ -124,17 +138,11 @@ fn pin_uris(section: &str, name: &str, definition: &mut Value, schema: &SchemaDe
                 return;
             };
             for (attribute, attribute_definition) in attributes.iter_mut() {
-                let uri = attribute
-                    .as_str()
-                    .and_then(|a| class.attributes.get(a))
-                    .and_then(|a| a.slot_uri.as_deref());
-                set_uri(attribute_definition, "slot_uri", uri);
+                let slot = attribute.as_str().and_then(|a| class.attributes.get(a));
+                pin_slot_uris(attribute_definition, slot);
             }
         }
-        "slots" => {
-            let uri = schema.slots.get(name).and_then(|s| s.slot_uri.as_deref());
-            set_uri(definition, "slot_uri", uri);
-        }
+        "slots" => pin_slot_uris(definition, schema.slots.get(name)),
         "enums" => {
             let uri = schema.enums.get(name).and_then(|e| e.enum_uri.as_deref());
             set_uri(definition, "enum_uri", uri);
@@ -328,7 +336,8 @@ subsets:
     }
 
     /// An import's element is written with the IRI its own file mints (a
-    /// type's as its `definition_uri`), one whose file has no default
+    /// slot's as its `slot_uri` and its `definition_uri`, a type's as its
+    /// `definition_uri`), one whose file has no default
     /// prefix gets none, and the root's own elements are left as written.
     #[test]
     fn an_imported_element_is_written_with_its_own_files_iri() {
@@ -341,6 +350,8 @@ subsets:
                 uri(&["classes", "Gadget", "attributes", "size", "slot_uri"]),
                 uri(&["slots", "label", "slot_uri"]),
                 uri(&["enums", "Color", "enum_uri"]),
+                uri(&["classes", "Gadget", "attributes", "size", "definition_uri"]),
+                uri(&["slots", "label", "definition_uri"]),
                 uri(&["types", "zip_code", "definition_uri"]),
                 uri(&["types", "tally", "definition_uri"]),
                 uri(&["classes", "Deep", "class_uri"]),
@@ -351,6 +362,8 @@ subsets:
                 Some("https://example.org/lib/size"),
                 Some("https://example.org/lib/label"),
                 Some("https://example.org/lib/Color"),
+                Some("https://example.org/lib/size"),
+                Some("https://example.org/lib/label"),
                 Some("https://example.org/lib/ZipCode"),
                 Some("https://example.org/lib/Tally"),
                 None,

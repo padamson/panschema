@@ -991,6 +991,12 @@ impl OwlReader {
             let mut slot_def = SlotDefinition::new(&owl_prop.id);
             slot_def.description = owl_prop.comment.clone();
             slot_def.slot_uri = Some(owl_prop.iri.clone());
+            // A property in the ontology's own namespace is its own term,
+            // whatever namespace a file importing it mints in; one
+            // elsewhere (`dcterms:title`) stays borrowed.
+            if crate::linkml_resolve::in_native_namespace(&schema, &owl_prop.iri) {
+                slot_def.definition_uri = Some(owl_prop.iri.clone());
+            }
 
             // Map domain
             if let Some(ref domain_iri) = owl_prop.domain_iri {

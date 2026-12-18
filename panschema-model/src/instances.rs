@@ -3235,12 +3235,7 @@ pub fn reference_target_iri(
 /// scopes references by. A record whose id names its own namespace (an
 /// absolute-IRI id) can mint outside it.
 pub fn instance_namespace(schema: &SchemaDefinition) -> String {
-    schema
-        .default_prefix
-        .as_deref()
-        .and_then(|p| schema.prefixes.get(p))
-        .cloned()
-        .unwrap_or_else(|| format!("{}#", crate::linkml_resolve::ontology_iri_string(schema)))
+    crate::linkml_resolve::native_namespace(schema)
 }
 
 #[cfg(test)]

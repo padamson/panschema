@@ -142,8 +142,9 @@ panschema writes conforms.
   and with the class as its domain when the slot is an attribute.
   `gen-owl` by default declares the slot at an IRI of the schema's
   instead, which LinkML's data and shapes never use, and with
-  `--no-use-native-uris` declares the foreign IRI with a label and no
-  domain or range. That is a separate question for the OWL writer.
+  `--no-use-native-uris` declares the foreign IRI with a label, no
+  domain, and a range only where the slot's is not a string. [Feature 61](61-foreign-slot-terms-in-owl.md) settles
+  it for the OWL writer.
 - The closedness check in the tests is SHACL's rule written in SPARQL (a
   predicate on a target node that is neither a property shape's
   `sh:path` nor in `sh:ignoredProperties`), the same query the probe runs
