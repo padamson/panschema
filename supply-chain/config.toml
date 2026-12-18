@@ -583,10 +583,6 @@ criteria = "safe-to-run"
 version = "0.5.2"
 criteria = "safe-to-run"
 
-[[exemptions.oxigraph]]
-version = "0.5.13"
-criteria = "safe-to-run"
-
 [[exemptions.oxilangtag]]
 version = "0.1.5"
 criteria = "safe-to-deploy"
@@ -594,30 +590,6 @@ criteria = "safe-to-deploy"
 [[exemptions.oxiri]]
 version = "0.2.11"
 criteria = "safe-to-deploy"
-
-[[exemptions.oxjsonld]]
-version = "0.2.5"
-criteria = "safe-to-run"
-
-[[exemptions.oxrdf]]
-version = "0.3.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.oxrdfio]]
-version = "0.2.5"
-criteria = "safe-to-run"
-
-[[exemptions.oxrdfxml]]
-version = "0.2.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.oxsdatatypes]]
-version = "0.2.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.oxttl]]
-version = "0.2.3"
-criteria = "safe-to-run"
 
 [[exemptions.parse-display]]
 version = "0.9.1"
@@ -711,10 +683,6 @@ criteria = "safe-to-run"
 version = "0.1.5"
 criteria = "safe-to-deploy"
 
-[[exemptions.ppv-lite86]]
-version = "0.2.21"
-criteria = "safe-to-deploy"
-
 [[exemptions.pretty_dtoa]]
 version = "0.3.0"
 criteria = "safe-to-deploy"
@@ -752,7 +720,7 @@ version = "0.11.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.quick-xml]]
-version = "0.37.5"
+version = "0.42.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.r-efi]]
@@ -954,22 +922,6 @@ criteria = "safe-to-deploy"
 [[exemptions.sophia_xml]]
 version = "0.10.0"
 criteria = "safe-to-deploy"
-
-[[exemptions.sparesults]]
-version = "0.3.3"
-criteria = "safe-to-run"
-
-[[exemptions.spareval]]
-version = "0.2.9"
-criteria = "safe-to-run"
-
-[[exemptions.spargebra]]
-version = "0.4.8"
-criteria = "safe-to-run"
-
-[[exemptions.sparopt]]
-version = "0.3.9"
-criteria = "safe-to-run"
 
 [[exemptions.stable_deref_trait]]
 version = "1.2.1"

@@ -741,6 +741,48 @@ user-id = 1 # Alex Crichton (alexcrichton)
 start = "2020-08-04"
 end = "2027-05-10"
 
+[[trusted.oxigraph]]
+criteria = "safe-to-run"
+trusted-publisher = "github:oxigraph/oxigraph"
+start = "2025-07-20"
+end = "2027-12-18"
+
+[[trusted.oxjsonld]]
+criteria = "safe-to-run"
+trusted-publisher = "github:oxigraph/oxigraph"
+start = "2025-07-20"
+end = "2027-12-18"
+
+[[trusted.oxrdf]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:oxigraph/oxigraph"
+start = "2025-07-20"
+end = "2027-12-18"
+
+[[trusted.oxrdfio]]
+criteria = "safe-to-run"
+trusted-publisher = "github:oxigraph/oxigraph"
+start = "2025-07-20"
+end = "2027-12-18"
+
+[[trusted.oxrdfxml]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:oxigraph/oxigraph"
+start = "2025-07-20"
+end = "2027-12-18"
+
+[[trusted.oxsdatatypes]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:oxigraph/oxigraph"
+start = "2026-08-30"
+end = "2027-12-18"
+
+[[trusted.oxttl]]
+criteria = "safe-to-run"
+trusted-publisher = "github:oxigraph/oxigraph"
+start = "2025-07-20"
+end = "2027-12-18"
+
 [[trusted.parking_lot]]
 criteria = "safe-to-deploy"
 user-id = 2915 # Amanieu d'Antras (Amanieu)
@@ -899,6 +941,30 @@ criteria = "safe-to-deploy"
 user-id = 1 # Alex Crichton (alexcrichton)
 start = "2019-05-06"
 end = "2027-05-10"
+
+[[trusted.sparesults]]
+criteria = "safe-to-run"
+trusted-publisher = "github:oxigraph/oxigraph"
+start = "2025-07-20"
+end = "2027-12-18"
+
+[[trusted.spareval]]
+criteria = "safe-to-run"
+trusted-publisher = "github:oxigraph/oxigraph"
+start = "2025-07-20"
+end = "2027-12-18"
+
+[[trusted.spargebra]]
+criteria = "safe-to-run"
+trusted-publisher = "github:oxigraph/oxigraph"
+start = "2025-07-20"
+end = "2027-12-18"
+
+[[trusted.sparopt]]
+criteria = "safe-to-run"
+trusted-publisher = "github:oxigraph/oxigraph"
+start = "2025-07-20"
+end = "2027-12-18"
 
 [[trusted.syn]]
 criteria = "safe-to-deploy"

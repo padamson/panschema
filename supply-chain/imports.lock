@@ -277,6 +277,41 @@ user-id = 6743
 user-login = "epage"
 user-name = "Ed Page"
 
+[[publisher.oxigraph]]
+version = "0.5.14"
+when = "2026-12-09"
+trusted-publisher = "github:oxigraph/oxigraph"
+
+[[publisher.oxjsonld]]
+version = "0.2.8"
+when = "2026-12-09"
+trusted-publisher = "github:oxigraph/oxigraph"
+
+[[publisher.oxrdf]]
+version = "0.3.6"
+when = "2026-12-09"
+trusted-publisher = "github:oxigraph/oxigraph"
+
+[[publisher.oxrdfio]]
+version = "0.2.8"
+when = "2026-12-09"
+trusted-publisher = "github:oxigraph/oxigraph"
+
+[[publisher.oxrdfxml]]
+version = "0.2.6"
+when = "2026-12-09"
+trusted-publisher = "github:oxigraph/oxigraph"
+
+[[publisher.oxsdatatypes]]
+version = "0.2.5"
+when = "2026-12-09"
+trusted-publisher = "github:oxigraph/oxigraph"
+
+[[publisher.oxttl]]
+version = "0.2.6"
+when = "2026-12-09"
+trusted-publisher = "github:oxigraph/oxigraph"
+
 [[publisher.parking_lot]]
 version = "0.12.5"
 when = "2025-10-03"
@@ -454,6 +489,26 @@ user-name = "Alice Ryhl"
 version = "1.16.6"
 when = "2026-11-18"
 trusted-publisher = "github:smallvec/smallvec"
+
+[[publisher.sparesults]]
+version = "0.3.6"
+when = "2026-12-09"
+trusted-publisher = "github:oxigraph/oxigraph"
+
+[[publisher.spareval]]
+version = "0.2.10"
+when = "2026-12-09"
+trusted-publisher = "github:oxigraph/oxigraph"
+
+[[publisher.spargebra]]
+version = "0.4.9"
+when = "2026-12-09"
+trusted-publisher = "github:oxigraph/oxigraph"
+
+[[publisher.sparopt]]
+version = "0.3.10"
+when = "2026-12-09"
+trusted-publisher = "github:oxigraph/oxigraph"
 
 [[publisher.syn]]
 version = "1.0.109"
@@ -1638,6 +1693,36 @@ who = "Android Legacy"
 criteria = "safe-to-run"
 version = "0.1.2"
 aggregated-from = "https://chromium.googlesource.com/chromiumos/third_party/rust_crates/+/refs/heads/main/cargo-vet/audits.toml?format=TEXT"
+
+[[audits.google.audits.ppv-lite86]]
+who = "danakj@chromium.org"
+criteria = "safe-to-run"
+version = "0.2.17"
+notes = """
+Reviewed in https://crrev.com/c/5171063
+
+Previously reviewed during security review and the audit is grandparented in.
+"""
+aggregated-from = "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
+
+[[audits.google.audits.ppv-lite86]]
+who = "danakj <danakj@chromium.org>"
+criteria = "safe-to-run"
+delta = "0.2.17 -> 0.2.20"
+notes = "Using zerocopy to reduce unsafe usage."
+aggregated-from = "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
+
+[[audits.google.audits.ppv-lite86]]
+who = "Lukasz Anforowicz <lukasza@chromium.org>"
+criteria = "safe-to-run"
+delta = "0.2.20 -> 0.2.21"
+notes = """
+The delta mostly corresponds to @joshlf's
+https://github.com/cryptocorrosion/cryptocorrosion/pull/85 which started
+using an undocumented API that `zerocopy` has provided specifically for
+`ppv-lite86` in https://github.com/google/zerocopy/pull/2418.
+"""
+aggregated-from = "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
 
 [[audits.google.audits.proc-macro-crate]]
 who = "George Burgess IV <gbiv@google.com>"
