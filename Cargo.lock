@@ -2626,7 +2626,7 @@ dependencies = [
 
 [[package]]
 name = "panschema"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "askama",
@@ -2675,7 +2675,7 @@ dependencies = [
 
 [[package]]
 name = "panschema-model"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "mutants",
  "regex",

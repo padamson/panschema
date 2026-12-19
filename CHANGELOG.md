@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-18
+
 ### Security
 - **The `panschema` CLI's lockfile carries `quick-xml` 0.42.0, which fixes [RUSTSEC-2026-0194](https://rustsec.org/advisories/RUSTSEC-2026-0194) and [RUSTSEC-2026-0195](https://rustsec.org/advisories/RUSTSEC-2026-0195).** When the HTML docs fetch labels for an external vocabulary, a document that is not Turtle is parsed as RDF/XML, and a hostile or compromised vocabulary host could serve one that exhausts memory and stops the run. `--offline` never fetches, and `panschema-model` parses no XML. A project that depends on the `panschema` library takes the fix with `cargo update -p oxrdfxml`.
 
@@ -471,7 +473,8 @@ Initial release of rontodoc — a fast, single-binary ontology documentation gen
 - Responsive two-column layout with dark mode support.
 - Component-driven UI with style guide (`--features dev`).
 
-[Unreleased]: https://github.com/padamson/panschema/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/padamson/panschema/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/padamson/panschema/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/padamson/panschema/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/padamson/panschema/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/padamson/panschema/compare/v0.5.0...v0.6.0
