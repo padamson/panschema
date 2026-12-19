@@ -2960,9 +2960,9 @@ checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
 
 [[package]]
 name = "playwright-rs"
-version = "0.21.1"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e687b2d5cd541675ef07fb9bf19a1e018b14b5658be874742073079c73a077cd"
+checksum = "d5d0e6e63ce2bf18caa65efbe981f5220004ba38b0c884bb3d006e9c5aa91eb9"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
