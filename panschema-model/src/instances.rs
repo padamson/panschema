@@ -2056,8 +2056,9 @@ impl<'a> LinkmlLoader<'a> {
     /// Read the single-valued union of classes on a container that is no
     /// record: a mapping naming one member is built, a scalar cites a
     /// record where [`citation`](Self::citation) says it does, and any
-    /// other scalar is the wrong kind, as at a single class (a list or a
-    /// null is read with the container's own fields).
+    /// other scalar is the wrong kind, as at a single class, or an unusable
+    /// entry where the slot declares inlining (a list or a null is read
+    /// with the container's own fields).
     fn collect_union_records(
         &mut self,
         slot: &str,
@@ -2089,6 +2090,10 @@ impl<'a> LinkmlLoader<'a> {
                     ClassChoice::WrappedDict => WRAPPED_DICT_REASON,
                 };
                 self.note_unusable(slot, None, reason.to_string());
+                Vec::new()
+            }
+            other if crate::linkml_resolve::declares_inlining(slot_def) => {
+                self.note_unusable(slot, None, inline_only_reason(other));
                 Vec::new()
             }
             // LinkML refuses a scalar citing no member's record
@@ -2394,8 +2399,9 @@ impl<'a> LinkmlLoader<'a> {
     /// One record at a single-valued class-ranged container slot: an inline
     /// mapping materializes that record (containment), a scalar cites one
     /// where [`citation`](Self::citation) says it does, and any other
-    /// scalar is the wrong kind. The container reads a list here, or a
-    /// null, with its own fields, so neither reaches this.
+    /// scalar is the wrong kind, or an unusable entry where the slot
+    /// declares inlining. The container reads a list here, or a null, with
+    /// its own fields, so neither reaches this.
     fn collect_single(
         &mut self,
         slot: &str,
@@ -2438,6 +2444,10 @@ impl<'a> LinkmlLoader<'a> {
                         Vec::new()
                     }
                 }
+            }
+            other if crate::linkml_resolve::declares_inlining(slot_def) => {
+                self.note_unusable(slot, None, inline_only_reason(other));
+                Vec::new()
             }
             // A scalar citing no record is the wrong kind, as LinkML reads
             // it (`conformance/probe_vessel_fields.py`).
@@ -2962,8 +2972,10 @@ impl<'a> LinkmlLoader<'a> {
             // in which case a bare scheme-less value is an anchor into the
             // declared base's namespace (the declaration only binds when no
             // local record of the range class can exist, so nothing is
-            // shadowed). Any other scalar is recorded as the mismatch it
-            // is, keeping the display references well-formed.
+            // shadowed). Any other scalar is an unusable entry where the
+            // slot declares inlining (the declaration, not the range, as
+            // `citation` reads a string), and otherwise recorded as the
+            // mismatch it is, keeping the display references well-formed.
             other if all_classes => {
                 match slot_def.and_then(|def| self.citation(other, def, &class_targets)) {
                     Some((text, written)) => {
@@ -2973,6 +2985,14 @@ impl<'a> LinkmlLoader<'a> {
                             .unwrap_or(text);
                         let external = self.leaves_dataset(&target);
                         reference_to(target, false, written, external, references, slot_values);
+                    }
+                    None if slot_def.is_some_and(crate::linkml_resolve::declares_inlining) => {
+                        self.note_unusable(slot, None, inline_only_reason(other));
+                        push_slot_value(
+                            slot_values,
+                            slot,
+                            InstanceValue::Unexpected(ValueShape::UnusableEntry),
+                        );
                     }
                     None => push_slot_value(
                         slot_values,
@@ -5067,12 +5087,62 @@ classes:
 ";
 
     #[test]
+    fn an_id_at_a_slot_declaring_inlining_is_an_unusable_entry_that_says_why() {
+        let schema: SchemaDefinition = serde_norway::from_str(
+            "name: Estate\ndefault_range: string\nclasses:\n  Depot:\n    tree_root: true\n    \
+             attributes:\n      shelves: {range: Shelf, multivalued: true, inlined_as_list: true}\n      \
+             crates: {range: Crate, multivalued: true, inlined_as_list: true}\n      \
+             pick: {inlined: true, any_of: [{range: Shelf}, {range: Crate}]}\n  Shelf:\n    \
+             attributes:\n      id: {identifier: true}\n  Crate:\n    attributes:\n      \
+             id: {identifier: true}\n      shelf: {range: Shelf, inlined: true}\n",
+        )
+        .expect("schema");
+        let set = InstanceSet::from_linkml_data(
+            &schema,
+            &serde_norway::from_str(
+                "shelves:\n  - id: s1\npick: s1\ncrates:\n  - {id: c1, shelf: s1}\n",
+            )
+            .expect("data"),
+        );
+        let refused = |id: &str, slot: &str| {
+            set.instances
+                .iter()
+                .chain(set.vessel.as_ref())
+                .find(|i| i.id == id)
+                .map(|i| i.values_at(slot).cloned().collect::<Vec<_>>())
+        };
+        assert_eq!(
+            (refused(DATASET, "pick"), refused("c1", "shelf")),
+            (
+                Some(vec![InstanceValue::Unexpected(ValueShape::UnusableEntry)]),
+                Some(vec![InstanceValue::Unexpected(ValueShape::UnusableEntry)])
+            ),
+            "an id at a slot declaring inlining is no record, on the container and on a record"
+        );
+        let reason = inline_only_reason(&serde_norway::Value::String("s1".into()));
+        let mut entries = set
+            .unusable_collection_entries
+            .iter()
+            .map(|u| (u.record.as_deref(), u.slot.as_str(), u.reason.as_str()))
+            .collect::<Vec<_>>();
+        entries.sort();
+        assert_eq!(
+            entries,
+            vec![
+                (None, "pick", reason.as_str()),
+                (Some("c1"), "shelf", reason.as_str())
+            ],
+            "each refused id is an unusable entry naming where it sits and why"
+        );
+    }
+
+    #[test]
     fn a_container_with_no_identifier_is_read_as_a_record_nothing_emits() {
         let schema: SchemaDefinition = serde_norway::from_str(VESSEL_DEPOT).expect("schema");
         let read = |yaml: &str| {
             InstanceSet::from_linkml_data(&schema, &serde_norway::from_str(yaml).expect("data"))
         };
-        let set = read("title: T\nshelves:\n  - id: s1\npick: s1\ncite: s1\neither: 42\n");
+        let set = read("title: T\nshelves:\n  - id: s1\ncite: s1\neither: 42\n");
         let vessel = set
             .vessel
             .as_ref()
@@ -5095,11 +5165,6 @@ classes:
                 written: ValueShape::Object,
             }],
             "a collection's record is held by the container"
-        );
-        assert_eq!(
-            values("pick"),
-            vec![InstanceValue::Unexpected(ValueShape::String)],
-            "an id at a union of classes declaring inlining is no record, as at one class"
         );
         assert_eq!(
             values("cite"),

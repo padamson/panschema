@@ -371,7 +371,8 @@ accepts too.
 **Notes:** the rule is the reference validator's, measured with the
 conformance oracle (`conformance/probe_inlining.py`). The reverse
 direction holds as well: an id string at a slot that declares inlining is
-a value of the wrong kind (`conformance/probe_scalar_citations.py`). The
+an unusable entry, on the container and on a record alike, whose finding
+says the slot holds its records inline (`conformance/probe_scalar_citations.py`). The
 list-versus-dict spelling is deliberately not enforced; see
 [linkml-coverage.md](../linkml-coverage.md) item 4.
 

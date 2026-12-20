@@ -114,7 +114,7 @@ pub mod kind {
         EXPANSION_GAP = "conformance/expansion-gap";
         /// An identifier used by more than one record.
         DUPLICATE_IDENTIFIER = "conformance/duplicate-identifier";
-        /// A collection entry that loaded nothing.
+        /// A collection entry, or a slot's one value, that loaded nothing.
         UNUSABLE_COLLECTION_ENTRY = "conformance/unusable-collection-entry";
         /// Records authored inline at a slot the schema declares as references.
         UNDECLARED_INLINING = "conformance/undeclared-inlining";

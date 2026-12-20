@@ -4208,6 +4208,7 @@ slots:
   dshelves: {range: Shelf, multivalued: true, inlined: true}
   one: {range: Bin, inlined: true}
   sone: {range: Shelf, inlined: true}
+  oneas: {range: Bin, inlined_as_list: true}
   tag: {range: Tag}
   can: {range: Can}
   mix: {any_of: [{range: Shelf}, {range: Bin}]}
@@ -4234,7 +4235,7 @@ classes:
   Holder:
     attributes:
       id: {identifier: true}
-    slots: [bin, bins, stock, racks, dshelves, one, sone, can, tag, mix, mixes, mixstock, mixone, pick]
+    slots: [bin, bins, stock, racks, dshelves, one, sone, oneas, can, tag, mix, mixes, mixstock, mixone, pick]
   Store:
     tree_root: true
     attributes:
@@ -4243,7 +4244,7 @@ classes:
       shelf_records: {range: Shelf, multivalued: true, inlined_as_list: true}
       holders: {range: Holder, multivalued: true, inlined_as_list: true}
       tag_records: {range: Tag, multivalued: true, inlined_as_list: true}
-    slots: [bin, bins, stock, racks, dshelves, one, sone, can, tag, mix, mixes, mixstock, mixone, pick]
+    slots: [bin, bins, stock, racks, dshelves, one, sone, oneas, can, tag, mix, mixes, mixstock, mixone, pick]
 ";
         let schema: SchemaDefinition = serde_norway::from_str(STORE).expect("schema");
         let base = "bin_records:\n  - number: 42\n  - number: 9223372036854775808\n\
@@ -4254,7 +4255,7 @@ classes:
         // Each field, with what `verify` reports on the container and on a
         // holder; an empty list is LinkML's acceptance.
         type Found<'a> = Vec<(&'a str, &'a str)>;
-        let cases: [(&str, Found, Found); 22] = [
+        let cases: [(&str, Found, Found); 23] = [
             ("bin: 42", vec![], vec![]),
             ("bin: '42'", vec![(DATASET, shape)], vec![("h1", shape)]),
             ("bin: 42.0", vec![], vec![]),
@@ -4264,20 +4265,25 @@ classes:
             (
                 "stock: [42]",
                 vec![("stock", unusable)],
-                vec![("h1", shape)],
+                vec![("h1", unusable)],
             ),
             (
                 "racks: [s1]",
                 vec![("racks", unusable)],
-                vec![("h1", shape)],
+                vec![("h1", unusable)],
             ),
             (
                 "dshelves: [s1]",
                 vec![("dshelves", unusable)],
-                vec![("h1", shape)],
+                vec![("h1", unusable)],
             ),
-            ("one: 42", vec![(DATASET, shape)], vec![("h1", shape)]),
-            ("sone: s1", vec![(DATASET, shape)], vec![("h1", shape)]),
+            ("one: 42", vec![("one", unusable)], vec![("h1", unusable)]),
+            ("sone: s1", vec![("sone", unusable)], vec![("h1", unusable)]),
+            (
+                "oneas: 42",
+                vec![("oneas", unusable)],
+                vec![("h1", unusable)],
+            ),
             ("can: 5", vec![(DATASET, shape)], vec![("h1", shape)]),
             // LinkML refuses a string here too; panschema still reads one
             // at a slot ranged on a key-only class, declaring no inlining,
@@ -4290,16 +4296,28 @@ classes:
             (
                 "mixstock: [s1]",
                 vec![("mixstock", unusable)],
-                vec![("h1", shape)],
+                vec![("h1", unusable)],
             ),
             (
                 "mixstock: [42]",
                 vec![("mixstock", unusable)],
-                vec![("h1", shape)],
+                vec![("h1", unusable)],
             ),
-            ("mixone: s1", vec![(DATASET, shape)], vec![("h1", shape)]),
-            ("mixone: 42", vec![(DATASET, shape)], vec![("h1", shape)]),
-            ("mixone: true", vec![(DATASET, shape)], vec![("h1", shape)]),
+            (
+                "mixone: s1",
+                vec![("mixone", unusable)],
+                vec![("h1", unusable)],
+            ),
+            (
+                "mixone: 42",
+                vec![("mixone", unusable)],
+                vec![("h1", unusable)],
+            ),
+            (
+                "mixone: true",
+                vec![("mixone", unusable)],
+                vec![("h1", unusable)],
+            ),
             ("pick: 7", vec![], vec![]),
             ("pick: '7'", vec![(DATASET, shape)], vec![("h1", shape)]),
         ];
