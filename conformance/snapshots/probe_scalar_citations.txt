@@ -38,10 +38,18 @@
    validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 42 is not valid under any of the given schemas in /one
 == an integer at an inlined single record, on a holder
    validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 42 is not valid under any of the given schemas in /holders/0/one
+== an id at an inlined single record, on the container
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 's1' is not valid under any of the given schemas in /sone
+== an id at an inlined single record, on a holder
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 's1' is not valid under any of the given schemas in /holders/0/sone
 == an integer at a class with only a key, on the container
    validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 5 is not valid under any of the given schemas in /can
 == an integer at a class with only a key, on a holder
    validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 5 is not valid under any of the given schemas in /holders/0/can
+== a string at a class with only a key, on the container
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 't1' is not valid under any of the given schemas in /tag
+== a string at a class with only a key, on a holder
+   validate: exit 1: [ERROR] [<tmp>/data.yaml/0] 't1' is not valid under any of the given schemas in /holders/0/tag
 == an integer at a union of a string- and an integer-identified class, on the container
    validate: No issues found
 == an integer at a union of a string- and an integer-identified class, on a holder
@@ -54,6 +62,10 @@
    validate: No issues found
 == an integer at an inlined list of that union, on a holder
    validate: No issues found
+== an id at an inlined list of that union, on the container
+   validate: No issues found
+== an id at an inlined list of that union, on a holder
+   validate: No issues found
 == a record at an inlined list of that union, on the container
    validate: exit 1: [ERROR] [<tmp>/data.yaml/0] {'id': 's9'} is not valid under any of the given schemas in /mixstock/0
 == a record at an inlined list of that union, on a holder
@@ -62,6 +74,14 @@
    validate: exit 1: [ERROR] [<tmp>/data.yaml/0] True is not valid under any of the given schemas in /mixstock/0
 == a boolean at an inlined list of that union, on a holder
    validate: exit 1: [ERROR] [<tmp>/data.yaml/0] True is not valid under any of the given schemas in /holders/0/mixstock/0
+== an id at an inlined single record of that union, on the container
+   validate: No issues found
+== an id at an inlined single record of that union, on a holder
+   validate: No issues found
+== an integer at an inlined single record of that union, on the container
+   validate: No issues found
+== an integer at an inlined single record of that union, on a holder
+   validate: No issues found
 == a boolean at an inlined single record of that union, on the container
    validate: exit 1: [ERROR] [<tmp>/data.yaml/0] True is not valid under any of the given schemas in /mixone
 == a boolean at an inlined single record of that union, on a holder
@@ -74,3 +94,15 @@
    validate: exit 1: [ERROR] [<tmp>/data.yaml/0] '7' is not valid under any of the given schemas in /pick
 == a quoted integer at a union of two integer-identified classes, on a holder
    validate: exit 1: [ERROR] [<tmp>/data.yaml/0] '7' is not valid under any of the given schemas in /holders/0/pick
+== an id at a union of an identified and an identifierless class, on the container
+   validate: No issues found
+== an id at a union of an identified and an identifierless class, on a holder
+   validate: No issues found
+== an id at an inlined list of the union with an identifierless class, on the container
+   validate: No issues found
+== an id at an inlined list of the union with an identifierless class, on a holder
+   validate: No issues found
+== a record of the identifierless class at an inlined list of the union with it, on the container
+   validate: No issues found
+== a record of the identifierless class at an inlined list of the union with it, on a holder
+   validate: No issues found

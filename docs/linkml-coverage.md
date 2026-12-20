@@ -334,15 +334,20 @@ URIs-and-mappings), not against this file's own claims. Ranked by impact.
    naming the slot. Measured against `linkml.validator`
    (`conformance/probe_inlining.py`): a class with no identifier, or with
    only a `key`, is always inlined, so slots ranged on those are never
-   flagged; a union mixing the two kinds is left alone. **Still lenient,
-   deliberately:** reading stays shape-inferred, so the records load
-   either way; an id string at a slot that declares inlining is read as a
-   reference and not reported, where LinkML refuses it (a number there is
-   the wrong kind, as LinkML reads it, `conformance/probe_scalar_citations.py`);
-   a union of classes is read by the slot's inlining, as a single class
-   is, where LinkML reads every branch as a reference whatever the slot
-   says (at `inlined_as_list`, it takes an integer citing a record and
-   refuses a record written inline, the same probe);
+   flagged; a union mixing the two kinds is left alone. The other
+   direction holds too: a slot that declares `inlined` or
+   `inlined_as_list` takes no scalar in place of a record, an id string
+   included, as LinkML refuses one (`conformance/probe_scalar_citations.py`).
+   A union of classes follows the declaration as one class does. LinkML
+   1.12 reads every branch of a union as a reference whatever the slot
+   declares, taking an id or an integer and refusing a record written
+   inline; its `main` branch (`102c12fb7`, unreleased) reads an inlined
+   union as panschema does, so this divergence closes when the pin moves
+   past that release. **Still lenient, deliberately:** reading stays
+   shape-inferred, so records authored inline load either way; a string
+   at a slot ranged on a class with only a `key`, or with no identifier,
+   that declares no inlining is read as a citation, where LinkML refuses
+   it;
    and the list-versus-dict spelling
    (`inlined_as_list`) is not enforced. The reference direction is tied
    to how references to key-only classes should work and waits on a

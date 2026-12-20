@@ -1124,15 +1124,19 @@ pub fn holding<'a>(
     range_slots: impl IntoIterator<Item = (&'a String, &'a SlotDefinition)>,
 ) -> Holding<'a> {
     let names = record_id_slot(range_slots);
-    let listed = slot.inlined_as_list == Some(true);
     match names {
-        Some((_, id)) if id.identifier && !listed && slot.inlined != Some(true) => {
-            Holding::Reference(id)
-        }
+        Some((_, id)) if id.identifier && !declares_inlining(slot) => Holding::Reference(id),
         _ if !effective_cardinality(slot).multivalued => Holding::Record,
-        Some((key, _)) if !listed => Holding::Dict(key),
+        Some((key, _)) if slot.inlined_as_list != Some(true) => Holding::Dict(key),
         _ => Holding::List,
     }
+}
+
+/// Whether `slot` itself declares that it holds its records inline, by
+/// `inlined` or `inlined_as_list`, whatever its range. The declared half of
+/// [`holding`]; LinkML takes no id string in place of a record there.
+pub(crate) fn declares_inlining(slot: &SlotDefinition) -> bool {
+    slot.inlined == Some(true) || slot.inlined_as_list == Some(true)
 }
 
 /// The slot a compact dict entry fills: LinkML lets a dict value be a

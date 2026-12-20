@@ -2785,12 +2785,10 @@ slots:
   anchors:
     range: Rec
     multivalued: true
-    inlined_as_list: true
   citations:
     is_a: anchors
     range: Rec
     multivalued: true
-    inlined_as_list: true
 ";
         let schema: crate::linkml::SchemaDefinition =
             serde_norway::from_str(CLASSY).expect("parse schema");
@@ -4188,10 +4186,15 @@ classes:
     /// A number with no fractional part, or one past the largest `i64`,
     /// cites a record named by an integer where the slot declares
     /// references, at a single class or a union, where one member named by
-    /// an integer is enough; a slot holding its records inline takes none.
-    /// A quoted number does not cite such a record. The container and a
-    /// record read alike. Each verdict is LinkML's
-    /// (`conformance/probe_scalar_citations.py`).
+    /// an integer is enough. A slot that declares inlining takes no scalar,
+    /// a record's id string included, at one class or a union, and a class
+    /// with only a key takes no number. A quoted number does not cite such a
+    /// record. The container and a record read alike. Each verdict is
+    /// LinkML's (`conformance/probe_scalar_citations.py`) but two, recorded
+    /// in `docs/linkml-coverage.md`: LinkML refuses a string at a key-only
+    /// class, which panschema reads as a citation, and LinkML 1.12 reads an
+    /// inlined union's branches as references, which its `main` branch no
+    /// longer does.
     #[test]
     fn a_scalar_cites_a_record_only_where_the_slot_holds_references() {
         const STORE: &str = "\
@@ -4204,9 +4207,12 @@ slots:
   racks: {range: Shelf, multivalued: true, inlined_as_list: true}
   dshelves: {range: Shelf, multivalued: true, inlined: true}
   one: {range: Bin, inlined: true}
+  sone: {range: Shelf, inlined: true}
+  tag: {range: Tag}
   can: {range: Can}
   mix: {any_of: [{range: Shelf}, {range: Bin}]}
   mixes: {multivalued: true, any_of: [{range: Shelf}, {range: Bin}]}
+  mixstock: {multivalued: true, inlined_as_list: true, any_of: [{range: Shelf}, {range: Bin}]}
   mixone: {inlined: true, any_of: [{range: Shelf}, {range: Bin}]}
   pick: {any_of: [{range: Bin}, {range: Box}]}
 classes:
@@ -4222,10 +4228,13 @@ classes:
   Can:
     attributes:
       k: {key: true, range: integer}
+  Tag:
+    attributes:
+      label: {key: true}
   Holder:
     attributes:
       id: {identifier: true}
-    slots: [bin, bins, stock, racks, dshelves, one, can, mix, mixes, mixone, pick]
+    slots: [bin, bins, stock, racks, dshelves, one, sone, can, tag, mix, mixes, mixstock, mixone, pick]
   Store:
     tree_root: true
     attributes:
@@ -4233,17 +4242,19 @@ classes:
       box_records: {range: Box, multivalued: true, inlined_as_list: true}
       shelf_records: {range: Shelf, multivalued: true, inlined_as_list: true}
       holders: {range: Holder, multivalued: true, inlined_as_list: true}
-    slots: [bin, bins, stock, racks, dshelves, one, can, mix, mixes, mixone, pick]
+      tag_records: {range: Tag, multivalued: true, inlined_as_list: true}
+    slots: [bin, bins, stock, racks, dshelves, one, sone, can, tag, mix, mixes, mixstock, mixone, pick]
 ";
         let schema: SchemaDefinition = serde_norway::from_str(STORE).expect("schema");
         let base = "bin_records:\n  - number: 42\n  - number: 9223372036854775808\n\
-                    box_records:\n  - code: 7\nshelf_records:\n  - id: s1\n";
+                    box_records:\n  - code: 7\nshelf_records:\n  - id: s1\n\
+                    tag_records:\n  - label: t1\n";
         let shape = kind::VALUE_SHAPE_OUTSIDE_RANGE;
         let unusable = kind::UNUSABLE_COLLECTION_ENTRY;
         // Each field, with what `verify` reports on the container and on a
         // holder; an empty list is LinkML's acceptance.
         type Found<'a> = Vec<(&'a str, &'a str)>;
-        let cases: [(&str, Found, Found); 14] = [
+        let cases: [(&str, Found, Found); 22] = [
             ("bin: 42", vec![], vec![]),
             ("bin: '42'", vec![(DATASET, shape)], vec![("h1", shape)]),
             ("bin: 42.0", vec![], vec![]),
@@ -4255,10 +4266,39 @@ classes:
                 vec![("stock", unusable)],
                 vec![("h1", shape)],
             ),
+            (
+                "racks: [s1]",
+                vec![("racks", unusable)],
+                vec![("h1", shape)],
+            ),
+            (
+                "dshelves: [s1]",
+                vec![("dshelves", unusable)],
+                vec![("h1", shape)],
+            ),
             ("one: 42", vec![(DATASET, shape)], vec![("h1", shape)]),
+            ("sone: s1", vec![(DATASET, shape)], vec![("h1", shape)]),
             ("can: 5", vec![(DATASET, shape)], vec![("h1", shape)]),
+            // LinkML refuses a string here too; panschema still reads one
+            // at a slot ranged on a key-only class, declaring no inlining,
+            // as a citation.
+            ("tag: t1", vec![], vec![]),
             ("mix: 42", vec![], vec![]),
             ("mixes: [s1, 42]", vec![], vec![]),
+            // LinkML 1.12 accepts these four and its `main` branch refuses
+            // them; panschema reads a union by the slot's declaration.
+            (
+                "mixstock: [s1]",
+                vec![("mixstock", unusable)],
+                vec![("h1", shape)],
+            ),
+            (
+                "mixstock: [42]",
+                vec![("mixstock", unusable)],
+                vec![("h1", shape)],
+            ),
+            ("mixone: s1", vec![(DATASET, shape)], vec![("h1", shape)]),
+            ("mixone: 42", vec![(DATASET, shape)], vec![("h1", shape)]),
             ("mixone: true", vec![(DATASET, shape)], vec![("h1", shape)]),
             ("pick: 7", vec![], vec![]),
             ("pick: '7'", vec![(DATASET, shape)], vec![("h1", shape)]),

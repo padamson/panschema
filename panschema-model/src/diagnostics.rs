@@ -8885,6 +8885,53 @@ classes:
     }
 
     #[test]
+    fn a_value_claim_citing_no_record_of_the_dataset_is_uncheckable() {
+        let wine = parse(
+            "id: https://example.org/wine\nname: wine\nprefixes:\n  wine: https://example.org/wine/\n\
+             default_prefix: wine\nclasses:\n  Cellar:\n    tree_root: true\n    attributes:\n      \
+             wines: {range: Wine, multivalued: true, inlined_as_list: true}\n  Wine:\n    \
+             attributes:\n      id: {identifier: true}\n      color: {}\n",
+        );
+        let bench = parse(
+            "id: https://example.org/bench\nname: bench\nprefixes:\n  bench: https://example.org/bench/\n\
+             default_prefix: bench\nclasses:\n  Question:\n    tree_root: true\n    attributes:\n      \
+             id: {identifier: true}\n      expected_values:\n        range: ExpectedValue\n        \
+             multivalued: true\n        annotations:\n          asserts_value:\n            value:\n              \
+             record_slot: record\n              slot_slot: slot\n              value_slot: value\n  \
+             ExpectedValue:\n    attributes:\n      id: {identifier: true}\n      record: {range: \
+             uriorcurie}\n      slot: {}\n      value: {}\n",
+        );
+        let sets = [crate::instances::InstanceSet::from_linkml_data(
+            &wine,
+            &serde_norway::from_str("wines:\n  - {id: bordeaux, color: red}\n").expect("yaml"),
+        )];
+        let set = crate::instances::InstanceSet::from_linkml_data(
+            &bench,
+            &serde_norway::from_str("id: q1\nexpected_values: [red]\n").expect("yaml"),
+        );
+        let out = value_claims(
+            &bench,
+            &set,
+            &value_claim_bindings(&bench),
+            &SiblingRecords::index(&[SiblingGraph {
+                entry: "wine",
+                schema: &wine,
+                sets: &sets,
+            }]),
+        );
+        assert_eq!(
+            out.uncheckable
+                .iter()
+                .map(|u| u.message())
+                .collect::<Vec<_>>(),
+            vec![
+                "value claim `red` could not be checked: the entry names no record of this dataset"
+            ],
+            "an id at a claim slot holding references cites a record, and none answers to it"
+        );
+    }
+
+    #[test]
     fn value_claims_read_the_claimed_value_by_the_sibling_slots_range() {
         let wine = parse(
             "id: https://example.org/wine\nname: wine\nprefixes:\n  wine: https://example.org/wine/\n  vin: \
@@ -9281,14 +9328,11 @@ classes:
                 "{entry}: expected `{reason}` in {message}"
             );
         }
-        for (entry, named, reason) in [
-            ("red", "red", "the entry names no record of this dataset"),
-            ("true", "q1.expected_values[0]", "the entry is not a record"),
-        ] {
+        for entry in ["red", "true"] {
             let message = uncheckable(entry);
             assert_eq!(
                 message,
-                format!("value claim `{named}` could not be checked: {reason}"),
+                "value claim `q1.expected_values[0]` could not be checked: the entry is not a record",
                 "an entry that is not a record of this dataset is uncheckable"
             );
         }

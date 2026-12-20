@@ -3,7 +3,7 @@ name: panschema-usage
 description: Use when working with LinkML or OWL schemas — generating schema documentation or a schema graph, converting a schema to RDF/Turtle, JSON Schema, OpenAPI, SHACL shapes, Rust types or Postgres DDL, verifying instance data against a schema, wiring a `panschema.toml` manifest, or publishing versioned schema docs. Also use when a repo contains `panschema.toml`, `panschema-publish.toml`, or `panschema.lock`.
 license: Apache-2.0
 metadata:
-  version: "0.5.38"
+  version: "0.5.40"
 ---
 
 # panschema
@@ -75,7 +75,9 @@ To render or verify instance data, the schema needs a class marked
 records rather than referencing them, `inlined_as_list: true` for a list or
 `inlined: true` for a dict keyed by id, since a slot ranged on an
 identifier-bearing class holds id strings otherwise and `verify` reports a
-record authored inline there. Then `--instances <file>` (repeatable for `html`)
+record authored inline there. The declaration works both ways: a slot that
+declares inlining takes records only, and `verify` refuses an id string
+there, as LinkML does. Then `--instances <file>` (repeatable for `html`)
 draws the instance graph and cards in the page's Instances block, folds the
 instances into the RDF output, and runs the same conformance check `verify`
 runs — so nothing ships violations.

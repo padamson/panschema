@@ -479,16 +479,21 @@ type 'integer'`), and so is `42.5`. At a union of a string- and an integer-ident
 an integer is accepted, alone or in a list beside an id, and at a union
 of two integer-identified classes a quoted one is refused. At a slot that
 holds its records inline (a list, a dict, a single record, or a class
-with only a key) every scalar is refused, an id string included (`'s1'
-is not of type 'object'`). A union of the two classes that declares
-`inlined_as_list` still reads its branches as references: it accepts an
-integer citing a record and refuses a record written inline. The
-container and a record read alike. It is
+with only a key, integer or string) every scalar is refused, an id
+string included (`'s1' is not of type 'object'`). A union of the two
+classes reads its branches as references whatever the slot declares: at
+`inlined_as_list` or `inlined` it accepts an id or an integer citing a
+record, and at `inlined_as_list` it refuses a record of an identified
+class written inline. A union with a class that has no identifier
+accepts an id too, inlined or not, and a record of that class inline. The container and a record read alike. It is
 the evidence behind panschema's one rule for a scalar at a class-ranged
 slot, and behind `verify` checking the value that cites a record at a
-union. panschema still reads an id string at an inlined slot as a
-reference, and a union by the slot's inlining, both recorded in
-`docs/linkml-coverage.md`.
+union. panschema refuses an id string where a slot declares inlining,
+at one class or a union. LinkML's `main` branch reads an inlined union
+that way too, so the union verdicts recorded here flip when the pin
+moves past it; `docs/linkml-coverage.md` records that, and the string
+panschema still reads as a citation at a key-only class's slot that
+declares nothing.
 
 ```bash
 uv run --project conformance conformance/probe_metamodel_extension.py

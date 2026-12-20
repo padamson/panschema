@@ -2536,7 +2536,7 @@ fn manifest_resolve_against_checks_cross_graph_references() {
         "bench",
         "1.0.0",
         "bench.yaml",
-        "id: https://example.org/bench\nname: bench\ndefault_prefix: bench\nprefixes:\n  bench: https://example.org/bench/\n  cat: https://example.org/catalog/\nclasses:\n  Bench:\n    tree_root: true\n    slots: [id, anchors]\n  DomainRecord:\n    slots: [id]\nslots:\n  id: {identifier: true}\n  anchors: {range: DomainRecord, multivalued: true, inlined_as_list: true}\n",
+        UNION_BENCH_SCHEMA,
     );
 
     fs::write(
@@ -2728,7 +2728,7 @@ resolve_against = ["ghost"]
 
 const UNION_CATALOG_SCHEMA: &str = "id: https://example.org/catalog\nname: catalog\ndefault_prefix: cat\nprefixes:\n  cat: https://example.org/catalog/\nclasses:\n  Estate:\n    tree_root: true\n    slots: [id, providers]\n  Provider:\n    slots: [id, weight]\nslots:\n  id: {identifier: true}\n  weight: {range: integer}\n  providers: {range: Provider, multivalued: true, inlined_as_list: true}\n";
 
-const UNION_BENCH_SCHEMA: &str = "id: https://example.org/bench\nname: bench\ndefault_prefix: bench\nprefixes:\n  bench: https://example.org/bench/\n  cat: https://example.org/catalog/\nclasses:\n  Bench:\n    tree_root: true\n    slots: [id, anchors]\n  DomainRecord:\n    slots: [id]\nslots:\n  id: {identifier: true}\n  anchors: {range: DomainRecord, multivalued: true, inlined_as_list: true}\n";
+const UNION_BENCH_SCHEMA: &str = "id: https://example.org/bench\nname: bench\ndefault_prefix: bench\nprefixes:\n  bench: https://example.org/bench/\n  cat: https://example.org/catalog/\nclasses:\n  Bench:\n    tree_root: true\n    slots: [id, anchors]\n  DomainRecord:\n    slots: [id]\nslots:\n  id: {identifier: true}\n  anchors: {range: DomainRecord, multivalued: true}\n";
 
 fn run_in(consumer: &Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_panschema"))
@@ -3737,7 +3737,7 @@ fn namespace_coverage_flags_references_outside_every_sibling() {
         "bench",
         "1.0.0",
         "bench.yaml",
-        "id: https://example.org/bench\nname: bench\ndefault_prefix: bench\nprefixes:\n  bench: https://example.org/bench/\n  cat: https://example.org/catalog/\nclasses:\n  Bench:\n    tree_root: true\n    slots: [id, anchors]\n  DomainRecord:\n    slots: [id]\nslots:\n  id: {identifier: true}\n  anchors: {range: DomainRecord, multivalued: true, inlined_as_list: true}\n",
+        UNION_BENCH_SCHEMA,
     );
     fs::write(
         consumer.join("catalog-data.yaml"),

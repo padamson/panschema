@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **A slot that declares `inlined` or `inlined_as_list` takes records, not ids.** `racks: [s1]`, at a slot holding `Shelf` records inline, was read as a reference to the record `s1` and passed `verify`, where LinkML's validator refuses it (`'s1' is not of type 'object'`). An id string there is now refused as a number already was: an entry of the dataset container's collection is reported as unusable, and a value on a record or the container is a value of the wrong kind. Write the record inline, or drop the declaration so the slot holds references. A union of classes follows the declaration as one class does, as LinkML's development branch now reads it; LinkML 1.12 still accepts an id or an integer there. A string at a slot ranged on a class with only a `key`, or with no identifier, that declares no inlining is still read as a citation. **Breaking:** data that cited records by id at a slot declaring inlining now fails `verify` and `--strict` generation.
+
 ## [0.7.2] - 2026-12-18
 
 ### Security

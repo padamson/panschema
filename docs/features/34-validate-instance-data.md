@@ -370,8 +370,9 @@ accepts too.
 
 **Notes:** the rule is the reference validator's, measured with the
 conformance oracle (`conformance/probe_inlining.py`). The reverse
-direction, an id string at a slot that declares inlining, and the
-list-versus-dict spelling are deliberately not enforced; see
+direction holds as well: an id string at a slot that declares inlining is
+a value of the wrong kind (`conformance/probe_scalar_citations.py`). The
+list-versus-dict spelling is deliberately not enforced; see
 [linkml-coverage.md](../linkml-coverage.md) item 4.
 
 ## Slice Priority and Dependencies

@@ -1444,24 +1444,28 @@ impl<'a> LinkmlLoader<'a> {
     }
 
     /// The record a scalar at `slot_def`, a slot ranged only on
-    /// `class_targets`, cites, and how it was written: a string by its
-    /// text, and a number with no fractional part where the slot declares
-    /// references and some class names its records by an integer, spelled
-    /// as that record's identifier is. A slot holding its records inline
-    /// takes no number. Any other scalar cites none. This is how LinkML
-    /// reads them (`conformance/probe_scalar_citations.py`).
+    /// `class_targets`, cites, and how it was written: a string by its text
+    /// unless the slot declares inlining, and a number with no fractional
+    /// part where the slot holds references and some class names its
+    /// records by an integer, spelled as that record's identifier is. A
+    /// union follows the slot's declaration as one class does. Any other
+    /// scalar cites none. This is LinkML's reading
+    /// (`conformance/probe_scalar_citations.py`) but at a class with only a
+    /// key, where LinkML takes no string, and at an inlined union, where
+    /// LinkML 1.12 takes ids and integers and its `main` branch does not.
     fn citation(
         &mut self,
         value: &serde_norway::Value,
-        slot_def: Option<&crate::linkml::SlotDefinition>,
+        slot_def: &crate::linkml::SlotDefinition,
         class_targets: &[&String],
     ) -> Option<(String, ValueShape)> {
         match scalar_value(value)? {
-            ScalarValue::String(text) => Some((text, ValueShape::String)),
+            ScalarValue::String(text) if !crate::linkml_resolve::declares_inlining(slot_def) => {
+                Some((text, ValueShape::String))
+            }
             number @ (ScalarValue::Integer(_) | ScalarValue::Float(_))
                 if is_integral(&number)
-                    && slot_def
-                        .is_none_or(|slot| self.declares_references_only(slot, class_targets))
+                    && self.declares_references_only(slot_def, class_targets)
                     && class_targets
                         .iter()
                         .any(|class| self.cited_by_integer(class)) =>
@@ -1549,8 +1553,7 @@ impl<'a> LinkmlLoader<'a> {
         // record's slot.
         let (class_targets, _) = class_targets_of(self.schema, resolved_slot.effective_ranges());
         let expand_cited = |loader: &mut Self, item: &serde_norway::Value| {
-            let (text, _) =
-                loader.citation(item, Some(&resolved_slot.definition), &class_targets)?;
+            let (text, _) = loader.citation(item, &resolved_slot.definition, &class_targets)?;
             loader.expand_bare(expand, slot, record, &text, true)
         };
         match value {
@@ -2062,7 +2065,7 @@ impl<'a> LinkmlLoader<'a> {
         candidates: &[&String],
         value: &serde_norway::Value,
     ) -> Vec<Contained> {
-        if let Some((id, written)) = self.citation(value, Some(slot_def), candidates) {
+        if let Some((id, written)) = self.citation(value, slot_def, candidates) {
             return vec![Contained::Record {
                 id,
                 held: false,
@@ -2160,7 +2163,7 @@ impl<'a> LinkmlLoader<'a> {
         // A scalar citing a record is LinkML's non-inlined form, held by
         // role like an inline entry. Whether it resolves is the integrity
         // pass's question.
-        if let Some((id, written)) = self.citation(item, Some(slot_def), candidates) {
+        if let Some((id, written)) = self.citation(item, slot_def, candidates) {
             ids.push(Contained::Record {
                 id,
                 held: true,
@@ -2402,7 +2405,7 @@ impl<'a> LinkmlLoader<'a> {
         value: &serde_norway::Value,
     ) -> Vec<Contained> {
         let class_string = class_name.to_string();
-        if let Some((id, written)) = self.citation(value, Some(slot_def), &[&class_string]) {
+        if let Some((id, written)) = self.citation(value, slot_def, &[&class_string]) {
             return vec![Contained::Record {
                 id,
                 held: false,
@@ -2961,21 +2964,23 @@ impl<'a> LinkmlLoader<'a> {
             // local record of the range class can exist, so nothing is
             // shadowed). Any other scalar is recorded as the mismatch it
             // is, keeping the display references well-formed.
-            other if all_classes => match self.citation(other, slot_def, &class_targets) {
-                Some((text, written)) => {
-                    let record = self.holder_in_findings();
-                    let target = self
-                        .expand_bare(expand, slot, &record, &text, true)
-                        .unwrap_or(text);
-                    let external = self.leaves_dataset(&target);
-                    reference_to(target, false, written, external, references, slot_values);
+            other if all_classes => {
+                match slot_def.and_then(|def| self.citation(other, def, &class_targets)) {
+                    Some((text, written)) => {
+                        let record = self.holder_in_findings();
+                        let target = self
+                            .expand_bare(expand, slot, &record, &text, true)
+                            .unwrap_or(text);
+                        let external = self.leaves_dataset(&target);
+                        reference_to(target, false, written, external, references, slot_values);
+                    }
+                    None => push_slot_value(
+                        slot_values,
+                        slot,
+                        InstanceValue::Unexpected(yaml_shape(other)),
+                    ),
                 }
-                None => push_slot_value(
-                    slot_values,
-                    slot,
-                    InstanceValue::Unexpected(yaml_shape(other)),
-                ),
-            },
+            }
             // Scalar range, or a union mixing classes with types/enums: keep
             // the value as authored and let validation judge the branches.
             other => {
@@ -5050,6 +5055,7 @@ classes:
       shelves: {range: Shelf, multivalued: true, inlined_as_list: true}
       pick: {inlined: true, any_of: [{range: Shelf}, {range: Crate}]}
       either: {any_of: [{range: Shelf}, {range: Crate}, {range: integer}]}
+      cite: {any_of: [{range: Shelf}, {range: Crate}]}
       featured: {range: Shelf}
   Shelf:
     attributes:
@@ -5066,7 +5072,7 @@ classes:
         let read = |yaml: &str| {
             InstanceSet::from_linkml_data(&schema, &serde_norway::from_str(yaml).expect("data"))
         };
-        let set = read("title: T\nshelves:\n  - id: s1\npick: s1\neither: 42\n");
+        let set = read("title: T\nshelves:\n  - id: s1\npick: s1\ncite: s1\neither: 42\n");
         let vessel = set
             .vessel
             .as_ref()
@@ -5092,12 +5098,17 @@ classes:
         );
         assert_eq!(
             values("pick"),
+            vec![InstanceValue::Unexpected(ValueShape::String)],
+            "an id at a union of classes declaring inlining is no record, as at one class"
+        );
+        assert_eq!(
+            values("cite"),
             vec![InstanceValue::Reference {
                 target: "s1".into(),
                 held: false,
                 written: ValueShape::String,
             }],
-            "an id at a union of classes cites its record"
+            "an id at a union of classes declaring references cites its record"
         );
         assert_eq!(
             values("either"),
@@ -5402,7 +5413,7 @@ classes:
     #[test]
     fn a_copy_is_checked_against_the_record_kept_under_its_id() {
         let set = self_inlining(
-            "parcels:\n  - {id: p1, label: A, sender: p1}\n  - {id: p9, sender: {id: p1, sender: \
+            "parcels:\n  - {id: p1, label: A, sender: {id: p1}}\n  - {id: p9, sender: {id: p1, sender: \
              {id: p1, label: A}}}\n",
         );
         assert_eq!(
