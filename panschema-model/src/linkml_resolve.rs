@@ -904,6 +904,7 @@ fn merge_slot_override(target: &mut SlotDefinition, source: &SlotDefinition) {
     merge_opt!(range);
     merge_opt!(description);
     merge_opt!(pattern);
+    merge_opt!(ifabsent);
     merge_opt!(is_a);
     merge_opt_copy!(minimum_cardinality);
     merge_opt_copy!(maximum_cardinality);
@@ -2469,6 +2470,37 @@ mod tests {
                 (Some(1.0), Some(2.0)),
             ],
             "a `slot_usage` bound applies only where it is tighter than the inherited one"
+        );
+    }
+
+    /// LinkML's `induced_slot` takes the nearest `ifabsent`: a class's
+    /// `slot_usage` replaces the slot's own, and supplies one where the slot
+    /// states none (`conformance/probe_slot_usage_overrides.py`).
+    #[test]
+    fn slot_usage_restates_the_default_of_the_shared_slot() {
+        let schema: SchemaDefinition = serde_norway::from_str(
+            "id: https://example.org/o\nname: o\nclasses:\n  Thing:\n    slots: [shade]\n  \
+             Lamp:\n    slots: [shade]\n    slot_usage:\n      shade: {ifabsent: string(blue)}\n  \
+             Desk:\n    attributes:\n      shade: {}\n    slot_usage:\n      \
+             shade: {ifabsent: string(green)}\n  \
+             Sconce:\n    is_a: Lamp\n\
+             slots:\n  shade: {ifabsent: string(red)}\n",
+        )
+        .expect("schema");
+        let default = |class: &str| {
+            resolve_effective_slots(&schema.classes[class], &schema)["shade"]
+                .ifabsent
+                .clone()
+        };
+        assert_eq!(
+            ["Thing", "Lamp", "Desk", "Sconce"].map(default),
+            [
+                Some("string(red)".to_string()),
+                Some("string(blue)".to_string()),
+                Some("string(green)".to_string()),
+                Some("string(blue)".to_string()),
+            ],
+            "the nearest `ifabsent` statement wins, a class's `slot_usage` over its slot's"
         );
     }
 

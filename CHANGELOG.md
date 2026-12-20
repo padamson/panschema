@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **A slot that declares `inlined` or `inlined_as_list` takes records, not ids.** `racks: [s1]`, at a slot holding `Shelf` records inline, was read as a reference to the record `s1` and passed `verify`, where LinkML's validator refuses it (`'s1' is not of type 'object'`). An id string there is now refused, and every scalar there gets one finding wherever it sits, on the container or a record, in a list or as a slot's one value: an unusable entry (`conformance/unusable-collection-entry`) saying that the slot holds its records inline, so an entry must be a record. Write the record inline, or drop the declaration so the slot holds references. A union of classes follows the declaration as one class does, as LinkML's development branch now reads it; LinkML 1.12 still accepts an id or an integer there. A string at a slot ranged on a class with only a `key`, or with no identifier, that declares no inlining is still read as a citation. **Breaking:** data that cited records by id at a slot declaring inlining now fails `verify` and `--strict` generation, and a number or other scalar at such a slot, outside the container's collections, is reported as `conformance/unusable-collection-entry` where it was `conformance/value-shape-outside-range`.
 
+### Fixed
+- **A class's `slot_usage` can state a slot's `ifabsent`.** It was dropped, so a class that gave a slot a default of its own, or one where the slot states none, got the slot's default or no default in the generated Rust, where LinkML's `induced_slot` takes the nearest statement. A class's `slot_usage` now replaces the slot's default for its records and its subclasses'.
+
 ## [0.7.2] - 2026-12-18
 
 ### Security

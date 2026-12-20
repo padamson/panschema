@@ -82,6 +82,17 @@ class and the validator's verdicts; it is the evidence that a class's
 and cannot loosen it.
 
 ```bash
+uv run --project conformance conformance/probe_slot_usage_overrides.py
+```
+
+The slot-usage overrides probe restates a slot's `ifabsent`, `required`,
+and `multivalued` in a class's `slot_usage`, each in both directions (a
+`false` over a `true`, a `true` over silence, and a subclass's `false` over
+its parent's `slot_usage` `true`), and prints what `induced_slot` gives each
+class and the validator's verdicts; it is the evidence that the nearest
+statement of each wins, a stated `false` included.
+
+```bash
 uv run --project conformance conformance/probe_structural_nodes.py
 ```
 
