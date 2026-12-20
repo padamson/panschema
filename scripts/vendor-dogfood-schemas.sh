@@ -57,8 +57,8 @@ vendor_one() {
   echo "Vendoring $REPO@$tag -> $out" >&2
 
   local cache consumer
-  cache="$(mktemp -d)"
-  consumer="$(mktemp -d)"
+  cache="$(mktemp -d "${TMPDIR:-/tmp}/panschema-vendor-cache.XXXXXX")"
+  consumer="$(mktemp -d "${TMPDIR:-/tmp}/panschema-vendor-consumer.XXXXXX")"
   printf '[schemas]\n' > "$consumer/panschema.toml"
 
   (
