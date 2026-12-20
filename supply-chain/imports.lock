@@ -348,8 +348,8 @@ user-login = "seanlinsley"
 user-name = "Sean Linsley"
 
 [[publisher.playwright-rs]]
-version = "0.21.1"
-when = "2026-11-19"
+version = "0.22.0"
+when = "2026-12-09"
 trusted-publisher = "github:padamson/playwright-rust"
 
 [[publisher.prettyplease]]

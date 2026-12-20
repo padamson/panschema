@@ -62,12 +62,12 @@ fn generate_docs() -> tempfile::TempDir {
 /// click's *effect* afterwards; interactions whose visibility is the
 /// point should keep a real `locator.click`.
 async fn dom_click(page: &playwright_rs::Page, selector: &str) {
-    page.evaluate::<(), ()>(
+    page.evaluate::<()>(
         &format!(
             "document.querySelector({}).click()",
             serde_json::json!(selector)
         ),
-        None,
+        (),
     )
     .await
     .unwrap_or_else(|e| panic!("DOM click on `{selector}` failed: {e:?}"));
@@ -1099,12 +1099,9 @@ fn e2e_legend_renders_defaults_open_and_persists() {
                 "[{}] legend should default open on a roomy viewport",
                 browser_name
             );
-            page.evaluate::<(), ()>(
-                "document.getElementById('graph-legend-toggle').click()",
-                None,
-            )
-            .await
-            .expect("click legend toggle off");
+            page.evaluate::<()>("document.getElementById('graph-legend-toggle').click()", ())
+                .await
+                .expect("click legend toggle off");
             assert!(
                 !legend_visible().await,
                 "[{}] clicking Legend should hide the key",
@@ -1292,11 +1289,11 @@ fn e2e_graph_controls_zoom_reset_and_layout_picker() {
             wait_for_graph_viz_ready(page).await.unwrap_or_else(|e| {
                 panic!("[{browser_name}] schema graph viz never became ready: {e}")
             });
-            page.evaluate::<(), ()>(
+            page.evaluate::<()>(
                 // Driver 1.62.1+: scrollIntoView() evaluates to a result object
                 // ({interrupted: bool}); void keeps the expression unit-shaped.
                 "void document.getElementById('graph-visualization').scrollIntoView()",
-                None,
+                (),
             )
             .await
             .expect("Failed to scroll to graph section");
@@ -1484,7 +1481,7 @@ fn e2e_click_pins_node_card_keeping_selection() {
             );
 
             // `deselect` clears the selection the click made.
-            page.evaluate::<(), ()>("window.__panschema_viz.deselect()", None)
+            page.evaluate::<()>("window.__panschema_viz.deselect()", ())
                 .await
                 .expect("deselect");
             let cleared = page
