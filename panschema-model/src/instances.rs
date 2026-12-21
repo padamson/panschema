@@ -4737,7 +4737,7 @@ classes:
         id.identifier = true;
         root.attributes.insert("id".to_string(), id);
         let mut keywords = SlotDefinition::new("keywords");
-        keywords.multivalued = true;
+        keywords.multivalued = Some(true);
         keywords.range = Some("string".to_string());
         root.attributes.insert("keywords".to_string(), keywords);
         schema.classes.insert("Root".to_string(), root);
@@ -4780,7 +4780,7 @@ classes:
         id.identifier = true;
         root.attributes.insert("id".to_string(), id);
         let mut keywords = SlotDefinition::new("keywords");
-        keywords.multivalued = true;
+        keywords.multivalued = Some(true);
         keywords.range = Some("string".to_string());
         root.attributes.insert("keywords".to_string(), keywords);
         schema.classes.insert("Root".to_string(), root);
@@ -4820,7 +4820,7 @@ classes:
         root.tree_root = true;
         let mut providers = SlotDefinition::new("providers");
         providers.range = Some("Provider".to_string());
-        providers.multivalued = true;
+        providers.multivalued = Some(true);
         root.attributes.insert("providers".to_string(), providers);
         schema.classes.insert("Root".to_string(), root);
         let mut provider = ClassDefinition::new("Provider");
@@ -4870,7 +4870,7 @@ classes:
         root.tree_root = true;
         let mut providers = SlotDefinition::new("providers");
         providers.range = Some("Provider".to_string());
-        providers.multivalued = true;
+        providers.multivalued = Some(true);
         root.attributes.insert("providers".to_string(), providers);
         schema.classes.insert("Root".to_string(), root);
         let mut provider = ClassDefinition::new("Provider");
@@ -4918,7 +4918,7 @@ classes:
         for (slot_name, range) in [("deployments", "Deployment"), ("providers", "Provider")] {
             let mut slot = SlotDefinition::new(slot_name);
             slot.range = Some(range.to_string());
-            slot.multivalued = true;
+            slot.multivalued = Some(true);
             root.attributes.insert(slot_name.to_string(), slot);
         }
         schema.classes.insert("Enterprise".to_string(), root);

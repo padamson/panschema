@@ -2667,11 +2667,11 @@ mod tests {
         container.tree_root = true;
         let mut bottles = SlotDefinition::new("bottles");
         bottles.range = Some("Bottle".to_string());
-        bottles.multivalued = true;
+        bottles.multivalued = Some(true);
         container.attributes.insert("bottles".to_string(), bottles);
         let mut racks = SlotDefinition::new("racks");
         racks.range = Some("Rack".to_string());
-        racks.multivalued = true;
+        racks.multivalued = Some(true);
         container.attributes.insert("racks".to_string(), racks);
         schema.classes.insert("Cellar".to_string(), container);
 
@@ -2841,7 +2841,7 @@ mod tests {
         container.tree_root = true;
         let mut events = SlotDefinition::new("events");
         events.range = Some("Event".to_string());
-        events.multivalued = true;
+        events.multivalued = Some(true);
         container.attributes.insert("events".to_string(), events);
         schema.classes.insert("Ledger".to_string(), container);
 
@@ -3050,7 +3050,7 @@ mod tests {
         container.tree_root = true;
         let mut events = SlotDefinition::new("events");
         events.range = Some("Event".to_string());
-        events.multivalued = true;
+        events.multivalued = Some(true);
         container.attributes.insert("events".to_string(), events);
         schema.classes.insert("Ledger".to_string(), container);
         let mut event = ClassDefinition::new("Event");
@@ -3128,7 +3128,7 @@ mod tests {
         for (name, range) in [("states", "State"), ("claims", "Claim")] {
             let mut s = SlotDefinition::new(name);
             s.range = Some(range.to_string());
-            s.multivalued = true;
+            s.multivalued = Some(true);
             root.attributes.insert(name.to_string(), s);
         }
         schema.classes.insert("Root".to_string(), root);
@@ -3342,7 +3342,7 @@ mod tests {
         root.tree_root = true;
         let mut orders = SlotDefinition::new("orders");
         orders.range = Some("Order".to_string());
-        orders.multivalued = true;
+        orders.multivalued = Some(true);
         root.attributes.insert("orders".to_string(), orders);
         schema.classes.insert("Book".to_string(), root);
         schema

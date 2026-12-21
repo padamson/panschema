@@ -532,11 +532,10 @@ pub fn value_ranges<'a>(slot: &'a SlotDefinition, schema: &SchemaDefinition) -> 
 /// default fill is deferred past the post-merge pass, so a cross-file
 /// parent's range always beats the root's `default_range`.
 ///
-/// Only `Option`- and list-valued metaslots inherit. The boolean
-/// metaslots (`required`, `multivalued`, …) do not: the IR cannot
-/// distinguish a stated `false` from silence, and stomping an explicit
-/// `false` would be worse than not inheriting — recorded as a divergence
-/// in `docs/linkml-coverage.md`.
+/// `range`, `description`, `pattern`, `ifabsent`, the bounds, the
+/// inlining flags, and `any_of` inherit. `required`, `multivalued`, and
+/// the plain boolean metaslots do not, where LinkML inherits `required`
+/// and `multivalued`: a divergence recorded in `docs/linkml-coverage.md`.
 pub fn resolve_slot_inheritance(schema: &mut SchemaDefinition) {
     // Snapshot of every slot definition by name, so fills read stable
     // pre-inheritance ancestors while the live definitions mutate.
@@ -918,17 +917,13 @@ fn merge_slot_override(target: &mut SlotDefinition, source: &SlotDefinition) {
     };
     target.minimum_value = tighter(target.minimum_value, source.minimum_value, f64::max);
     target.maximum_value = tighter(target.maximum_value, source.maximum_value, f64::min);
+    merge_opt_copy!(required);
+    merge_opt_copy!(multivalued);
     merge_opt_copy!(inlined);
     merge_opt_copy!(inlined_as_list);
 
     if !source.any_of.is_empty() {
         target.any_of = source.any_of.clone();
-    }
-    if source.required {
-        target.required = true;
-    }
-    if source.multivalued {
-        target.multivalued = true;
     }
     if source.designates_type {
         target.designates_type = true;
@@ -977,10 +972,10 @@ pub fn effective_cardinality(slot: &SlotDefinition) -> Cardinality {
         required: identifies
             || slot
                 .minimum_cardinality
-                .map_or(slot.required, |min| min >= 1),
+                .map_or(slot.required.unwrap_or(false), |min| min >= 1),
         multivalued: slot
             .maximum_cardinality
-            .map_or(slot.multivalued, |max| max > 1),
+            .map_or(slot.multivalued.unwrap_or(false), |max| max > 1),
         min: slot
             .minimum_cardinality
             .map(|min| if identifies { min.max(1) } else { min }),
@@ -1851,7 +1846,7 @@ mod tests {
 
         let mut refined = SlotDefinition::new("rootField");
         refined.range = Some("Identifier".into());
-        refined.required = true;
+        refined.required = Some(true);
         leaf.slot_usage.insert("rootField".into(), refined);
         schema.classes.insert("Leaf".into(), leaf);
 
@@ -1865,7 +1860,7 @@ mod tests {
             "slot_usage range refinement should win"
         );
         assert!(
-            resolved["rootField"].required,
+            resolved["rootField"].required == Some(true),
             "slot_usage required=true should propagate"
         );
         assert_eq!(
@@ -2046,7 +2041,7 @@ mod tests {
         let mut child = ClassDefinition::new("Child");
         child.is_a = Some("Parent".into());
         let mut tighten = SlotDefinition::new("field");
-        tighten.required = true;
+        tighten.required = Some(true);
         child.slot_usage.insert("field".into(), tighten);
         schema.classes.insert("Child".into(), child);
 
@@ -2058,7 +2053,7 @@ mod tests {
                 by_slot_usage: true,
             }
         );
-        assert!(resolved["field"].definition.required);
+        assert!(resolved["field"].definition.required == Some(true));
         assert_eq!(
             resolved["field"]
                 .provenance
@@ -2417,7 +2412,7 @@ mod tests {
         let mut schema = SchemaDefinition::new("s");
         let mut shared = SlotDefinition::new("things");
         shared.range = Some("Thing".into());
-        shared.multivalued = true;
+        shared.multivalued = Some(true);
         schema.slots.insert("things".into(), shared);
 
         let mut root = ClassDefinition::new("Root");
@@ -2504,6 +2499,54 @@ mod tests {
         );
     }
 
+    /// LinkML's `induced_slot` takes the nearest statement of `required` and
+    /// `multivalued`, a stated `false` included, rather than combining them
+    /// (`conformance/probe_slot_usage_overrides.py`).
+    #[test]
+    fn the_nearest_statement_of_required_and_multivalued_wins() {
+        let schema = parse(
+            "slots:\n  name: {required: true}\n  label: {}\n  tags: {multivalued: true}\n  codes: {}\n  \
+             stated: {required: false, multivalued: false}\n\
+             classes:\n  \
+             Draft:\n    slots: [name]\n    slot_usage:\n      name: {required: false}\n  \
+             Single:\n    slots: [tags]\n    slot_usage:\n      tags: {multivalued: false}\n  \
+             Base:\n    slots: [label, codes]\n    slot_usage:\n      \
+             label: {required: true}\n      codes: {multivalued: true}\n  \
+             Child:\n    is_a: Base\n    slot_usage:\n      \
+             label: {required: false}\n      codes: {multivalued: false}\n  \
+             Firm:\n    slots: [stated]\n    slot_usage:\n      \
+             stated: {required: true, multivalued: true}\n",
+        );
+        let induced = |(class, slot): (&'static str, &'static str)| {
+            let cardinality = effective_cardinality(
+                &resolve_effective_slots(&schema.classes[class], &schema)[slot],
+            );
+            (class, slot, cardinality.required, cardinality.multivalued)
+        };
+        assert_eq!(
+            [
+                ("Draft", "name"),
+                ("Base", "label"),
+                ("Child", "label"),
+                ("Single", "tags"),
+                ("Base", "codes"),
+                ("Child", "codes"),
+                ("Firm", "stated"),
+            ]
+            .map(induced),
+            [
+                ("Draft", "name", false, false),
+                ("Base", "label", true, false),
+                ("Child", "label", false, false),
+                ("Single", "tags", false, false),
+                ("Base", "codes", false, true),
+                ("Child", "codes", false, false),
+                ("Firm", "stated", true, true),
+            ],
+            "(class, slot, required, multivalued) as LinkML induces them"
+        );
+    }
+
     #[test]
     fn inlining_holders_follow_inlining_up_from_the_class_and_its_ancestors() {
         let schema: SchemaDefinition = serde_norway::from_str(
@@ -2566,7 +2609,7 @@ classes:
         let neither: &[&(String, SlotDefinition)] = &[&label];
         let declared = |multivalued: bool, inlined: Option<bool>, listed: Option<bool>| {
             let mut s = SlotDefinition::new("s");
-            s.multivalued = multivalued;
+            s.multivalued = Some(multivalued);
             s.inlined = inlined;
             s.inlined_as_list = listed;
             s
@@ -2605,7 +2648,7 @@ classes:
                 holding(&s, range.iter().map(|(n, d)| (n, d))),
                 expected,
                 "multivalued {}, inlined {:?}, inlined_as_list {:?}, range {range_names:?}",
-                s.multivalued,
+                s.multivalued == Some(true),
                 s.inlined,
                 s.inlined_as_list,
             );
@@ -2684,7 +2727,7 @@ classes:
             .attributes
             .insert("field".into(), SlotDefinition::new("field"));
         let mut tighten = SlotDefinition::new("field");
-        tighten.required = true;
+        tighten.required = Some(true);
         thing.slot_usage.insert("field".into(), tighten);
         schema.classes.insert("Thing".into(), thing);
 
@@ -2845,7 +2888,7 @@ classes:
     fn a_nearer_slot_usage_naming_no_range_keeps_a_farther_narrowing() {
         let mut schema = act_facets_schema();
         let mut required = SlotDefinition::new("hasInput");
-        required.required = true;
+        required.required = Some(true);
         let mut req = ClassDefinition::new("Req");
         req.slot_usage.insert("hasInput".into(), required.clone());
         schema.classes.insert("Req".into(), req);
@@ -3011,8 +3054,8 @@ classes:
         // flagged required+multivalued but bounded 0..1 is effectively
         // optional and single-valued.
         let mut slot = SlotDefinition::new("s");
-        slot.required = true;
-        slot.multivalued = true;
+        slot.required = Some(true);
+        slot.multivalued = Some(true);
         slot.minimum_cardinality = Some(0);
         slot.maximum_cardinality = Some(1);
 
@@ -3028,7 +3071,7 @@ classes:
         // min: 1 forces required; an absent max defers to the
         // multivalued flag.
         let mut slot = SlotDefinition::new("s");
-        slot.multivalued = true;
+        slot.multivalued = Some(true);
         slot.minimum_cardinality = Some(1);
 
         let card = effective_cardinality(&slot);
@@ -3052,7 +3095,7 @@ classes:
     #[test]
     fn effective_cardinality_falls_back_to_flags_when_bounds_absent() {
         let mut slot = SlotDefinition::new("s");
-        slot.required = true;
+        slot.required = Some(true);
 
         let card = effective_cardinality(&slot);
         assert!(card.required);
@@ -3131,14 +3174,14 @@ classes:
         let mut schema = SchemaDefinition::new("s");
         let mut parent = ClassDefinition::new("Parent");
         let mut tags = SlotDefinition::new("tags");
-        tags.multivalued = true;
+        tags.multivalued = Some(true);
         parent.attributes.insert("tags".into(), tags);
         schema.classes.insert("Parent".into(), parent);
 
         let mut child = ClassDefinition::new("Child");
         child.is_a = Some("Parent".into());
         let mut tighten = SlotDefinition::new("tags");
-        tighten.required = true;
+        tighten.required = Some(true);
         child.slot_usage.insert("tags".into(), tighten);
         schema.classes.insert("Child".into(), child);
 
@@ -3578,7 +3621,11 @@ classes:
         );
         let slots = resolve_effective_slots_with_provenance(&schema.classes["Thing"], &schema);
         let name = &slots["name"];
-        assert!(name.definition.required, "required: {:?}", name.definition);
+        assert!(
+            name.definition.required == Some(true),
+            "required: {:?}",
+            name.definition
+        );
         assert_eq!(name.definition.range.as_deref(), Some("integer"));
         assert_eq!(name.induced.ranges, ["integer"]);
     }
@@ -3592,7 +3639,7 @@ classes:
         let slots = resolve_effective_slots(&schema.classes["Thing"], &schema);
         let title = &slots["title"];
         assert!(
-            title.required,
+            title.required == Some(true),
             "required from the top-level slot: {title:?}"
         );
         assert_eq!(title.pattern.as_deref(), Some("^usage"));

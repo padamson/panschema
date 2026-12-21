@@ -132,7 +132,7 @@ fn arb_schema() -> impl Strategy<Value = SchemaDefinition> {
                     (
                         slot_name(),
                         range_for(classes.clone(), enum_names.clone()),
-                        any::<bool>(),
+                        proptest::option::of(any::<bool>()),
                     ),
                     0..4,
                 ),

@@ -6,9 +6,17 @@ induced Child  label required=False
 induced Single tags  multivalued=False
 induced Base   codes multivalued=True
 induced Child  codes multivalued=False
+induced Firm   stated required=True
+induced Firm   stated multivalued=True
 validate Draft with no name     -> valid
 validate Base with no label     -> ["'label' is a required property in /"]
 validate Child with no label    -> valid
 validate Single with two tags   -> ["['a', 'b'] is not of type 'string', 'null' in /tags"]
 validate Base with two codes    -> valid
 validate Child with two codes   -> ["['a', 'b'] is not of type 'string', 'null' in /codes"]
+validate Firm with no stated    -> ["'stated' is a required property in /"]
+validate Firm with two stated   -> valid
+gen-shacl Base   label minCount=1 maxCount=1
+gen-shacl Child  label minCount=None maxCount=1
+gen-shacl Base   codes minCount=None maxCount=None
+gen-shacl Child  codes minCount=None maxCount=1

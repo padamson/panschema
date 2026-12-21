@@ -3017,7 +3017,7 @@ wineries:
                 .expect("parse schema");
         crate::linkml_resolve::materialize_default_range(&mut schema);
         let stamp = schema.classes.get_mut("Stamp").expect("Stamp");
-        stamp.attributes.get_mut("value").expect("value").required = true;
+        stamp.attributes.get_mut("value").expect("value").required = Some(true);
         validate_instance_data(&schema, &data(&format!("id: d0\n{yaml}")))
     }
 
@@ -3074,6 +3074,82 @@ parcels:
                 && matches!(&one.kind, ViolationKind::DanglingReference(d) if d.target == "north")),
             "`north` names no record, as in LinkML, where a string cannot stand \
              where such a record belongs; got: {v:?}"
+        );
+    }
+
+    /// The records `conformance/probe_slot_usage_overrides.py` hands
+    /// `linkml-validate`, with its verdicts: a nearer `slot_usage` stating
+    /// `required: false` or `multivalued: false` wins over a farther `true`.
+    #[test]
+    fn a_slot_usage_stating_false_decides_what_verify_requires_and_repeats() {
+        let schema: SchemaDefinition = serde_norway::from_str(
+            "\
+name: o
+default_range: string
+slots:
+  id: {identifier: true}
+  name: {required: true}
+  label: {}
+  tags: {multivalued: true}
+  codes: {}
+classes:
+  Box:
+    tree_root: true
+    attributes:
+      drafts: {range: Draft, multivalued: true, inlined_as_list: true}
+      singles: {range: Single, multivalued: true, inlined_as_list: true}
+      bases: {range: Base, multivalued: true, inlined_as_list: true}
+      children: {range: Child, multivalued: true, inlined_as_list: true}
+  Draft:
+    slots: [id, name]
+    slot_usage:
+      name: {required: false}
+  Single:
+    slots: [id, tags]
+    slot_usage:
+      tags: {multivalued: false}
+  Base:
+    slots: [id, label, codes]
+    slot_usage:
+      label: {required: true}
+      codes: {multivalued: true}
+  Child:
+    is_a: Base
+    slot_usage:
+      label: {required: false}
+      codes: {multivalued: false}
+",
+        )
+        .expect("schema");
+        let d = data(
+            "\
+drafts:
+  - id: draft-without-name
+singles:
+  - id: single-with-two-tags
+    tags: [a, b]
+bases:
+  - id: base-without-label
+  - id: base-with-two-codes
+    label: L
+    codes: [a, b]
+children:
+  - id: child-without-label
+  - id: child-with-two-codes
+    codes: [a, b]
+",
+        );
+        let violations = validate_instance_data(&schema, &d);
+        let mut flagged = records_and_kinds(&violations);
+        flagged.sort_unstable();
+        assert_eq!(
+            flagged,
+            [
+                ("base-without-label", kind::REQUIRED_SLOT_ABSENT),
+                ("child-with-two-codes", kind::VALUE_SHAPE_OUTSIDE_RANGE),
+                ("single-with-two-tags", kind::VALUE_SHAPE_OUTSIDE_RANGE),
+            ],
+            "linkml-validate rejects exactly these three records"
         );
     }
 
@@ -4036,7 +4112,7 @@ classes:
                 "providers"
             });
             slot.range = Some("Thing".to_string());
-            slot.multivalued = true;
+            slot.multivalued = Some(true);
             root.attributes.insert(slot.name.clone(), slot);
             schema.classes.insert(name.to_string(), root);
         }
@@ -4071,7 +4147,7 @@ classes:
             root.tree_root = true;
             let mut slot = SlotDefinition::new(slot_name);
             slot.range = Some("Thing".to_string());
-            slot.multivalued = true;
+            slot.multivalued = Some(true);
             slot.inlined_as_list = Some(true);
             root.attributes.insert(slot_name.to_string(), slot);
             schema.classes.insert(name.to_string(), root);

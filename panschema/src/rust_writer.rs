@@ -3003,7 +3003,7 @@ classes:
         let mut schema = SchemaDefinition::new("s");
         let mut parent = ClassDefinition::new("Parent");
         let mut base = slot_with_range("tags", "string");
-        base.multivalued = true;
+        base.multivalued = Some(true);
         parent.attributes.insert("tags".to_string(), base);
         schema.classes.insert("Parent".to_string(), parent);
 
@@ -3014,7 +3014,7 @@ classes:
             .insert("tags".to_string(), slot_with_range("tags", "Label"));
         let resolved = resolve_slots(&child, &schema);
         assert!(
-            resolved["tags"].multivalued,
+            resolved["tags"].multivalued == Some(true),
             "slot_usage that doesn't mention multivalued must preserve it"
         );
         assert_eq!(resolved["tags"].range.as_deref(), Some("Label"));
@@ -3286,8 +3286,8 @@ classes:
     fn slot_shape(range: Option<&str>, required: bool, multivalued: bool) -> SlotDefinition {
         let mut s = SlotDefinition::new("test");
         s.range = range.map(str::to_string);
-        s.required = required;
-        s.multivalued = multivalued;
+        s.required = required.then_some(true);
+        s.multivalued = multivalued.then_some(true);
         s
     }
 
@@ -3875,7 +3875,7 @@ classes:
         let mut def = ClassDefinition::new("Thing");
         let mut already_snake = SlotDefinition::new("label");
         already_snake.range = Some("string".to_string());
-        already_snake.required = true;
+        already_snake.required = Some(true);
         def.attributes.insert("label".to_string(), already_snake);
 
         let schema = SchemaDefinition::new("s");
@@ -3923,7 +3923,7 @@ classes:
         let mut def = ClassDefinition::new("Item");
         let mut slot = SlotDefinition::new("type");
         slot.range = Some("string".to_string());
-        slot.required = true;
+        slot.required = Some(true);
         def.attributes.insert("type".to_string(), slot);
 
         let schema = SchemaDefinition::new("s");
@@ -3963,7 +3963,7 @@ classes:
         let mut holder = ClassDefinition::new("Holder");
         let mut slot = SlotDefinition::new("noted");
         slot.range = Some("move".to_string());
-        slot.required = true;
+        slot.required = Some(true);
         holder.attributes.insert("noted".to_string(), slot);
         schema.classes.insert("Holder".to_string(), holder);
 
@@ -3987,7 +3987,7 @@ classes:
         let mut def = ClassDefinition::new("Action");
         let mut slot = SlotDefinition::new("move");
         slot.range = Some("string".to_string());
-        slot.required = true;
+        slot.required = Some(true);
         def.attributes.insert("move".to_string(), slot);
 
         let schema = SchemaDefinition::new("s");
@@ -4028,7 +4028,7 @@ classes:
         let mut def = ClassDefinition::new("Node");
         let mut slot = SlotDefinition::new("self");
         slot.range = Some("string".to_string());
-        slot.required = true;
+        slot.required = Some(true);
         def.attributes.insert("self".to_string(), slot);
 
         let schema = SchemaDefinition::new("s");
@@ -4509,7 +4509,7 @@ classes:
             &mut def,
             schema.classes.get_mut("PlacedItem").expect("class"),
         ] {
-            class.attributes.get_mut("status").expect("status").required = true;
+            class.attributes.get_mut("status").expect("status").required = Some(true);
         }
         let required = render_placed_item(&schema, &def);
         assert_eq!(
@@ -4616,7 +4616,7 @@ classes:
         );
 
         let (schema, mut def) = ifabsent_schema(Some("ItemStatus(shipped)"));
-        def.attributes.get_mut("status").unwrap().required = true;
+        def.attributes.get_mut("status").unwrap().required = Some(true);
         let out = render_placed_item(&schema, &def);
         assert!(
             ast::field_type(&out, "PlacedItem", "status") == Some(ast::ty("ItemStatus"))
@@ -4987,7 +4987,7 @@ classes:
             slot_with_range("", "Question"),
             slot_with_range("", "Annotation"),
         ];
-        slot.multivalued = true;
+        slot.multivalued = Some(true);
         def.attributes.insert("wasDerivedFrom".to_string(), slot);
 
         let mut schema = SchemaDefinition::new("s");
@@ -5027,7 +5027,7 @@ classes:
         let mut def = ClassDefinition::new(class_name);
         let mut slot = SlotDefinition::new("field");
         slot.range = Some(range.to_string());
-        slot.required = true;
+        slot.required = Some(true);
         def.attributes.insert("field".to_string(), slot);
         let mut schema = SchemaDefinition::new("s");
         schema.classes.insert(class_name.to_string(), def);
@@ -5069,7 +5069,7 @@ classes:
             let mut def = ClassDefinition::new(cls);
             let mut slot = SlotDefinition::new("field");
             slot.range = Some(range.to_string());
-            slot.required = true;
+            slot.required = Some(true);
             def.attributes.insert("field".to_string(), slot);
             schema.classes.insert(cls.to_string(), def);
         }
@@ -5091,7 +5091,7 @@ classes:
         let mut def = ClassDefinition::new("Node");
         let mut name = SlotDefinition::new("name");
         name.range = Some("string".to_string());
-        name.required = true;
+        name.required = Some(true);
         def.attributes.insert("name".to_string(), name);
         let mut parent = SlotDefinition::new("parent");
         parent.range = Some("Node".to_string());
@@ -5121,7 +5121,7 @@ classes:
         square.is_a = Some("Shape".to_string());
         let mut side = SlotDefinition::new("side");
         side.range = Some("integer".to_string());
-        side.required = true;
+        side.required = Some(true);
         square.attributes.insert("side".to_string(), side);
         schema.classes.insert("Square".to_string(), square);
 
@@ -5130,7 +5130,7 @@ classes:
         let mut unrelated = ClassDefinition::new("Unrelated");
         let mut value = SlotDefinition::new("value");
         value.range = Some("float".to_string());
-        value.required = true;
+        value.required = Some(true);
         unrelated.attributes.insert("value".to_string(), value);
         schema.classes.insert("Unrelated".to_string(), unrelated);
 
@@ -5156,7 +5156,7 @@ classes:
         square.is_a = Some("Shape".to_string());
         let mut side = SlotDefinition::new("side");
         side.range = Some("integer".to_string());
-        side.required = true;
+        side.required = Some(true);
         square.attributes.insert("side".to_string(), side);
         schema.classes.insert("Square".to_string(), square);
 
@@ -5164,7 +5164,7 @@ classes:
         circle.is_a = Some("Shape".to_string());
         let mut radius = SlotDefinition::new("radius");
         radius.range = Some("float".to_string());
-        radius.required = true;
+        radius.required = Some(true);
         circle.attributes.insert("radius".to_string(), radius);
         schema.classes.insert("Circle".to_string(), circle);
 
@@ -5183,11 +5183,11 @@ classes:
         let mut def = ClassDefinition::new("Item");
         let mut name = SlotDefinition::new("name");
         name.range = Some("string".to_string());
-        name.required = true;
+        name.required = Some(true);
         def.attributes.insert("name".to_string(), name);
         let mut count = SlotDefinition::new("count");
         count.range = Some("integer".to_string());
-        count.required = true;
+        count.required = Some(true);
         def.attributes.insert("count".to_string(), count);
 
         let mut schema = SchemaDefinition::new("s");
@@ -5225,7 +5225,7 @@ classes:
         let mut def = ClassDefinition::new("Measure");
         let mut value = SlotDefinition::new("value");
         value.range = Some("float".to_string());
-        value.required = true;
+        value.required = Some(true);
         def.attributes.insert("value".to_string(), value);
 
         let mut schema = SchemaDefinition::new("s");
@@ -5269,16 +5269,16 @@ classes:
         // takes the required single values and defaults the rest.
         type Shape = fn(&mut SlotDefinition);
         let shapes: [(&str, Shape); 8] = [
-            ("label", |s| s.required = true),
+            ("label", |s| s.required = Some(true)),
             ("id", |s| s.identifier = true),
             ("code", |s| s.key = true),
             ("at_least_one", |s| s.minimum_cardinality = Some(1)),
             ("maybe", |_| {}),
             ("waived", |s| {
-                s.required = true;
+                s.required = Some(true);
                 s.minimum_cardinality = Some(0);
             }),
-            ("many", |s| s.multivalued = true),
+            ("many", |s| s.multivalued = Some(true)),
             ("bounded", |s| {
                 s.minimum_cardinality = Some(2);
                 s.maximum_cardinality = Some(5);
@@ -5413,12 +5413,12 @@ classes:
         let mut def = ClassDefinition::new("Holder");
         let mut items = SlotDefinition::new("items");
         items.range = Some("string".to_string());
-        items.required = true;
-        items.multivalued = true;
+        items.required = Some(true);
+        items.multivalued = Some(true);
         def.attributes.insert("items".to_string(), items);
         let mut name = SlotDefinition::new("name");
         name.range = Some("string".to_string());
-        name.required = true;
+        name.required = Some(true);
         def.attributes.insert("name".to_string(), name);
 
         let mut schema = SchemaDefinition::new("s");
@@ -5614,12 +5614,12 @@ classes:
         let mut sample = ClassDefinition::new("Sample");
         let mut name = SlotDefinition::new("name");
         name.range = Some("string".to_string());
-        name.required = true;
+        name.required = Some(true);
         sample.attributes.insert("name".to_string(), name);
 
         let mut tags = SlotDefinition::new("tags");
         tags.range = Some("string".to_string());
-        tags.multivalued = true;
+        tags.multivalued = Some(true);
         sample.attributes.insert("tags".to_string(), tags);
 
         let mut color_ref = SlotDefinition::new("color");
@@ -5628,7 +5628,7 @@ classes:
 
         let mut when = SlotDefinition::new("createdAt");
         when.range = Some("datetime".to_string());
-        when.required = true;
+        when.required = Some(true);
         sample.attributes.insert("createdAt".to_string(), when);
 
         schema.classes.insert("Sample".to_string(), sample);

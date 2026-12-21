@@ -441,7 +441,7 @@ mod tests {
         // A required, patterned string.
         let mut code = SlotDefinition::new("code");
         code.range = Some("string".to_string());
-        code.required = true;
+        code.required = Some(true);
         code.pattern = Some("^[A-Z]+$".to_string());
         deployment.attributes.insert("code".to_string(), code);
         // A value-bounded float.
@@ -641,7 +641,7 @@ mod tests {
         let mut person = ClassDefinition::new("Person");
         person.class_uri = Some(format!("{SDO}Person"));
         let mut name = SlotDefinition::new("name");
-        name.required = true;
+        name.required = Some(true);
         person.attributes.insert("name".to_string(), name);
         schema.classes.insert("Person".to_string(), person);
         let store = render_to_store(&schema);
@@ -1069,10 +1069,10 @@ mod tests {
         slot("id", "string", |s| s.identifier = true);
         slot("name", "string", |_| {});
         slot("holder", "Holder", |_| {});
-        slot("notes", "string", |s| s.multivalued = true);
-        slot("holders", "Holder", |s| s.multivalued = true);
+        slot("notes", "string", |s| s.multivalued = Some(true));
+        slot("holders", "Holder", |s| s.multivalued = Some(true));
         slot("pair", "string", |s| {
-            s.multivalued = true;
+            s.multivalued = Some(true);
             s.maximum_cardinality = Some(2);
         });
         slot("none", "string", |s| s.maximum_cardinality = Some(0));
@@ -1157,7 +1157,7 @@ mod tests {
             ranges.iter().map(|r| branch(Some(r), |_| {})).collect()
         };
         let mut classes = union("classes", None, ranged(&["Crate", "Parcel"]));
-        classes.multivalued = true;
+        classes.multivalued = Some(true);
         let slots = [
             union(
                 "mixed",
@@ -1398,7 +1398,7 @@ mod tests {
         thing.class_uri = Some(format!("{EX}#Thing"));
         let mut tags = SlotDefinition::new("tags");
         tags.range = Some("string".to_string());
-        tags.required = true;
+        tags.required = Some(true);
         tags.minimum_cardinality = Some(2);
         thing.attributes.insert("tags".to_string(), tags);
         // An identifier or key is required whatever its bounds say.

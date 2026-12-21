@@ -3384,11 +3384,11 @@ mod tests {
         let mut def = ClassDefinition::new("Question");
         let mut label = SlotDefinition::new("label");
         label.range = Some("string".to_string());
-        label.required = true;
+        label.required = Some(true);
         def.attributes.insert("label".to_string(), label);
         let mut tags = SlotDefinition::new("tags");
         tags.range = Some("string".to_string());
-        tags.multivalued = true;
+        tags.multivalued = Some(true);
         def.attributes.insert("tags".to_string(), tags);
         schema.classes.insert("Question".to_string(), def);
 
@@ -3427,7 +3427,7 @@ mod tests {
         let mut child = ClassDefinition::new("Child");
         child.is_a = Some("Parent".to_string());
         let mut override_def = SlotDefinition::new("status");
-        override_def.required = true;
+        override_def.required = Some(true);
         child.slot_usage.insert("status".to_string(), override_def);
         schema.classes.insert("Child".to_string(), child);
 
@@ -4213,7 +4213,7 @@ mod tests {
         for (slot, range) in [("bottles", "Bottle"), ("racks", "Rack")] {
             let mut sd = SlotDefinition::new(slot);
             sd.range = Some(range.to_string());
-            sd.multivalued = true;
+            sd.multivalued = Some(true);
             container.attributes.insert(slot.to_string(), sd);
         }
         schema.classes.insert("Cellar".to_string(), container);
@@ -4294,7 +4294,7 @@ mod tests {
         for (slot, range) in [("bottles", "Bottle"), ("racks", "Rack")] {
             let mut sd = SlotDefinition::new(slot);
             sd.range = Some(range.to_string());
-            sd.multivalued = true;
+            sd.multivalued = Some(true);
             container.attributes.insert(slot.to_string(), sd);
         }
         schema.classes.insert("Cellar".to_string(), container);
@@ -5641,7 +5641,7 @@ mod tests {
         schema.classes.insert("Note".to_string(), note);
         let mut notes = SlotDefinition::new("notes");
         notes.range = Some("Note".to_string());
-        notes.multivalued = true;
+        notes.multivalued = Some(true);
         schema
             .classes
             .get_mut("Bottle")

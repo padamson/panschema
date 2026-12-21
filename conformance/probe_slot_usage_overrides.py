@@ -12,19 +12,29 @@ Each slot is declared once and restated in both directions:
 - `tags` declares `multivalued: true`; `Single`'s `slot_usage` states
   `multivalued: false`. `Base` makes the single-valued `codes` multivalued
   and `Child` states `multivalued: false` again.
+- `stated` declares `required: false` and `multivalued: false`; `Firm`'s
+  `slot_usage` states both `true`, so a nearer `true` meets a farther
+  stated `false`.
 
 The probe prints what `SchemaView.induced_slot` gives each class, then asks
-the validator about records with no `name` or `label`, and with two `tags`
-or two `codes` (the `Base` one carrying its required `label`). panschema's
-`resolve_effective_slots` (`panschema-model/src/linkml_resolve.rs`) and
-`verify` are checked against this.
+the validator about records with no `name`, `label`, or `stated`, and with
+two `tags`, `codes`, or `stated` (the `Base` one carrying its required
+`label`). Last it prints the count constraints `gen-shacl` puts on the
+`Base` and `Child` shapes. panschema's `resolve_effective_slots`
+(`panschema-model/src/linkml_resolve.rs`), `verify`, and SHACL writer are
+checked against this.
 """
 
 import sys
+import tempfile
+from pathlib import Path
 
 import linkml_runtime
+from linkml.generators.shaclgen import ShaclGenerator
 from linkml.validator import validate
 from linkml_runtime.utils.schemaview import SchemaView
+from rdflib import Graph, URIRef
+from rdflib.namespace import SH
 
 SCHEMA = """id: https://example.org/o
 name: o
@@ -41,6 +51,7 @@ slots:
   label: {}
   tags: {multivalued: true}
   codes: {}
+  stated: {required: false, multivalued: false}
   records: {range: Thing, multivalued: true, inlined_as_list: true}
 classes:
   Box:
@@ -80,6 +91,11 @@ classes:
     slot_usage:
       label: {required: false}
       codes: {multivalued: false}
+  Firm:
+    is_a: Thing
+    slots: [stated]
+    slot_usage:
+      stated: {required: true, multivalued: true}
 """
 
 INDUCED = (
@@ -91,6 +107,8 @@ INDUCED = (
     ("tags", "Single", "multivalued"),
     ("codes", "Base", "multivalued"),
     ("codes", "Child", "multivalued"),
+    ("stated", "Firm", "required"),
+    ("stated", "Firm", "multivalued"),
 )
 
 RECORDS = (
@@ -100,7 +118,11 @@ RECORDS = (
     ("Single with two tags", {"id": "s", "type": "Single", "tags": ["a", "b"]}),
     ("Base with two codes", {"id": "b", "type": "Base", "label": "L", "codes": ["a", "b"]}),
     ("Child with two codes", {"id": "c", "type": "Child", "codes": ["a", "b"]}),
+    ("Firm with no stated", {"id": "f", "type": "Firm"}),
+    ("Firm with two stated", {"id": "f", "type": "Firm", "stated": ["a", "b"]}),
 )
+
+SHAPES = (("Base", "label"), ("Child", "label"), ("Base", "codes"), ("Child", "codes"))
 
 
 def main() -> None:
@@ -112,6 +134,22 @@ def main() -> None:
         cls = record.pop("type")
         messages = [r.message for r in validate(record, SCHEMA, cls).results]
         print(f"validate {label:22s} -> {messages or 'valid'}")
+    with tempfile.TemporaryDirectory() as tmp:
+        schema = Path(tmp) / "schema.yaml"
+        schema.write_text(SCHEMA)
+        shapes = Graph().parse(data=ShaclGenerator(str(schema)).serialize(), format="turtle")
+    for cls, slot in SHAPES:
+        shape = URIRef(f"https://example.org/o/{cls}")
+        prop = next(
+            p
+            for p in shapes.objects(shape, SH.property)
+            if shapes.value(p, SH.path) == URIRef(f"https://example.org/o/{slot}")
+        )
+        counts = " ".join(
+            f"{name}={shapes.value(prop, term)}"
+            for name, term in (("minCount", SH.minCount), ("maxCount", SH.maxCount))
+        )
+        print(f"gen-shacl {cls:6s} {slot:5s} {counts}")
 
 
 if __name__ == "__main__":

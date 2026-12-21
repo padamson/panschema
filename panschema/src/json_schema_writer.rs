@@ -456,7 +456,7 @@ mod tests {
 
         let mut name = SlotDefinition::new("name");
         name.range = Some("string".to_string());
-        name.required = true;
+        name.required = Some(true);
         wine.attributes.insert("name".to_string(), name);
 
         let mut vintage = SlotDefinition::new("vintage");
@@ -465,7 +465,7 @@ mod tests {
 
         let mut tags = SlotDefinition::new("tags");
         tags.range = Some("string".to_string());
-        tags.multivalued = true;
+        tags.multivalued = Some(true);
         wine.attributes.insert("tags".to_string(), tags);
 
         schema.classes.insert("Wine".to_string(), wine);

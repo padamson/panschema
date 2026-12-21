@@ -1610,7 +1610,7 @@ mod tests {
         let mut item = ClassDefinition::new("Item");
         let mut xrefs = SlotDefinition::new("xrefs");
         xrefs.range = Some("string".to_string());
-        xrefs.multivalued = true;
+        xrefs.multivalued = Some(true);
         xrefs.pattern = Some("^x".to_string());
         item.attributes.insert("xrefs".to_string(), xrefs);
         item.rules.push(crate::linkml::ClassRule {
@@ -1763,7 +1763,7 @@ mod tests {
         let mut class = ClassDefinition::new("Offering");
         let mut name_slot = SlotDefinition::new("name");
         name_slot.range = Some("string".to_string());
-        name_slot.required = true;
+        name_slot.required = Some(true);
         class.attributes.insert("name".to_string(), name_slot);
         let schema = schema_with_class(class);
 
@@ -1784,7 +1784,6 @@ mod tests {
         let mut class = ClassDefinition::new("Offering");
         let mut desc_slot = SlotDefinition::new("description");
         desc_slot.range = Some("string".to_string());
-        desc_slot.required = false;
         class
             .attributes
             .insert("description".to_string(), desc_slot);
@@ -1806,7 +1805,6 @@ mod tests {
         let mut class = ClassDefinition::new("Offering");
         let mut code_slot = SlotDefinition::new("code");
         code_slot.range = Some("string".to_string());
-        code_slot.required = false;
         code_slot.minimum_cardinality = Some(1);
         class.attributes.insert("code".to_string(), code_slot);
         let schema = schema_with_class(class);
@@ -2333,7 +2331,7 @@ classes:
         let mut class = ClassDefinition::new("Deployment");
         let mut status_slot = SlotDefinition::new("status");
         status_slot.range = Some("DeploymentStatus".to_string());
-        status_slot.required = true;
+        status_slot.required = Some(true);
         class.attributes.insert("status".to_string(), status_slot);
         schema.classes.insert("Deployment".to_string(), class);
 
@@ -2365,7 +2363,6 @@ classes:
         let mut deployment = ClassDefinition::new("Deployment");
         let mut on_provider = SlotDefinition::new("on_provider");
         on_provider.range = Some("Provider".to_string());
-        on_provider.required = false;
         deployment
             .attributes
             .insert("on_provider".to_string(), on_provider);
@@ -2403,7 +2400,7 @@ classes:
         let mut deployment = ClassDefinition::new("Deployment");
         let mut deployment_of = SlotDefinition::new("deployment_of");
         deployment_of.range = Some("Application".to_string());
-        deployment_of.required = true;
+        deployment_of.required = Some(true);
         deployment
             .attributes
             .insert("deployment_of".to_string(), deployment_of);
@@ -2594,7 +2591,7 @@ classes:
         let mut class = ClassDefinition::new("Deployment");
         let mut tags = SlotDefinition::new("tags");
         tags.range = Some("string".to_string());
-        tags.multivalued = true;
+        tags.multivalued = Some(true);
         class.attributes.insert("tags".to_string(), tags);
         let mut bounded = SlotDefinition::new("bounded");
         bounded.range = Some("string".to_string());
@@ -2637,7 +2634,7 @@ classes:
                 .expect("expected column name in fixture");
             let mut slot = SlotDefinition::new(slot_name);
             slot.range = Some(range.to_string());
-            slot.multivalued = true;
+            slot.multivalued = Some(true);
             class.attributes.insert(slot_name.to_string(), slot);
             let schema = schema_with_class(class);
 
@@ -2659,8 +2656,8 @@ classes:
         let mut class = ClassDefinition::new("Deployment");
         let mut tags = SlotDefinition::new("tags");
         tags.range = Some("string".to_string());
-        tags.multivalued = true;
-        tags.required = true;
+        tags.multivalued = Some(true);
+        tags.required = Some(true);
         class.attributes.insert("tags".to_string(), tags);
         let schema = schema_with_class(class);
 
@@ -2681,7 +2678,7 @@ classes:
         let mut class = ClassDefinition::new("Sample");
         let mut codes = SlotDefinition::new("codes");
         codes.range = Some("string".to_string());
-        codes.multivalued = true;
+        codes.multivalued = Some(true);
         codes.pattern = Some("^[A-Z]+$".to_string());
         class.attributes.insert("codes".to_string(), codes);
         let mut counts = SlotDefinition::new("counts");
@@ -2780,7 +2777,7 @@ classes:
         let mut ids = SlotDefinition::new("ids");
         ids.range = Some("string".to_string());
         ids.identifier = true;
-        ids.multivalued = true;
+        ids.multivalued = Some(true);
         ids.pattern = Some("^m".to_string());
         class.attributes.insert("ids".to_string(), ids);
         let schema = schema_with_class(class);
@@ -2838,7 +2835,7 @@ classes:
         class.attributes.insert("value".to_string(), value);
         let mut codes = SlotDefinition::new("codes");
         codes.range = Some("string".to_string());
-        codes.multivalued = true;
+        codes.multivalued = Some(true);
         codes.pattern = Some("^[A-Z]+$".to_string());
         class.attributes.insert("codes".to_string(), codes);
         let schema = schema_with_class(class);
@@ -2864,12 +2861,12 @@ classes:
         let mut owner = ClassDefinition::new("Item");
         let mut xrefs = SlotDefinition::new("xrefs");
         xrefs.range = Some("uriorcurie".to_string());
-        xrefs.multivalued = true;
+        xrefs.multivalued = Some(true);
         xrefs.pattern = Some("^http".to_string());
         owner.attributes.insert("xrefs".to_string(), xrefs);
         let mut images = SlotDefinition::new("images");
         images.range = Some("Image".to_string());
-        images.multivalued = true;
+        images.multivalued = Some(true);
         owner.attributes.insert("images".to_string(), images);
         let mut schema = schema_with_class(owner);
         schema
@@ -2923,7 +2920,7 @@ classes:
         for (slot_name, range) in slots {
             let mut s = SlotDefinition::new(*slot_name);
             s.range = Some(range.to_string());
-            s.multivalued = true;
+            s.multivalued = Some(true);
             owner.attributes.insert(slot_name.to_string(), s);
         }
         let mut schema = schema_with_class(owner);
@@ -2966,7 +2963,7 @@ classes:
             .attributes
             .get_mut("images")
             .unwrap();
-        images.multivalued = false;
+        images.multivalued = Some(false);
         images.maximum_cardinality = Some(5);
         assert_eq!(
             PostgresWriter::new().render(&bounded),
@@ -3030,7 +3027,7 @@ classes:
     /// A multivalued slot onto `range` that owns its records when `owns`.
     fn collection(name: &str, range: &str, owns: bool) -> SlotDefinition {
         let mut slot = ranged(name, range);
-        slot.multivalued = true;
+        slot.multivalued = Some(true);
         slot.inlined_as_list = owns.then_some(true);
         slot
     }
@@ -3500,7 +3497,7 @@ classes:
         let mut deployment = ClassDefinition::new("Deployment");
         let mut status = SlotDefinition::new("status");
         status.range = Some("DeploymentStatus".to_string());
-        status.required = true;
+        status.required = Some(true);
         deployment.attributes.insert("status".to_string(), status);
         let mut on_provider = SlotDefinition::new("on_provider");
         on_provider.range = Some("Provider".to_string());
@@ -3534,7 +3531,7 @@ classes:
             }
             let mut held = SlotDefinition::new(collection);
             held.range = Some("Locale".to_string());
-            held.multivalued = true;
+            held.multivalued = Some(true);
             class.attributes.insert(collection.to_string(), held);
             schema.classes.insert(root.to_string(), class);
         }
@@ -3682,7 +3679,7 @@ classes:
             declare(&mut class);
             let mut codes = SlotDefinition::new("codes");
             codes.range = Some("string".to_string());
-            codes.multivalued = true;
+            codes.multivalued = Some(true);
             codes.pattern = Some("^[A-Z]+$".to_string());
             class.attributes.insert("codes".to_string(), codes);
             let schema = schema_with_class(class);
@@ -3953,7 +3950,7 @@ classes:
         class.attributes.insert("id".to_string(), id);
         let mut tags = SlotDefinition::new("tags");
         tags.range = Some("string".to_string());
-        tags.multivalued = true;
+        tags.multivalued = Some(true);
         class.attributes.insert("tags".to_string(), tags);
         let mut region = SlotDefinition::new("region");
         region.range = Some("string".to_string());
@@ -4014,7 +4011,7 @@ classes:
         class.attributes.insert("id".to_string(), id);
         let mut tags = SlotDefinition::new("tags");
         tags.range = Some("string".to_string());
-        tags.multivalued = true;
+        tags.multivalued = Some(true);
         class.attributes.insert("tags".to_string(), tags);
         let mut region = SlotDefinition::new("region");
         region.range = Some("string".to_string());
@@ -4086,7 +4083,7 @@ classes:
             class.attributes.insert("id".to_string(), id);
             let mut scores = SlotDefinition::new("scores");
             scores.range = Some("integer".to_string());
-            scores.multivalued = true;
+            scores.multivalued = Some(true);
             class.attributes.insert("scores".to_string(), scores);
             let mut region = SlotDefinition::new("region");
             region.range = Some("string".to_string());

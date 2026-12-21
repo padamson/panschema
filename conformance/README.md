@@ -88,9 +88,12 @@ uv run --project conformance conformance/probe_slot_usage_overrides.py
 The slot-usage overrides probe restates a slot's `ifabsent`, `required`,
 and `multivalued` in a class's `slot_usage`, each in both directions (a
 `false` over a `true`, a `true` over silence, and a subclass's `false` over
-its parent's `slot_usage` `true`), and prints what `induced_slot` gives each
-class and the validator's verdicts; it is the evidence that the nearest
-statement of each wins, a stated `false` included.
+its parent's `slot_usage` `true`, and a `true` over a slot's stated
+`false`), and prints what `induced_slot` gives each class, the validator's
+verdicts, and the count constraints `gen-shacl` writes on the parent's and
+the subclass's shapes; it is the evidence that the nearest statement of each
+wins, a stated `false` included, and that `gen-shacl`'s parent shape keeps the
+`sh:minCount` the subclass's `slot_usage` drops.
 
 ```bash
 uv run --project conformance conformance/probe_structural_nodes.py

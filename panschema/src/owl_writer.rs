@@ -1100,7 +1100,7 @@ classes:
         container.tree_root = true;
         let mut racks = SlotDefinition::new("bottles");
         racks.range = Some("Bottle".to_string());
-        racks.multivalued = true;
+        racks.multivalued = Some(true);
         container.attributes.insert("bottles".to_string(), racks);
         schema.classes.insert("Cellar".to_string(), container);
         let mut bottle = ClassDefinition::new("Bottle");

@@ -3156,7 +3156,7 @@ pub fn count_bound_declarations(
             {
                 continue;
             }
-            if def.multivalued {
+            if crate::linkml_resolve::effective_cardinality(def).multivalued {
                 defect(
                     slot,
                     format!("it is multivalued on `{class_name}`, so it holds no single bound"),
@@ -7442,7 +7442,7 @@ classes:
         root.attributes.insert("id".to_string(), id);
         let mut providers = crate::linkml::SlotDefinition::new("providers");
         providers.range = Some("Provider".to_string());
-        providers.multivalued = true;
+        providers.multivalued = Some(true);
         root.attributes.insert("providers".to_string(), providers);
         schema.classes.insert("Enterprise".to_string(), root);
 
@@ -7530,7 +7530,7 @@ classes:
         root.attributes.insert("id".to_string(), id.clone());
         let mut anchors = crate::linkml::SlotDefinition::new("anchors");
         anchors.range = Some("DomainRecord".to_string());
-        anchors.multivalued = true;
+        anchors.multivalued = Some(true);
         root.attributes.insert("anchors".to_string(), anchors);
         schema.classes.insert("Bench".to_string(), root);
         let mut record = crate::linkml::ClassDefinition::new("DomainRecord");
@@ -7684,7 +7684,7 @@ classes:
         for (name, range) in [("items", "Item"), ("links", "Link")] {
             let mut slot = crate::linkml::SlotDefinition::new(name);
             slot.range = Some(range.to_string());
-            slot.multivalued = true;
+            slot.multivalued = Some(true);
             root.attributes.insert(name.to_string(), slot);
         }
         schema.classes.insert("Root".to_string(), root);
@@ -8814,7 +8814,8 @@ classes:
         let schema = parse(
             "id: https://example.org/t\nname: t\nclasses:\n  Vessel:\n    tree_root: true\n    \
              slots: [rootcap, boxes]\n  Box:\n    slots: [id, capacity, items, bare, loose, \
-             partial, typed, selfish, ghostly, worded, many, size, rangeless]\n    slot_usage:\n      \
+             partial, typed, selfish, ghostly, worded, many, size, rangeless, capped, narrowed]\n    \
+             slot_usage:\n      narrowed: {multivalued: false}\n      \
              size: {range: integer, annotations: {bounds_count_of: {value: {counted_slot: \
              items}}}}\n  Label:\n    slots: [size]\nslots:\n  id: {identifier: true}\n  \
              boxes: {range: Box, multivalued: true, inlined_as_list: true}\n  items: {range: \
@@ -8831,6 +8832,9 @@ classes:
              {value: {counted_slot: items}}}}\n  orphan: {range: integer, annotations: \
              {bounds_count_of: {value: {counted_slot: items}}}}\n  many: {range: integer, \
              multivalued: true, annotations: {bounds_count_of: {value: {counted_slot: items}}}}\n  \
+             capped: {range: integer, maximum_cardinality: 3, annotations: {bounds_count_of: \
+             {value: {counted_slot: items}}}}\n  narrowed: {range: integer, multivalued: true, \
+             annotations: {bounds_count_of: {value: {counted_slot: items}}}}\n  \
              size: {range: string}\n  rangeless: {annotations: {bounds_count_of: {value: \
              {counted_slot: items}}}}\n",
         );
@@ -8852,6 +8856,7 @@ classes:
             ("orphan", "no class carries"),
             ("rootcap", "tree_root"),
             ("many", "multivalued"),
+            ("capped", "multivalued"),
         ] {
             assert!(
                 has(slot, needle),
@@ -8861,9 +8866,10 @@ classes:
         assert!(
             !issues
                 .iter()
-                .any(|i| i.slot == "capacity" || i.slot == "size"),
-            "a well-formed declaration has no defects, and one in a class's `slot_usage` is not \
-             judged by another class carrying the slot: {issues:?}"
+                .any(|i| ["capacity", "size", "narrowed"].contains(&i.slot.as_str())),
+            "a well-formed declaration has no defects, one in a class's `slot_usage` is not \
+             judged by another class carrying the slot, and a slot its class's `slot_usage` \
+             makes single-valued holds a bound: {issues:?}"
         );
         assert_eq!(
             count_bound_declaration_issues(&shelf_schema()),
@@ -10178,7 +10184,7 @@ classes:
         let mut audit = crate::linkml::ClassDefinition::new("Audit");
         let mut marked = crate::linkml::SlotDefinition::new("unconnected");
         marked.range = Some("uri".to_string());
-        marked.multivalued = true;
+        marked.multivalued = Some(true);
         marked
             .annotations
             .insert_raw("asserts_absence", serde_norway::Value::Null);
@@ -10343,13 +10349,13 @@ classes:
         bench.attributes.insert("via".to_string(), via);
         let mut unconnected = crate::linkml::SlotDefinition::new("unconnected");
         unconnected.range = Some("DomainRecord".to_string());
-        unconnected.multivalued = true;
+        unconnected.multivalued = Some(true);
         bench
             .attributes
             .insert("unconnected".to_string(), unconnected);
         let mut unconnected_iris = crate::linkml::SlotDefinition::new("unconnected_iris");
         unconnected_iris.range = Some("uri".to_string());
-        unconnected_iris.multivalued = true;
+        unconnected_iris.multivalued = Some(true);
         bench
             .attributes
             .insert("unconnected_iris".to_string(), unconnected_iris);
@@ -10524,7 +10530,7 @@ classes:
             .insert("Pairing".to_string(), pairing);
         let mut pairings = crate::linkml::SlotDefinition::new("pairings");
         pairings.range = Some("Pairing".to_string());
-        pairings.multivalued = true;
+        pairings.multivalued = Some(true);
         sibling_schema
             .classes
             .get_mut("Root")
@@ -11832,7 +11838,7 @@ classes:
             .get_mut("Bench")
             .and_then(|bench| bench.attributes.get_mut("via"))
             .expect("via")
-            .multivalued = true;
+            .multivalued = Some(true);
         let found = unverified_absences(
             &several,
             &scoped_set(
@@ -12034,7 +12040,7 @@ classes:
         let root = sibling_schema.classes.get_mut("Root").unwrap();
         let mut subroots = crate::linkml::SlotDefinition::new("subroots");
         subroots.range = Some("Root".to_string());
-        subroots.multivalued = true;
+        subroots.multivalued = Some(true);
         root.attributes.insert("subroots".to_string(), subroots);
         for end in ["partner_a", "partner_b"] {
             let mut slot = crate::linkml::SlotDefinition::new(end);
@@ -12160,13 +12166,13 @@ classes:
         shelf.attributes.insert("id".to_string(), id);
         let mut held = crate::linkml::SlotDefinition::new("held");
         held.range = Some("Item".to_string());
-        held.multivalued = true;
+        held.multivalued = Some(true);
         shelf.attributes.insert("held".to_string(), held);
         schema.classes.insert("Shelf".to_string(), shelf);
         let root = schema.classes.get_mut("Root").unwrap();
         let mut shelves = crate::linkml::SlotDefinition::new("shelves");
         shelves.range = Some("Shelf".to_string());
-        shelves.multivalued = true;
+        shelves.multivalued = Some(true);
         root.attributes.insert("shelves".to_string(), shelves);
         schema
     }
@@ -12233,7 +12239,7 @@ classes:
         let mut sibling_schema = linked_sibling_schema();
         let mut cites = crate::linkml::SlotDefinition::new("cites");
         cites.range = Some("Item".to_string());
-        cites.multivalued = true;
+        cites.multivalued = Some(true);
         sibling_schema
             .classes
             .get_mut("Link")
@@ -12273,7 +12279,7 @@ classes:
         query.attributes.insert("id".to_string(), id);
         let mut anchors = crate::linkml::SlotDefinition::new("anchors");
         anchors.range = Some("DomainRecord".to_string());
-        anchors.multivalued = true;
+        anchors.multivalued = Some(true);
         query.attributes.insert("anchors".to_string(), anchors);
         let mut via = crate::linkml::SlotDefinition::new("via");
         via.range = Some("uri".to_string());
@@ -12282,7 +12288,7 @@ classes:
         let bench = schema.classes.get_mut("Bench").unwrap();
         let mut queries = crate::linkml::SlotDefinition::new("queries");
         queries.range = Some("Query".to_string());
-        queries.multivalued = true;
+        queries.multivalued = Some(true);
         bench.attributes.insert("queries".to_string(), queries);
         schema
     }
@@ -12406,7 +12412,7 @@ classes:
         root.attributes.insert("id".to_string(), id);
         let mut deployments = crate::linkml::SlotDefinition::new("deployments");
         deployments.range = Some("Deployment".to_string());
-        deployments.multivalued = true;
+        deployments.multivalued = Some(true);
         root.attributes
             .insert("deployments".to_string(), deployments);
         schema.classes.insert("Enterprise".to_string(), root);

@@ -297,7 +297,7 @@ mod tests {
             Some("The person's full name".to_string())
         );
         assert_eq!(name_attr.range, Some("string".to_string()));
-        assert!(name_attr.required);
+        assert!(name_attr.required == Some(true));
     }
 
     #[test]

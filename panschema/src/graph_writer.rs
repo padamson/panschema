@@ -1474,7 +1474,7 @@ mod tests {
         container.tree_root = true;
         let mut bottles = SlotDefinition::new("bottles");
         bottles.range = Some("Bottle".to_string());
-        bottles.multivalued = true;
+        bottles.multivalued = Some(true);
         container.attributes.insert("bottles".to_string(), bottles);
         schema.classes.insert("Cellar".to_string(), container);
         let mut bottle = ClassDefinition::new("Bottle");
@@ -1532,7 +1532,7 @@ mod tests {
         root.tree_root = true;
         let mut deployments = SlotDefinition::new("deployments");
         deployments.range = Some("Deployment".to_string());
-        deployments.multivalued = true;
+        deployments.multivalued = Some(true);
         root.attributes
             .insert("deployments".to_string(), deployments);
         schema.classes.insert("Root".to_string(), root);
@@ -1615,7 +1615,7 @@ mod tests {
         for (name, range) in [("states", "State"), ("claims", "Claim")] {
             let mut s = SlotDefinition::new(name);
             s.range = Some(range.to_string());
-            s.multivalued = true;
+            s.multivalued = Some(true);
             root.attributes.insert(name.to_string(), s);
         }
         schema.classes.insert("Root".to_string(), root);
@@ -1664,7 +1664,7 @@ mod tests {
         container.tree_root = true;
         let mut bottles = SlotDefinition::new("bottles");
         bottles.range = Some("Bottle".to_string());
-        bottles.multivalued = true;
+        bottles.multivalued = Some(true);
         container.attributes.insert("bottles".to_string(), bottles);
         schema.classes.insert("Cellar".to_string(), container);
         let mut bottle = ClassDefinition::new("Bottle");
@@ -1700,7 +1700,7 @@ mod tests {
         for (slot, range) in [("wines", "Wine"), ("racks", "Rack")] {
             let mut sd = crate::linkml::SlotDefinition::new(slot);
             sd.range = Some(range.to_string());
-            sd.multivalued = true;
+            sd.multivalued = Some(true);
             container.attributes.insert(slot.to_string(), sd);
         }
         schema.classes.insert("Cellar".to_string(), container);
@@ -1753,7 +1753,7 @@ mod tests {
         schema.classes.insert("Tasting".to_string(), tasting);
         let mut tastings = crate::linkml::SlotDefinition::new("tastings");
         tastings.range = Some("Tasting".to_string());
-        tastings.multivalued = true;
+        tastings.multivalued = Some(true);
         schema
             .classes
             .get_mut("Wine")
@@ -2923,7 +2923,7 @@ mod tests {
         let mut members = SlotDefinition::new("members");
         members.minimum_cardinality = Some(0);
         members.maximum_cardinality = Some(5);
-        members.required = true; // bounds win: min 0 → not required
+        members.required = Some(true); // bounds win: min 0 → not required
         schema.slots.insert("members".into(), members);
 
         let graph = GraphWriter::new().schema_to_graph(&schema);
@@ -3095,7 +3095,7 @@ mod tests {
         let mut tightened = ClassDefinition::new("Tightened");
         tightened.is_a = Some("Act".to_string());
         let mut req_only = SlotDefinition::new("hasInput");
-        req_only.required = true;
+        req_only.required = Some(true);
         tightened
             .slot_usage
             .insert("hasInput".to_string(), req_only);
@@ -3275,8 +3275,8 @@ mod tests {
         let mut owners = SlotDefinition::new("owners");
         owners.domain = Some("Animal".into());
         owners.range = Some("Person".into());
-        owners.required = true;
-        owners.multivalued = true;
+        owners.required = Some(true);
+        owners.multivalued = Some(true);
         schema.slots.insert("owners".to_string(), owners);
 
         let writer = GraphWriter::new();

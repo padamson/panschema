@@ -869,12 +869,17 @@ pub struct SlotDefinition {
     /// unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ifabsent: Option<String>,
-    /// Whether this slot must be present
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub required: bool,
-    /// Whether this slot can hold multiple values
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub multivalued: bool,
+    /// Whether this slot must be present: `Some` as stated, `None` when the
+    /// definition says nothing. A stated `false` is a value, so a nearer
+    /// `slot_usage` saying `required: false` overrides a farther `true`.
+    /// [`effective_cardinality`](crate::linkml_resolve::effective_cardinality)
+    /// reconciles it with the bounds and the identifier flags.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+    /// Whether this slot can hold multiple values, stated or not, as for
+    /// [`required`](Self::required).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multivalued: Option<bool>,
     /// LinkML `designates_type`: this slot's authored value names the
     /// record's class (by name, IRI, or CURIE), taking precedence over
     /// any key-based inference when a union range must choose a member.
@@ -925,9 +930,8 @@ pub struct SlotDefinition {
     /// value of this slot is also a value of the parent. Projects as
     /// `rdfs:subPropertyOf` in RDF output. The parent's unset option- and
     /// list-valued metaslots are inherited at load time
-    /// ([`crate::linkml_resolve::resolve_slot_inheritance`]); boolean
-    /// metaslots are not, since the IR cannot distinguish a stated
-    /// `false` from silence.
+    /// ([`crate::linkml_resolve::resolve_slot_inheritance`]); `required`,
+    /// `multivalued`, and the boolean metaslots are not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_a: Option<String>,
     /// OWL object-property characteristics. Each, when set, maps to an
@@ -999,8 +1003,8 @@ impl SlotDefinition {
             range: None,
             domain: None,
             ifabsent: None,
-            required: false,
-            multivalued: false,
+            required: None,
+            multivalued: None,
             designates_type: false,
             minimum_cardinality: None,
             maximum_cardinality: None,
@@ -1351,30 +1355,40 @@ subclass_of: cco:ont00000958
 
     #[test]
     fn is_false_serde_helper_skips_default_bools() {
-        // `is_false` powers `#[serde(skip_serializing_if = "is_false")]`
-        // on `required`, `multivalued`, `r#abstract`, etc. If it stops
-        // returning `true` for `false`, those fields leak into every
-        // serialized output as `field: false` — bloating manifests and
-        // breaking round-trip equality with hand-written LinkML.
         let mut slot = SlotDefinition::new("name");
-        slot.range = Some("string".to_string());
-        // `required` defaults to false and stays false.
         let yaml = serde_norway::to_string(&slot).unwrap();
         assert!(
-            !yaml.contains("required:"),
-            "default-false `required` should be skipped; got:\n{yaml}"
+            !yaml.contains("identifier:"),
+            "default-false `identifier` should be skipped; got:\n{yaml}"
         );
-        assert!(
-            !yaml.contains("multivalued:"),
-            "default-false `multivalued` should be skipped; got:\n{yaml}"
-        );
-
-        // Sanity-check the inverse: a true bool DOES serialize.
-        slot.required = true;
+        slot.identifier = true;
         let yaml = serde_norway::to_string(&slot).unwrap();
         assert!(
-            yaml.contains("required: true"),
+            yaml.contains("identifier: true"),
             "true bools must serialize; got:\n{yaml}"
+        );
+    }
+
+    #[test]
+    fn required_and_multivalued_keep_a_stated_false_apart_from_silence() {
+        let flags = |yaml: &str| {
+            let slot: SlotDefinition = serde_norway::from_str(yaml).unwrap();
+            let again: SlotDefinition =
+                serde_norway::from_str(&serde_norway::to_string(&slot).unwrap()).unwrap();
+            [
+                (slot.required, slot.multivalued),
+                (again.required, again.multivalued),
+            ]
+        };
+        assert_eq!(
+            flags("name: tags\nrequired: false\nmultivalued: false\n"),
+            [(Some(false), Some(false)); 2],
+            "a stated false is read, and survives a round trip"
+        );
+        assert_eq!(
+            flags("name: tags\n"),
+            [(None, None); 2],
+            "silence is read as silence, and stays silent"
         );
     }
 
@@ -1940,30 +1954,33 @@ unique_keys:
         let slot = SlotDefinition::new("name");
         assert_eq!(slot.name, "name");
         assert!(slot.range.is_none());
-        assert!(!slot.required);
-        assert!(!slot.multivalued);
+        assert_eq!(
+            (slot.required, slot.multivalued),
+            (None, None),
+            "a new slot states neither, so a `slot_usage` built from it overrides nothing"
+        );
     }
 
     #[test]
     fn slot_definition_with_range_and_constraints() {
         let mut slot = SlotDefinition::new("age");
         slot.range = Some("integer".to_string());
-        slot.required = true;
+        slot.required = Some(true);
         slot.description = Some("The age in years".to_string());
 
         assert_eq!(slot.range, Some("integer".to_string()));
-        assert!(slot.required);
+        assert!(slot.required == Some(true));
         assert_eq!(slot.display_label(), "age");
     }
 
     #[test]
     fn slot_definition_with_cardinality() {
         let mut slot = SlotDefinition::new("friends");
-        slot.multivalued = true;
+        slot.multivalued = Some(true);
         slot.minimum_cardinality = Some(0);
         slot.maximum_cardinality = Some(10);
 
-        assert!(slot.multivalued);
+        assert!(slot.multivalued == Some(true));
         assert_eq!(slot.minimum_cardinality, Some(0));
         assert_eq!(slot.maximum_cardinality, Some(10));
     }
@@ -2436,7 +2453,7 @@ ifabsent: ItemStatus(planned)
 
         let mut name_slot = SlotDefinition::new("name");
         name_slot.range = Some("string".to_string());
-        name_slot.required = true;
+        name_slot.required = Some(true);
         schema.slots.insert("name".to_string(), name_slot);
 
         // Serialize

@@ -116,7 +116,7 @@ fn temporal_schema() -> SchemaDefinition {
     for (slot_name, range) in [("id", "string"), ("at", "datetime"), ("day", "date")] {
         let mut slot = SlotDefinition::new(slot_name);
         slot.range = Some(range.to_string());
-        slot.required = true;
+        slot.required = Some(true);
         if slot_name == "id" {
             slot.identifier = true;
         }
