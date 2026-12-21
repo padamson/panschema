@@ -39,8 +39,12 @@ emitting something that parses and is wrong.
 
 ## Measuring LinkML: the conformance probes
 
-`conformance/` is a uv project pinning `linkml` and `linkml-runtime`. It is
-a development tool: no test depends on it and CI does not run it.
+`conformance/` is a uv project pinning `linkml` and `linkml-runtime`. No
+crate's test depends on it, but CI checks every probe against
+`conformance/snapshots/`: the required check "Probes match their
+snapshots" on every PR and on a push to `main` that touches
+`conformance/`, and a weekly run against the latest LinkML release and
+LinkML `main` (`.github/workflows/upstream-linkml-check.yml`).
 
     uv run --project conformance conformance/probe_<topic>.py
 
@@ -54,6 +58,30 @@ a development tool: no test depends on it and CI does not run it.
 - Ask the validator too: `linkml-validate -s schema.yaml -C <Class>
   data.yaml` says what LinkML accepts, which is what `verify --data` should
   accept.
+- Re-record in the same commit. A new or changed probe, or a pin move
+  that changes a verdict, rewrites its snapshot:
+  `uv run --project conformance conformance/snapshot.py` records every
+  probe (there is no one-probe option, and several fetch from
+  `w3id.org`), and `... snapshot.py --check` exits 1 on a diff and 2 when
+  it cannot run. Without the re-record the required check fails the PR.
+- Make a probe deterministic. It prints the same thing every run: sort
+  any generator output whose order varies (`gen-sqlddl`'s `CREATE INDEX`
+  runs, set iteration), print version headers to stderr, and find a
+  generator with `shutil.which(tool, path=str(Path(sys.executable).parent))`
+  rather than by bare name. A probe's `CASES` is a dict, so two cases
+  with one name keep only the last; give each a distinct name.
+- Measure LinkML `main` before deciding a divergence. A verdict at the
+  pin can be a bug LinkML has already fixed: on 2026-12-20 the pinned
+  1.12.1 read every branch of an inlined union as a reference, and `main`
+  reads it by its declaration (`89009f7` was amended before push). Run
+  the probe against `main` the way the weekly check installs it (LinkML
+  is a monorepo, so a plain `git+` URL fails to build):
+
+      R="git+https://github.com/linkml/linkml@<sha>"
+      uv run --isolated --no-project \
+        --with "linkml-runtime @ $R#subdirectory=packages/linkml_runtime" \
+        --with "linkml @ $R#subdirectory=packages/linkml" \
+        python conformance/probe_<topic>.py
 
 ## What each writer has decided
 
@@ -187,7 +215,7 @@ A release is a version bump on `main` followed by a tag push.
    refresh `Cargo.lock`, and update the install tag in `README.md`.
 2. Date the CHANGELOG's `[Unreleased]` section and add its compare link,
    mark the ROADMAP rows shipped, and update the status line in
-   `CLAUDE.md`. `6e032c7` (v0.6.0) is a worked example.
+   `AGENTS.md`. `6e032c7` (v0.6.0) is a worked example.
 3. Once that commit's CI is green, push the tag `vX.Y.Z`. `release.yml`
    checks the tag against the crate versions, runs `cargo semver-checks`,
    builds the binaries, publishes both crates, and creates the GitHub
