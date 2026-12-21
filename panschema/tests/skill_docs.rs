@@ -286,7 +286,7 @@ fn every_subcommand_is_documented() {
     let root = repo_root();
     let mut stale = Vec::new();
     let mut stack = vec![root.join("docs"), root.join("skills")];
-    let mut files: Vec<PathBuf> = ["README.md", "WHY.md", "CLAUDE.md"]
+    let mut files: Vec<PathBuf> = ["README.md", "WHY.md", "AGENTS.md", "CLAUDE.md"]
         .iter()
         .map(|f| root.join(f))
         .collect();
