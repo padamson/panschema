@@ -93,9 +93,15 @@ jobs:
           esac
         done < "$RUNNER_TEMP/crates"
 
+  # cargo deny and cargo vet on the tagged commit, at the pin security.yml
+  # uses; nothing builds or publishes unless they pass.
+  supply-chain-gates:
+    name: Supply-chain gates
+    uses: padamson/rust-ci-workflows/.github/workflows/supply-chain.yml@89ca2bda276c0afac57ae84c5354eb3e981c95e8 # v0.5.0
+
   build:
     name: Build ${{ matrix.target }}
-    needs: [test, semver-checks]
+    needs: [test, semver-checks, supply-chain-gates]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
