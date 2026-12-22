@@ -546,7 +546,7 @@ Run it against LinkML's `main` (at 2026-11-25, `eff06809d4`) to see
 what the next release changes:
 
 ```bash
-uv run --no-project --python 3.12 \
+uv run --no-project --python 3.13 \
   --with "linkml-runtime @ git+https://github.com/linkml/linkml@main#subdirectory=packages/linkml_runtime" \
   --with "linkml @ git+https://github.com/linkml/linkml@main#subdirectory=packages/linkml" \
   python conformance/probe_metamodel_extension.py

@@ -266,12 +266,12 @@ a type in a schema of its own
     linkml.validator takes: 7, 0.5
     gen-json-schema value: {"type": ["number", "null"]}
     gen-pydantic value: Optional[decimal]
-    linkml-convert: ImportError: cannot import name 'decimal' from 'linkml_runtime.utils.metamodelcore'. Did you mean: 'Decimal'?
+    linkml-convert: ImportError: cannot import name 'decimal' from 'linkml_runtime.utils.metamodelcore'
   Day {uri: ex:Day, base: xsddate}
     linkml.validator takes: "2024-01-01"
     gen-json-schema value: {"format": "date", "type": ["string", "null"]}
     gen-pydantic value: Optional[xsddate]
-    linkml-convert: ImportError: cannot import name 'xsddate' from 'linkml_runtime.utils.metamodelcore'. Did you mean: 'XSDDate'?
+    linkml-convert: ImportError: cannot import name 'xsddate' from 'linkml_runtime.utils.metamodelcore'
   Ident {uri: ex:Ident, base: Identifier}
     linkml.validator takes: "abc", "2024-01-01"
     gen-json-schema value: {"type": ["string", "null"]}
