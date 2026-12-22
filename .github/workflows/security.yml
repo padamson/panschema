@@ -1,5 +1,8 @@
 name: Security & Quality
 
+# Shared gates live in padamson/rust-ci-workflows. Each called check reports as
+# `<job id here> / <job name there>`, which the `main` ruleset requires.
+
 on:
   push:
     branches: [main]
@@ -17,12 +20,43 @@ permissions:
   contents: read
 
 jobs:
-  deny:
-    name: License & Dependency Check
+  supply-chain:
+    uses: padamson/rust-ci-workflows/.github/workflows/supply-chain.yml@89ca2bda276c0afac57ae84c5354eb3e981c95e8 # v0.5.0
+
+  # html_writer.rs embeds the viz bundle via include_str!/include_bytes!; empty
+  # placeholders satisfy rustdoc without a wasm-pack build.
+  semver-preview:
+    uses: padamson/rust-ci-workflows/.github/workflows/semver-preview.yml@89ca2bda276c0afac57ae84c5354eb3e981c95e8 # v0.5.0
+    with:
+      setup: |
+        mkdir -p panschema-viz/pkg
+        touch panschema-viz/pkg/panschema_viz.js panschema-viz/pkg/panschema_viz_bg.wasm
+
+  # Full-codebase mutation testing runs on manual `workflow_dispatch` only
+  # (split into 8 shards so each shard finishes well under CI's timeout).
+  # `.cargo/mutants.toml` runs `--lib` only, so empty wasm stubs satisfy
+  # html_writer.rs's includes and PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 skips the
+  # dev-dependency browser driver download. `--test-workspace=true` lets
+  # panschema's writer tests kill panschema-model mutants too.
+  mutation:
+    if: github.event_name != 'schedule'
+    uses: padamson/rust-ci-workflows/.github/workflows/mutation.yml@89ca2bda276c0afac57ae84c5354eb3e981c95e8 # v0.5.0
+    with:
+      shards: 8
+      mutants-args: --test-workspace=true
+      setup: |
+        mkdir -p panschema-viz/pkg
+        touch panschema-viz/pkg/panschema_viz.js panschema-viz/pkg/panschema_viz_bg.wasm
+        echo "PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1" >> "$GITHUB_ENV"
+
+  model-crate-deps:
+    name: Model Crate Dependencies
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -35,196 +69,5 @@ jobs:
           tool: cargo-deny
           fallback: none
 
-      # --locked, or a stale Cargo.lock is re-resolved before the advisory step reads it.
-      - name: Run cargo deny
-        run: cargo deny --locked check bans licenses sources
-
-      - name: Check advisories in every lockfile
-        uses: padamson/cargo-lockpatrol@e791845e4a03af540c2348755c3695041cdd54fd # v0.2.0
-
       - name: The model crate reaches no format, template, CLI, or async library
         run: cargo deny --locked --config deny-model.toml check bans
-
-  supply-chain:
-    name: Supply Chain Review
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-
-      - name: Install cargo-vet
-        run: cargo install cargo-vet --locked
-
-      - name: Run cargo vet
-        run: |
-          if [ -f supply-chain/audits.toml ]; then
-            cargo vet
-          else
-            echo "supply-chain/ not initialized; skipping. Run 'cargo vet init' to enable."
-          fi
-
-  mutation-testing:
-    name: Mutation Testing (full)
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
-    # Full-codebase mutation testing — only runs on manual
-    # `workflow_dispatch`. Per-push verification is handled by
-    # `mutation-testing-diff` below, which scopes to just the lines a
-    # push or PR touched. The full run grows linearly with codebase
-    # size (panschema is already 4800+ mutants, 13+ hours) and
-    # eventually exceeds CI's per-job timeout, so we keep it as a
-    # manual escape hatch rather than a scheduled cron.
-    if: github.event_name == 'workflow_dispatch'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-
-      - name: Name the runner image
-        id: image
-        uses: ./.github/actions/runner-image
-
-      - name: Cache Cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ steps.image.outputs.os }}-cargo-mutants-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ steps.image.outputs.os }}-cargo-mutants-
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
-        with:
-          tool: cargo-nextest
-          fallback: none
-
-      # Prebuilt binary via taiki-e/install-action. `cargo install
-      # cargo-mutants` fails after a cache hit (cargo refuses to
-      # overwrite the existing `~/.cargo/bin/cargo-mutants` without
-      # --force); the action handles the already-installed case and is
-      # much faster than building from source.
-      - name: Install cargo-mutants
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
-        with:
-          tool: cargo-mutants
-          fallback: none
-
-      # `.cargo/mutants.toml` passes `--lib` to both the build and run
-      # phases, so mutation testing never compiles or runs the
-      # integration/e2e test binaries — no wasm bundle or browser needed
-      # here. html_writer.rs embeds the pkg artifacts via
-      # include_str!/include_bytes!, and empty placeholders satisfy those
-      # for a lib-only build (the wasm bytes are never executed).
-      #
-      # playwright-rs is still compiled as a dev-dependency, and its build
-      # script downloads a browser driver into every fresh target dir —
-      # one per cargo-mutants copy, outside the `target/` cache above.
-      # Nothing here launches a browser, so the download is skipped.
-      - name: Stub wasm bundle for lib-only build
-        run: |
-          mkdir -p panschema-viz/pkg
-          touch panschema-viz/pkg/panschema_viz.js panschema-viz/pkg/panschema_viz_bg.wasm
-
-      # Every workspace crate's unit tests judge every mutant: a model-crate
-      # mutant is killed by panschema's writer tests as often as by its own.
-      - name: Run mutation testing (unit tests only, whole workspace)
-        run: cargo mutants --test-workspace=true
-        env:
-          PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
-
-      - name: Upload mutation report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: mutation-report
-          path: mutants.out/
-
-  mutation-testing-diff:
-    name: Mutation Testing (diff)
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    # Fast per-push variant of the mutation-testing job: scope to the
-    # lines touched in this push or pull request via `cargo mutants
-    # --in-diff`. Typical runtime is seconds-to-minutes rather than the
-    # full-codebase job's tens of minutes.
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          # Need history beyond HEAD so `git diff` can reach the base
-          # commit (push: `before` SHA; PR: merge base of base ref).
-          fetch-depth: 0
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-
-      - name: Name the runner image
-        id: image
-        uses: ./.github/actions/runner-image
-
-      - name: Cache Cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ steps.image.outputs.os }}-cargo-mutants-diff-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ steps.image.outputs.os }}-cargo-mutants-diff-
-            ${{ steps.image.outputs.os }}-cargo-mutants-
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
-        with:
-          tool: cargo-nextest
-          fallback: none
-
-      # Prebuilt binary via taiki-e/install-action. `cargo install
-      # cargo-mutants` fails after a cache hit (cargo refuses to
-      # overwrite the existing `~/.cargo/bin/cargo-mutants` without
-      # --force); the action handles the already-installed case and is
-      # much faster than building from source.
-      - name: Install cargo-mutants
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
-        with:
-          tool: cargo-mutants
-          fallback: none
-
-      # `.cargo/mutants.toml` passes `--lib` to both the build and run
-      # phases, so the baseline and every mutant compile and run only
-      # the lib test target — no e2e binary, so no wasm bundle, Node,
-      # or Playwright setup here. mutants.sh stubs the pkg/ files
-      # html_writer.rs embeds via include_str!/include_bytes!, which
-      # satisfies a lib-only build (the wasm bytes are never executed).
-
-      - name: Compute diff base
-        id: base
-        uses: ./.github/actions/diff-base
-
-      - name: Run mutation testing on diff
-        run: ./scripts/mutants.sh ${{ steps.base.outputs.ref }}
-
-      - name: Upload mutation report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: mutation-report-diff
-          path: mutants.out/
