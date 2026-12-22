@@ -1053,28 +1053,30 @@ fn render_class<W: Write>(
         let rust_field = raw_if_keyword(&snake);
         let ifabsent_default = field_default(slot, ctx);
 
-        // An `ifabsent` that's set but doesn't resolve to a known default
-        // falls back to the normal rendering — `Option<T>`, or a bare `T`
-        // when the slot is required — flagged with a warning so the
+        // An `ifabsent` that's set but gives the field no default falls
+        // back to the normal rendering, flagged with a warning so the
         // dropped default is visible rather than silent.
-        if ifabsent_default.is_none() && slot.ifabsent.is_some() && !is_multivalued(slot) {
-            let expr = slot.ifabsent.as_deref().unwrap_or("");
+        let optional = !must_be_present(slot);
+        if let (None, Some(expr)) = (&ifabsent_default, slot.ifabsent.as_deref()) {
             let why = if slot.identifier {
                 "an identifier takes no default"
             } else if referenced_id(slot, ctx.effective).is_some() {
                 "a reference takes no default"
+            } else if is_multivalued(slot) {
+                "a list or dict takes no default"
             } else {
                 "it does not resolve to a known default"
             };
-            let fallback = if is_required(slot) {
-                "a required `T`"
-            } else {
-                "`Option<T>`"
+            let fallback = match (is_multivalued(slot), optional) {
+                (false, false) => "a required `T` with no default",
+                (false, true) => "`Option<T>` with no default",
+                (true, false) => "a required collection with no default",
+                (true, true) => "a collection that is empty when left out",
             };
             write!(
                 out,
                 "    // WARNING: slot `{slot_name}` declares `ifabsent: {expr}`, but\n\
-                 //          {why}; field falls back to {fallback} with no default.\n"
+                 //          {why}; field falls back to {fallback}.\n"
             )?;
         }
 
@@ -1091,10 +1093,7 @@ fn render_class<W: Write>(
             // A resolved default is always present, so the faithful shape
             // is the bare type, not `Option<T>`.
             Some(d) => d.rust_type(),
-            None => match &dict {
-                Some(DictShape::Map(map)) => map.field_type(),
-                _ => field_type_for(name, slot_name, slot, ctx, any_of_enums),
-            },
+            None => field_type_for(name, slot_name, slot, ctx, any_of_enums),
         };
         render_doc_comment(out, "    ", slot.description.as_deref())?;
         if let Some(origin) = resolved_p[slot_name].provenance.origin_label(name) {
@@ -1110,8 +1109,9 @@ fn render_class<W: Write>(
         // LinkML reads an optional slot set to null as absent
         // (`conformance/probe_null_values.py`), and serde reads a defaulted
         // field, a `Vec`, or a map from its own shape only, so each optional
-        // one reads a null through a helper; a required one refuses it.
-        let optional = !is_required(slot);
+        // one reads a null through a helper. A required list or dict takes
+        // no default: LinkML refuses it left out or set to null
+        // (`conformance/probe_required_collections.py`).
         if let Some(d) = &ifabsent_default {
             let fn_name = ifabsent_default_fn_name(name, slot_name);
             serde_attrs.push(format!("default = \"{fn_name}\""));
@@ -1119,15 +1119,16 @@ fn render_class<W: Write>(
                 serde_attrs.push(format!("deserialize_with = \"null_or_{fn_name}\""));
             }
             ifabsent_default_fns.push((fn_name, rust_type.clone(), d.default_expr(), optional));
-        } else if !is_required(slot) && !is_multivalued(slot) {
+        } else if optional && !is_multivalued(slot) {
             serde_attrs.push("default".to_string());
             serde_attrs.push("skip_serializing_if = \"Option::is_none\"".to_string());
         } else if let Some(DictShape::Map(map)) = &dict {
-            serde_attrs.push("default".to_string());
-            serde_attrs
-                .push("skip_serializing_if = \"std::collections::BTreeMap::is_empty\"".to_string());
             let module = map.module();
             if optional {
+                serde_attrs.push("default".to_string());
+                serde_attrs.push(
+                    "skip_serializing_if = \"std::collections::BTreeMap::is_empty\"".to_string(),
+                );
                 serde_attrs.push(format!("serialize_with = \"{module}::serialize\""));
                 serde_attrs.push(format!(
                     "deserialize_with = \"{module}::deserialize_or_null\""
@@ -1135,13 +1136,11 @@ fn render_class<W: Write>(
             } else {
                 serde_attrs.push(format!("with = \"{module}\""));
             }
-        } else if is_multivalued(slot) {
+        } else if optional {
             serde_attrs.push("default".to_string());
-            if optional {
-                serde_attrs.push(format!("deserialize_with = \"{NULL_AS_EMPTY}\""));
-                lists = true;
-            }
+            serde_attrs.push(format!("deserialize_with = \"{NULL_AS_EMPTY}\""));
             serde_attrs.push("skip_serializing_if = \"Vec::is_empty\"".to_string());
+            lists = true;
         }
         if !serde_attrs.is_empty() {
             writeln!(out, "    #[serde({})]", serde_attrs.join(", "))?;
@@ -1230,9 +1229,7 @@ fn render_constructor<W: Write>(
     // default fn.
     let params: Vec<(String, String)> = resolved
         .iter()
-        .filter(|(_, slot)| {
-            is_required(slot) && !is_multivalued(slot) && field_default(slot, ctx).is_none()
-        })
+        .filter(|(_, slot)| must_be_present(slot) && field_default(slot, ctx).is_none())
         .map(|(slot_name, slot)| {
             (
                 raw_if_keyword(&snake_case(slot_name)).into_owned(),
@@ -1257,6 +1254,8 @@ fn render_constructor<W: Write>(
         let field = raw_if_keyword(&snake);
         if let Some(d) = field_default(slot, ctx) {
             writeln!(out, "            {field}: {},", d.default_expr())?;
+        } else if must_be_present(slot) {
+            writeln!(out, "            {field},")?;
         } else if let Some(DictShape::Map(_)) = dict_shape(slot, ctx) {
             writeln!(
                 out,
@@ -1264,8 +1263,6 @@ fn render_constructor<W: Write>(
             )?;
         } else if is_multivalued(slot) {
             writeln!(out, "            {field}: Vec::new(),")?;
-        } else if is_required(slot) {
-            writeln!(out, "            {field},")?;
         } else {
             writeln!(out, "            {field}: None,")?;
         }
@@ -1793,6 +1790,18 @@ fn is_required(slot: &SlotDefinition) -> bool {
     crate::linkml_resolve::effective_cardinality(slot).required
 }
 
+/// Whether a record must carry the slot, so its field takes no default and
+/// `new()` takes its value. A list or dict follows `required` alone: LinkML
+/// holds one to its `minimum_cardinality` only where the record carries it
+/// (`conformance/probe_required_collections.py`).
+fn must_be_present(slot: &SlotDefinition) -> bool {
+    if is_multivalued(slot) {
+        slot.identifies_records() || slot.required.unwrap_or(false)
+    } else {
+        is_required(slot)
+    }
+}
+
 /// Whether a slot frames as a `Vec`: an explicit `maximum_cardinality`
 /// above one makes a list without the `multivalued` flag, as it does in
 /// every other writer.
@@ -1849,9 +1858,10 @@ fn supports_default(slot: &SlotDefinition) -> bool {
 // Type mapping
 // ---------------------------------------------------------------------------
 
-/// Pick the Rust type for a class struct field. Combines range
-/// resolution (primitive vs class vs trait vs any_of) with
-/// required/multivalued framing, and wraps single-valued class-typed
+/// Pick the Rust type for a class struct field, and so for its `new()`
+/// parameter. A slot holding its records as a mapping is a map; otherwise
+/// this combines range resolution (primitive vs class vs trait vs any_of)
+/// with required/multivalued framing, and wraps single-valued class-typed
 /// fields in `Box` to break potential type-size cycles (a class whose
 /// slot range references itself or any ancestor would otherwise have
 /// infinite layout).
@@ -1867,6 +1877,9 @@ fn field_type_for(
     ctx: &RenderCtx<'_>,
     any_of_enums: &mut BTreeMap<String, Vec<String>>,
 ) -> String {
+    if let Some(DictShape::Map(map)) = dict_shape(slot, ctx) {
+        return map.field_type();
+    }
     let roles = ctx.roles;
     if !slot.any_of.is_empty() {
         let enum_name = format!("{class_name}{}", pascal_case(slot_name));
@@ -5262,11 +5275,12 @@ classes:
 
     #[test]
     fn render_class_emits_constructor_with_required_fields_only() {
-        // Required means the effective lower bound, not the flag alone: an
-        // identifier, a key and `minimum_cardinality: 1` are required, and an
-        // explicit `minimum_cardinality: 0` waives `required: true`. Likewise
-        // a `maximum_cardinality` above one makes a list. The constructor
-        // takes the required single values and defaults the rest.
+        // For a single value, required means the effective lower bound, not
+        // the flag alone: an identifier, a key and `minimum_cardinality: 1`
+        // are required, and an explicit `minimum_cardinality: 0` waives
+        // `required: true`. A `maximum_cardinality` above one makes a list,
+        // which its `minimum_cardinality` does not make required. The
+        // constructor takes the required values and defaults the rest.
         type Shape = fn(&mut SlotDefinition);
         let shapes: [(&str, Shape); 8] = [
             ("label", |s| s.required = Some(true)),
@@ -5319,7 +5333,10 @@ classes:
             "a struct with an identifier derives no Default; got:\n{out}"
         );
         let required = ["at_least_one", "code", "id", "label"];
-        let required_type = |f: &str| if f == "id" { "QuestionId" } else { "String" };
+        let required_type = |f: &str| match f {
+            "id" => "QuestionId",
+            _ => "String",
+        };
         assert!(
             ast::method_params(&out, "Question", "new")
                 == Some(
@@ -5328,7 +5345,7 @@ classes:
                         .map(|f| (f.to_string(), ast::ty(required_type(f))))
                         .collect()
                 ),
-            "expected the constructor to take exactly the required single values; got:\n{out}"
+            "expected the constructor to take exactly the required values; got:\n{out}"
         );
         let shorthand = required.iter().map(|f| (f.to_string(), None));
         let defaulted = [
@@ -5348,9 +5365,6 @@ classes:
         let list = ast::attrs(
             r#"#[serde(default, deserialize_with = "null_as_empty", skip_serializing_if = "Vec::is_empty")]"#,
         );
-        // A list with a minimum is required, so a null there is refused.
-        let required_list =
-            ast::attrs(r#"#[serde(default, skip_serializing_if = "Vec::is_empty")]"#);
         let fields = required
             .iter()
             .map(|f| (*f, required_type(f), vec![]))
@@ -5358,7 +5372,7 @@ classes:
                 ("maybe", "Option<String>", optional.clone()),
                 ("waived", "Option<String>", optional),
                 ("many", "Vec<String>", list.clone()),
-                ("bounded", "Vec<String>", required_list),
+                ("bounded", "Vec<String>", list),
             ]);
         for (field, ty, serde) in fields {
             assert!(
@@ -5406,51 +5420,171 @@ classes:
     }
 
     #[test]
-    fn render_class_constructor_skips_multivalued_required_in_param_list() {
-        // A required + multivalued slot is `Vec<T>`. The constructor
-        // defaults it to `Vec::new()` rather than asking for a value,
-        // mirroring how Default-deriving structs treat `Vec`.
-        let mut def = ClassDefinition::new("Holder");
-        let mut items = SlotDefinition::new("items");
-        items.range = Some("string".to_string());
-        items.required = Some(true);
-        items.multivalued = Some(true);
-        def.attributes.insert("items".to_string(), items);
-        let mut name = SlotDefinition::new("name");
-        name.range = Some("string".to_string());
-        name.required = Some(true);
-        def.attributes.insert("name".to_string(), name);
+    fn a_required_collection_is_a_constructor_parameter() {
+        // LinkML refuses a required list or dict left out
+        // (`conformance/probe_required_collections.py`), so the caller
+        // supplies it; an optional one starts empty.
+        let out = RustWriter::new().render(&schema_from_yaml(
+            "\
+name: cellar
+classes:
+  Winery:
+    attributes:
+      id: {identifier: true}
+  Vault:
+    attributes:
+      id: {identifier: true}
+      wineries: {range: Winery, multivalued: true, inlined: true, required: true}
+      codes: {multivalued: true, required: true}
+      notes: {multivalued: true}
+",
+        ));
 
-        let mut schema = SchemaDefinition::new("s");
-        schema.classes.insert("Holder".to_string(), def.clone());
-        let roles = compute_class_roles(&schema);
-        let effective = effective_slots_by_class(&schema);
-        let support = compute_eq_hash_support(&schema, &roles, &effective);
-        let mut any_of_enums = BTreeMap::new();
-        let mut out = String::new();
-        render_class(
-            &mut out,
-            "Holder",
-            &def,
-            &RenderCtx {
-                schema: &schema,
-                effective: &effective,
-                roles: &roles,
-                eq_hash_support: &support,
-                time: TimeCrate::Chrono,
-            },
-            &mut any_of_enums,
-        )
-        .unwrap();
-        assert!(
-            ast::method_params(&out, "Holder", "new")
-                == Some(vec![("name".to_string(), ast::ty("String"))]),
-            "multivalued field must not appear in param list; got:\n{out}"
+        let params = [
+            ("codes", "Vec<String>"),
+            ("id", "VaultId"),
+            ("wineries", "std::collections::BTreeMap<WineryId, Winery>"),
+        ];
+        assert_eq!(
+            ast::method_params(&out, "Vault", "new"),
+            Some(params.map(|(f, ty)| (f.to_string(), ast::ty(ty))).to_vec()),
+            "got:\n{out}"
         );
-        assert!(
-            out.contains("items: Vec::new(),"),
-            "expected `items` to default to Vec::new(); got:\n{out}"
+        let inits = params
+            .map(|(f, _)| (f.to_string(), None))
+            .into_iter()
+            .chain([("notes".to_string(), Some(ast::expr("Vec::new()")))]);
+        assert_eq!(
+            ast::method_struct_inits(&out, "Vault", "new"),
+            Some(inits.collect()),
+            "got:\n{out}"
         );
+    }
+
+    #[test]
+    fn a_list_is_required_by_its_flag_not_its_minimum_cardinality() {
+        // LinkML holds a list to its `minimum_cardinality` only when the
+        // record carries the list, and refuses a `required` one left out
+        // whatever its bounds (`conformance/probe_required_collections.py`).
+        let out = RustWriter::new().render(&schema_from_yaml(
+            "\
+name: cellar
+classes:
+  Vault:
+    attributes:
+      id: {identifier: true}
+      pairs: {multivalued: true, minimum_cardinality: 2}
+      waived: {multivalued: true, required: true, minimum_cardinality: 0}
+",
+        ));
+
+        assert_eq!(
+            ast::method_params(&out, "Vault", "new"),
+            Some(vec![
+                ("id".to_string(), ast::ty("VaultId")),
+                ("waived".to_string(), ast::ty("Vec<String>")),
+            ]),
+            "got:\n{out}"
+        );
+        assert_eq!(
+            ast::field_serde_attrs(&out, "Vault", "pairs"),
+            ast::attrs(
+                r#"#[serde(default, deserialize_with = "null_as_empty", skip_serializing_if = "Vec::is_empty")]"#
+            ),
+            "a list bounded only by `minimum_cardinality` may be left out; got:\n{out}"
+        );
+        assert_eq!(
+            ast::field_serde_attrs(&out, "Vault", "waived"),
+            vec![],
+            "a `required` list takes no default; got:\n{out}"
+        );
+    }
+
+    #[test]
+    fn a_record_must_carry_a_required_list_and_a_key_whatever_their_bounds() {
+        type Shape = fn(&mut SlotDefinition);
+        let list: Shape = |s| s.multivalued = Some(true);
+        let cases: [(&str, &[Shape], bool); 7] = [
+            ("a list", &[list], false),
+            (
+                "a required list",
+                &[list, |s| s.required = Some(true)],
+                true,
+            ),
+            (
+                "a list with only a minimum",
+                &[list, |s| s.minimum_cardinality = Some(2)],
+                false,
+            ),
+            (
+                "a required list with a minimum of 0",
+                &[
+                    list,
+                    |s| s.required = Some(true),
+                    |s| s.minimum_cardinality = Some(0),
+                ],
+                true,
+            ),
+            ("a multivalued key", &[list, |s| s.key = true], true),
+            (
+                "a single value with a minimum of 1",
+                &[|s| s.minimum_cardinality = Some(1)],
+                true,
+            ),
+            (
+                "a required single value with a minimum of 0",
+                &[
+                    |s| s.required = Some(true),
+                    |s| s.minimum_cardinality = Some(0),
+                ],
+                false,
+            ),
+        ];
+        for (what, shapes, expected) in cases {
+            let mut slot = SlotDefinition::new("s");
+            for shape in shapes {
+                shape(&mut slot);
+            }
+            assert_eq!(must_be_present(&slot), expected, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_list_that_declares_ifabsent_warns_that_no_default_is_generated() {
+        let out = RustWriter::new().render(&schema_from_yaml(
+            "\
+name: cellar
+classes:
+  Vault:
+    attributes:
+      id: {identifier: true}
+      codes: {multivalued: true, required: true, ifabsent: string(x)}
+      notes: {multivalued: true, ifabsent: string(y)}
+",
+        ));
+
+        for (slot, expr, fallback) in [
+            (
+                "codes",
+                "string(x)",
+                "back to a required collection with no default",
+            ),
+            (
+                "notes",
+                "string(y)",
+                "back to a collection that is empty when left out",
+            ),
+        ] {
+            let warning = out
+                .split("// WARNING: ")
+                .find(|w| w.starts_with(&format!("slot `{slot}` declares `ifabsent: {expr}`")));
+            assert!(
+                warning.is_some_and(
+                    |w| w.contains("a list or dict takes no default") && w.contains(fallback)
+                ),
+                "`{slot}` warns that a list takes no default and names its fallback; got:\n{out}"
+            );
+        }
     }
 
     // ----- escape_str --------------------------------------------------
@@ -6107,10 +6241,8 @@ classes:
         ));
         assert_eq!(
             ast::field_serde_attrs(&required, "Vault", "wineries"),
-            ast::attrs(
-                r#"#[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", with = "winery_dict")]"#
-            ),
-            "a required dict refuses a null"
+            ast::attrs(r#"#[serde(with = "winery_dict")]"#),
+            "a required dict refuses a null and absence, and is written even when empty"
         );
         assert!(
             out.contains("serde_json = \"1\""),
@@ -6212,7 +6344,7 @@ classes:
   Shelf:
     attributes:
       tags: {multivalued: true, required: true}
-      pairs: {multivalued: true, minimum_cardinality: 2}
+      waived: {multivalued: true, required: true, minimum_cardinality: 0}
 ",
         );
         assert_eq!(

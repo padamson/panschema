@@ -682,6 +682,47 @@ fn main() {
             "a required `{slot}` set to null is a required slot left out"
         );
     }
+    for (slot, register) in [
+        ("entrants", serde_json::json!({"registerId": "g1", "codes": ["c"]})),
+        ("codes", serde_json::json!({"registerId": "g1", "entrants": {}})),
+    ] {
+        let err = serde_json::from_value::<codegen::Register>(register)
+            .expect_err("a required collection left out is refused");
+        assert!(
+            err.to_string().contains(&format!("missing field `{slot}`")),
+            "the refusal names `{slot}`; got: {err}"
+        );
+    }
+    let bare = codegen::Register::new(
+        Vec::new(),
+        std::collections::BTreeMap::new(),
+        codegen::RegisterId("g0".to_string()),
+    );
+    let bare_json = serde_json::to_value(&bare).expect("serialize Register");
+    assert_eq!(
+        bare_json,
+        serde_json::json!({"registerId": "g0", "entrants": {}, "codes": []}),
+        "empty required collections are written, so the output reads back"
+    );
+    let bare_back: codegen::Register =
+        serde_json::from_value(bare_json).expect("deserialize serialized Register");
+    assert_eq!(bare_back, bare, "empty required collections round-trip");
+
+    // A union read by shape: a record that leaves out a member's required
+    // collection is not that member, so it reads as the next one it fits.
+    let plate: codegen::FittingKind = serde_json::from_value(serde_json::json!({"note": "n"}))
+        .expect("a fitting with no holes fits Plate");
+    assert!(
+        matches!(plate, codegen::FittingKind::Plate(_)),
+        "a Bracket requires its holes; got: {plate:?}"
+    );
+    let bracket: codegen::FittingKind =
+        serde_json::from_value(serde_json::json!({"note": "n", "holes": [3]}))
+            .expect("a fitting with holes fits Bracket");
+    assert!(
+        matches!(bracket, codegen::FittingKind::Bracket(_)),
+        "holes make a Bracket; got: {bracket:?}"
+    );
 
     // A slot ranging over a trait nothing implements holds no value, and
     // one in the data is refused.

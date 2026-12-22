@@ -423,6 +423,42 @@ slot be `null`, which LinkML reads as absent, and refusing a `null`
 designator and a `null` body where the entry's class requires more.
 
 ```bash
+uv run --project conformance conformance/probe_required_collections.py
+```
+
+The required-collections probe gives a record four required collections
+(a list of strings, a list of references, a list of inlined records, and
+a dict of records) and one optional list. Three more lists ask what makes
+a list required: `pairs` has a `minimum_cardinality` and no `required`,
+`waived` is `required` with `minimum_cardinality: 0`, and `preset` is
+`required` with an `ifabsent`. The probe leaves each slot out, sets it to
+`null`, sets it empty, or fills them all, and prints `linkml-validate`'s
+verdict and what `linkml-convert` loads for the slot. Then it prints the
+field each slot becomes in `gen-pydantic` and `gen-rust`.
+
+The validator refuses a required collection left out (`'tags' is a
+required property`) or set to `null` (`None is not of type 'array'`),
+and accepts it empty; the runtime refuses all three (`tags must be
+supplied`). The optional list passes every case in both. `gen-pydantic`
+types a required collection with no default (`Field(default=...)`) and
+an optional one as `Optional[...] = None`. `gen-rust` gives every
+collection `serde(default)`, required or not, so its types read a
+required collection left out as empty, which the validator refuses.
+
+`required` alone decides whether a list must be there. `pairs` may be
+left out or set to `null`, and its `minimum_cardinality` binds only a
+list the record carries (`[] is too short`); `waived` is refused left
+out, whatever its `minimum_cardinality: 0`. The validator refuses
+`preset` left out, and the runtime fills it from its `ifabsent`
+(`["x"]`).
+
+It is the evidence behind panschema's generated Rust giving a `required`
+list or dict no serde default and taking it in `new()`, where one that
+is not `required` reads absence and `null` as empty whatever its
+`minimum_cardinality`, and behind the warning the generated Rust carries
+on a list that declares `ifabsent`, which it does not fill.
+
+```bash
 uv run --project conformance conformance/probe_value_arity.py
 ```
 

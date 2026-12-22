@@ -257,7 +257,7 @@ LinkML uses lowerCamelCase (`wasGeneratedBy`); Rust idiom is snake_case. Slot na
 **User Value:** Schema-evolution-stable construction. `Question::new("label")` survives the schema adding a new optional field; struct literal `Question { label, … }` breaks.
 
 **Acceptance Criteria:**
-- [x] For each concrete struct, emit `impl <Name> { pub fn new(<required_fields…>) -> Self }`. Optional fields default to `None`; multivalued default to empty `Vec`
+- [x] For each concrete struct, emit `impl <Name> { pub fn new(<required_fields…>) -> Self }`. Optional fields default to `None`, and an optional list or dict starts empty; a required list or dict is a parameter
 - [x] Generated `new` constructors are public
 - [x] Skip emission when the struct has no required fields (constructor would be equivalent to `Default::default()`)
 - [x] Test additions: scratch crate exercises `Question::new("label")` alongside the existing struct-literal smoke
@@ -466,10 +466,9 @@ The two green tests over-deliver against the slice's stated scope. `scimantic_ou
 ### Slice 6.9 — Constructor methods
 
 **Completed:**
-- New `render_constructor` emits `impl <Name> { pub fn new(<required_single_fields…>) -> Self }` for each concrete struct. Parameter list includes only slots that are `required && !multivalued`; the constructor body defaults each optional slot to `None` and each multivalued slot to `Vec::new()`. Skipped entirely when the struct has no required-single fields (since `Default::default()` already covers that case).
+- New `render_constructor` emits `impl <Name> { pub fn new(<required_single_fields…>) -> Self }` for each concrete struct. Parameter list includes every required slot with no `ifabsent` default, a required list or dict included (required by the `required` flag alone, not by a `minimum_cardinality`); the constructor body defaults each optional slot to `None` and each optional list or dict to empty. Skipped entirely when the struct has no required fields (since `Default::default()` already covers that case). (Through v0.7.2 a required list or dict was left out of the parameters and started empty; it became a parameter once the field stopped reading absence as empty, since LinkML refuses a required collection left out: `conformance/probe_required_collections.py`.)
 - Parameter types match the field types verbatim — including `Box<T>` for required class-typed fields and `<Class><Slot>Value` enums for `any_of` ranges — so the constructor stays in lockstep with the struct's declared shape.
-- Tests added: three unit tests in `rust_writer.rs` (required-only param list, no-required skip, multivalued-required defaults to `Vec::new()` and stays out of the param list); the downstream scratch-crate `CONSUMER_SMOKE` now also exercises `Question::new("...")` and asserts the optional/multivalued defaults.
+- Tests added: three unit tests in `rust_writer.rs` (required-only param list, no-required skip, a required list or dict is a parameter, where an optional one starts empty); the downstream scratch-crate `CONSUMER_SMOKE` now also exercises `Question::new("...")` and asserts the optional/multivalued defaults.
 
 **Design notes:**
 - We pass the field type unmodified rather than wrapping in `impl Into<T>` for ergonomics. Callers can still call `String::from`, `Box::new`, etc. at their call sites; doing the conversion in the constructor would require per-type analysis that 6.9 explicitly defers.
-- A struct whose only required slot is `multivalued` skips constructor emission. The intent of `new()` is "give me the minimum information needed to construct one"; for an all-Vec struct that's nothing, and `Default::default()` is already there.

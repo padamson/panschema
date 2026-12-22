@@ -1,0 +1,93 @@
+== tags left out
+   validate: 'tags' is a required property in /parcels/0
+   convert: exit 1: ValueError: tags must be supplied
+== tags set to null
+   validate: None is not of type 'array' in /parcels/0/tags
+   convert: exit 1: ValueError: tags must be supplied
+== tags empty
+   validate: No issues found
+   convert: exit 1: ValueError: tags must be supplied
+== stops left out
+   validate: 'stops' is a required property in /parcels/0
+   convert: exit 1: ValueError: stops must be supplied
+== stops set to null
+   validate: None is not of type 'array' in /parcels/0/stops
+   convert: exit 1: ValueError: stops must be supplied
+== stops empty
+   validate: No issues found
+   convert: exit 1: ValueError: stops must be supplied
+== items left out
+   validate: 'items' is a required property in /parcels/0
+   convert: exit 1: ValueError: items must be supplied
+== items set to null
+   validate: None is not of type 'array' in /parcels/0/items
+   convert: exit 1: ValueError: items must be supplied
+== items empty
+   validate: No issues found
+   convert: exit 1: ValueError: items must be supplied
+== bins left out
+   validate: 'bins' is a required property in /parcels/0
+   convert: exit 1: ValueError: bins must be supplied
+== bins set to null
+   validate: None is not of type 'object' in /parcels/0/bins
+   convert: exit 1: ValueError: bins must be supplied
+== bins empty
+   validate: No issues found
+   convert: exit 1: ValueError: bins must be supplied
+== notes left out
+   validate: No issues found
+   convert: loads without notes
+== notes set to null
+   validate: No issues found
+   convert: loads without notes
+== notes empty
+   validate: No issues found
+   convert: loads without notes
+== pairs left out
+   validate: No issues found
+   convert: loads without pairs
+== pairs set to null
+   validate: No issues found
+   convert: loads without pairs
+== pairs empty
+   validate: [] is too short in /parcels/0/pairs
+   convert: loads without pairs
+== waived left out
+   validate: 'waived' is a required property in /parcels/0
+   convert: exit 1: ValueError: waived must be supplied
+== waived set to null
+   validate: None is not of type 'array' in /parcels/0/waived
+   convert: exit 1: ValueError: waived must be supplied
+== waived empty
+   validate: No issues found
+   convert: exit 1: ValueError: waived must be supplied
+== preset left out
+   validate: 'preset' is a required property in /parcels/0
+   convert: loads with preset: ["x"]
+== preset set to null
+   validate: None is not of type 'array' in /parcels/0/preset
+   convert: exit 1: ValueError: preset must be supplied
+== preset empty
+   validate: No issues found
+   convert: exit 1: ValueError: preset must be supplied
+== every collection filled
+   validate: No issues found
+   convert: loads
+== gen-pydantic Parcel fields
+   tags: list[str] = Field(default=..., json_schema_extra = { "linkml_meta": {'domain_of': ['Parcel']} })
+   stops: list[str] = Field(default=..., json_schema_extra = { "linkml_meta": {'domain_of': ['Parcel']} })
+   items: list[Item] = Field(default=..., json_schema_extra = { "linkml_meta": {'domain_of': ['Parcel']} })
+   bins: dict[str, Union[str, Bin]] = Field(default=..., json_schema_extra = { "linkml_meta": {'domain_of': ['Parcel']} })
+   notes: Optional[list[str]] = Field(default=None, json_schema_extra = { "linkml_meta": {'domain_of': ['Parcel']} })
+   pairs: Optional[list[str]] = Field(default=None, min_length=2, json_schema_extra = { "linkml_meta": {'domain_of': ['Parcel']} })
+   waived: list[str] = Field(default=..., min_length=0, json_schema_extra = { "linkml_meta": {'domain_of': ['Parcel']} })
+   preset: list[str] = Field(default="x", json_schema_extra = { "linkml_meta": {'domain_of': ['Parcel'], 'ifabsent': 'string(x)'} })
+== gen-rust Parcel fields
+   #[cfg_attr(feature = "serde", serde( deserialize_with = "serde_utils::deserialize_primitive_list_or_single_value", serialize_with = "serde_utils::serialize_primitive_list_or_single_value" ))] #[cfg_attr(feature = "serde", serde(default))] #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))] pub tags: Vec<String>
+   #[cfg_attr(feature = "serde", serde(default))] #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))] pub stops: Vec<String>
+   #[cfg_attr(feature = "serde", serde(default))] #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))] pub items: Vec<Item>
+   #[cfg_attr(feature = "serde", serde( deserialize_with = "serde_utils::deserialize_inlined_dict_map", serialize_with = "serde_utils::serialize_inlined_dict_map" ))] #[cfg_attr(feature = "serde", serde(default))] #[cfg_attr(feature = "serde", serde(skip_serializing_if = "HashMap::is_empty"))] pub bins: HashMap<String, Bin>
+   #[cfg_attr(feature = "serde", serde( deserialize_with = "serde_utils::deserialize_primitive_list_or_single_value_optional", serialize_with = "serde_utils::serialize_primitive_list_or_single_value_optional" ))] #[cfg_attr(feature = "serde", serde(default))] #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))] pub notes: Option<Vec<String>>
+   #[cfg_attr(feature = "serde", serde( deserialize_with = "serde_utils::deserialize_primitive_list_or_single_value_optional", serialize_with = "serde_utils::serialize_primitive_list_or_single_value_optional" ))] #[cfg_attr(feature = "serde", serde(default))] #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))] pub pairs: Option<Vec<String>>
+   #[cfg_attr(feature = "serde", serde( deserialize_with = "serde_utils::deserialize_primitive_list_or_single_value", serialize_with = "serde_utils::serialize_primitive_list_or_single_value" ))] #[cfg_attr(feature = "serde", serde(default))] #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))] pub waived: Vec<String>
+   #[cfg_attr(feature = "serde", serde( deserialize_with = "serde_utils::deserialize_primitive_list_or_single_value", serialize_with = "serde_utils::serialize_primitive_list_or_single_value" ))] #[cfg_attr(feature = "serde", serde(default))] #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))] pub preset: Vec<String>

@@ -477,8 +477,8 @@ classes:
         description: Shelves, keyed by code.
         range: Shelf
         multivalued: true
-  # Required collections: the generated type refuses a null in either,
-  # where an optional one reads it as empty.
+  # Required collections: the generated type refuses either left out or set
+  # to null, where an optional one reads both as empty.
   Register:
     name: Register
     description: People and codes a register must hold.
@@ -501,6 +501,34 @@ classes:
         range: string
         multivalued: true
         required: true
+
+  # A union read by shape whose first member has a required collection: a
+  # record that leaves the collection out cannot be that member, so it reads
+  # as the next member it fits.
+  Fitting:
+    name: Fitting
+    description: A part fixed to a shelf.
+    abstract: true
+    attributes:
+      note:
+        name: note
+        description: A remark.
+        range: string
+  Bracket:
+    name: Bracket
+    description: A fitting with holes drilled in it.
+    is_a: Fitting
+    attributes:
+      holes:
+        name: holes
+        description: Hole diameters.
+        range: integer
+        multivalued: true
+        required: true
+  Plate:
+    name: Plate
+    description: A fitting with nothing drilled.
+    is_a: Fitting
 
   # A mixin no class lists yet and an abstract class nothing inherits from:
   # each is a trait, and a slot ranging over one takes its closed enum,
