@@ -214,6 +214,19 @@ schema says it once and every consumer's `verify` checks it. It needs no
 sibling graph: per-file `verify` checks it, and an exceeded bound is a
 conformance error like a failed rule.
 
+**What a family may state.** Each family states something `verify` can
+decide from committed files alone: the schema, the dataset, and the
+sibling datasets `resolve_against` names. A family never reads an
+evaluation trace or scores what a system answered (that is evaluation,
+and it stays with the consumer's own tooling), and it never carries a
+chain of slots to follow or a parameter supplied at check time. An order
+read through a join was declined on that ground: the claim would have
+had to name a path that follows references backwards, starting from a
+record chosen by a parameter, and an annotation that carries a path and
+a parameter is a query language. A construct like that is not a family;
+the consumer states what it can with the families above and checks the
+rest itself.
+
 **Dataset binding.** Where the referring record itself names which
 target dataset its claims are about, checks bind to that dataset rather
 than to every dataset the target entry declares (today's behavior, safe
