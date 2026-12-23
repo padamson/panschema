@@ -316,6 +316,24 @@ criteria = "safe-to-run"
 delta = "0.1.1 -> 0.1.2"
 notes = "Delta audit, read in full. The locator!() macro learns the aria-ref selector engine; nothing else changes. Authored by the certifier."
 
+[[audits.postgres]]
+who = "Paul Adamson <paul.adamson.01@gmail.com>"
+criteria = "safe-to-run"
+delta = "0.19.14 -> 0.19.15"
+notes = "Manifest and changelog only: a with-jiff-1 feature and the tokio-postgres 0.7.19 requirement."
+
+[[audits.postgres-protocol]]
+who = "Paul Adamson <paul.adamson.01@gmail.com>"
+criteria = "safe-to-run"
+delta = "0.6.12 -> 0.6.13"
+notes = "Manifest and changelog only: base64 0.22 to 0.23."
+
+[[audits.postgres-types]]
+who = "Paul Adamson <paul.adamson.01@gmail.com>"
+criteria = "safe-to-run"
+delta = "0.2.14 -> 0.2.15"
+notes = "Adds optional jiff 1 conversions and time UtcDateTime conversions. No unsafe code or I/O."
+
 [[audits.proc-macro-crate]]
 who = "Paul Adamson <paul.adamson.01@gmail.com>"
 criteria = "safe-to-run"
@@ -433,6 +451,36 @@ who = "Paul Adamson <paul.adamson.01@gmail.com>"
 criteria = "safe-to-run"
 delta = "0.6.1 -> 0.11.2"
 notes = "Delta audit at safe-to-run, read in full. One new behavior: write_to pipes the generated Rust through rustfmt, spawned from PATH with stdin and stdout piped and no other arguments, and falls back to the unformatted text if that fails; skipped under Miri. It runs from build scripts (web_atoms) on code the crate generated, with no file, network or env access beyond the pipes, so it is acceptable at safe-to-run. Otherwise phf 0.14, edition 2024, a 64-bit hash, and an empty-set dummy in place of the empty-string entry."
+
+[[audits.tar]]
+who = "Paul Adamson <paul.adamson.01@gmail.com>"
+criteria = "safe-to-deploy"
+delta = "0.4.46 -> 0.4.47"
+notes = "Rejects '..' past the 100-byte header name and a pax global header between an extension and its member, accepts signed header checksums as GNU tar does, restores directory mtimes, and checks SEEK_DATA before treating a zero-block file as sparse. The one unsafe lseek call is unchanged apart from its c_int type path. No build script."
+
+[[audits.tokio-postgres]]
+who = "Paul Adamson <paul.adamson.01@gmail.com>"
+criteria = "safe-to-run"
+delta = "0.7.18 -> 0.7.19"
+notes = "Qualifies operators in the type-lookup SQL with pg_catalog, parses tcp_user_timeout as milliseconds, and adds wasip2 cfgs. No unsafe code or build script."
+
+[[audits.tracing]]
+who = "Paul Adamson <paul.adamson.01@gmail.com>"
+criteria = "safe-to-deploy"
+delta = "0.1.44 -> 0.1.45"
+notes = "Moves the interest check and the log level mapping from macros into support functions, adds Instrumented::span_and_inner_pin_mut, and drops the test-macros directory. No unsafe code or I/O added."
+
+[[audits.tracing-attributes]]
+who = "Paul Adamson <paul.adamson.01@gmail.com>"
+criteria = "safe-to-deploy"
+delta = "0.1.31 -> 0.1.32"
+notes = "Moves to syn 3 and fixes the duplicate parent and follows_from check. No unsafe code or I/O."
+
+[[audits.tracing-subscriber]]
+who = "Paul Adamson <paul.adamson.01@gmail.com>"
+criteria = "safe-to-run"
+delta = "0.3.23 -> 0.3.24"
+notes = "EnvFilter early returns, JSON error sources, hand-written timestamp digits through checked from_utf8, and on_register_dispatch forwarding. No unsafe code added."
 
 [[audits.web_atoms]]
 who = "Paul Adamson <paul.adamson.01@gmail.com>"
