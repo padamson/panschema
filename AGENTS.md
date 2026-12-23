@@ -138,6 +138,10 @@ Pre-commit hooks enforce these automatically.
 - **Testing:** Runs on Linux, macOS, Windows via GitHub Actions
 - **Releases:** Triggered by git tags (v*.*.*), builds cross-platform binaries
 - **Dependabot:** Weekly updates for Cargo and GitHub Actions
+- **Recovering a push that skipped CI:** `gh workflow run test.yml --ref main`.
+  `Skill version guard` compares nothing on a manual run, so when the skipped
+  commits touch `skills/`, check by hand that `metadata.version` moved:
+  `git diff <last-tested-sha> HEAD -- skills/`
 
 ## Agent skills
 

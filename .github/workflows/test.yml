@@ -27,27 +27,18 @@ jobs:
     # The pre-commit hook of the same name is per-clone and opt-in, so a
     # hookless clone or a `--no-verify` commit would ship a skill edit
     # without the version bump installed consumers key their updates on.
-    # Same script, run against the PR base or the tip before the push.
+    # Same script as the hook, run against the PR base or the tip before
+    # the push. A manual run, a release tag, and a branch's first push have
+    # no base, so they pass without comparing. A manual run that stands in
+    # for a skipped push therefore needs the version checked by hand
+    # (AGENTS.md, CI/CD).
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Compute diff base
-        id: base
-        uses: ./.github/actions/diff-base
-
-      # The script treats an unusable ref as an error; skipping when there
-      # is nothing to compare against is this job's call, not the script's.
-      - name: Check the skill version against the base
-        env:
-          BASE: ${{ steps.base.outputs.ref }}
-        run: |
-          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            echo "Base $BASE is not reachable (force push or rewritten history); nothing to compare."
-            exit 0
-          fi
-          scripts/check-skill-version-bumped.sh --base "$BASE"
+      - uses: padamson/rust-ci-workflows/actions/skill-version@89ca2bda276c0afac57ae84c5354eb3e981c95e8 # v0.5.0
 
   msrv:
     name: MSRV Check
@@ -82,6 +73,8 @@ jobs:
       PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -132,6 +125,11 @@ jobs:
       # Cheap canary; the full wasm-pack build runs in the test job.
       - name: Check panschema-viz on wasm32-unknown-unknown
         run: cargo check --target wasm32-unknown-unknown -p panschema-viz
+
+      # Same script as the pre-commit hook. A stale sibling requirement is
+      # wrong from the commit that leaves it; checked only on the release
+      # tag, it would fail once the tag is public.
+      - uses: padamson/rust-ci-workflows/actions/sibling-reqs@89ca2bda276c0afac57ae84c5354eb3e981c95e8 # v0.5.0
 
       # CI owns doctests entirely — the commit gate deliberately skips
       # them. Workspace-wide with the dev feature, matching the coverage

@@ -31,6 +31,8 @@ jobs:
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
 
     # A tag whose version no publishable crate carries is a release whose
     # Cargo.toml bump was forgotten. Without this, the GitHub Release is
@@ -49,6 +51,12 @@ jobs:
       uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
       with:
         toolchain: stable
+
+    # `panschema` must require `panschema-model` at its full current
+    # version, or an install can pair it with an older model crate it was
+    # never built against. The hook and test.yml check every commit, so this
+    # run on the tag is the backstop.
+    - uses: padamson/rust-ci-workflows/actions/sibling-reqs@89ca2bda276c0afac57ae84c5354eb3e981c95e8 # v0.5.0
 
     - name: Install cargo-semver-checks
       uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
