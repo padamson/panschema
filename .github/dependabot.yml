@@ -20,6 +20,16 @@ updates:
       semver-major-days: 14
       semver-minor-days: 7
       semver-patch-days: 3
+    # flate2 1.1.11 requires zlib-rs 0.6.7 or later, and the ISRG audits
+    # cargo-vet imports stop at zlib-rs 0.6.3, so the bump would hold up the
+    # whole start-dependencies group. Remove this entry once they reach the
+    # zlib-rs that flate2 needs. It names update types, not a version range,
+    # because Dependabot applies a range to security updates as well.
+    ignore:
+      - dependency-name: "flate2"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
     # Grouping exists to keep the weekly run to as few PRs as possible.
     # Every cargo PR edits Cargo.lock, so two open cargo PRs conflict the
     # moment one merges — the second must rebase and re-run CI, and with N
