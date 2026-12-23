@@ -85,6 +85,7 @@ reader sees the declared default without reading the schema source.
 
 **Acceptance Criteria:**
 - [x] The slot card shows a "Default" row with the `ifabsent` value (rendered readably — `planned`, `0`, `"x"`) when set, nothing when unset (`slot_card_shows_default`).
+- [x] The row shows the value the generated Rust defaults to: `3.0` for `int(3)` at a float range, `"true"` for `true` at a string range, and a list's one element in brackets. An `ifabsent` that gives no default is shown as declared (`a_slot_card_shows_a_default_as_the_value_its_range_reads`).
 
 **Notes:**
 - HTML-only; this is the doc-completeness half of the same metaslot, independent of the codegen slices.

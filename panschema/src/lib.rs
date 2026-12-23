@@ -12,8 +12,8 @@ pub mod html_writer;
 pub mod io;
 // The model crate owns these; re-exported at the paths they have always had.
 pub use panschema_model::{
-    diagnostics, findings, import_resolve, instances, linkml, linkml_resolve, merged_schema,
-    primitives, rules, validate, yaml_reader,
+    defaults, diagnostics, findings, import_resolve, instances, linkml, linkml_resolve,
+    merged_schema, primitives, rules, validate, yaml_reader,
 };
 pub mod json_schema_writer;
 pub mod labels;

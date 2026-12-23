@@ -7,9 +7,9 @@ over one default they cannot read. For each it prints the field `gen-pydantic`
 writes, and the value the generated dataclasses and the generated pydantic
 model hold for a record that leaves the slot out.
 
-It is the evidence behind the generated Rust typing a defaulted field by its
-range and parsing the `ifabsent` text as that type, whatever the form is
-called (`field_default` in `panschema/src/rust_writer.rs`).
+It is the evidence behind panschema reading the `ifabsent` text as a value of
+the slot's range, whatever the form is called (`slot_default` in
+`panschema-model/src/defaults.rs`), in the generated Rust and the HTML docs.
 """
 
 import logging
@@ -92,6 +92,16 @@ CASES = {
     "datetime, datetime form": "range: datetime, ifabsent: 'datetime(2020-01-02T03:04:05Z)'",
     "datetime, offset": "range: datetime, ifabsent: 'datetime(2020-01-02T03:04:05+02:00)'",
     "time, time form": "range: time, ifabsent: 'time(03:04:05)'",
+    "date, not a date": "range: date, ifabsent: date(soon)",
+    "date, no such day": "range: date, ifabsent: date(2020-02-30)",
+    "date, year zero": "range: date, ifabsent: date(0000-01-01)",
+    "time, hour 24": "range: time, ifabsent: 'time(24:00:00)'",
+    "datetime, hour 24": "range: datetime, ifabsent: 'datetime(2020-01-02T24:00:00)'",
+    "enum, empty": "range: Stage, ifabsent: string()",
+    "date, zone": "range: date, ifabsent: date(2020-01-02Z)",
+    "date or datetime, date": "range: date_or_datetime, ifabsent: date(2020-01-02)",
+    "date or datetime, datetime": "range: date_or_datetime, ifabsent: 'datetime(2020-01-02T03:04:05Z)'",
+    "date or datetime, neither": "range: date_or_datetime, ifabsent: string(soon)",
     "uri, uri form": "range: uri, ifabsent: 'uri(https://example.org/a)'",
     "uri, string form": "range: uri, ifabsent: 'string(https://example.org/a)'",
     "curie, curie form": "range: curie, ifabsent: 'curie(ex:a)'",

@@ -8,9 +8,11 @@ use std::path::Path;
 
 use askama::Template;
 
+use crate::defaults::{DefaultValue, slot_default};
 use crate::graph_writer::GraphWriter;
 use crate::io::{IoError, IoResult, Writer};
-use crate::linkml::{Example, SchemaDefinition};
+use crate::linkml::{Example, SchemaDefinition, SlotDefinition};
+use crate::linkml_resolve::effective_cardinality;
 
 /// Entity reference for sidebar navigation and cross-references.
 #[derive(Debug, Clone)]
@@ -1448,7 +1450,7 @@ impl HtmlWriter {
                 aliases: slot_def.aliases.clone(),
                 see_also: build_see_also(&slot_def.see_also, schema, labels),
                 examples: slot_def.examples.clone(),
-                default: slot_def.ifabsent.as_deref().map(format_ifabsent_default),
+                default: shown_default(slot_def, schema),
                 governing_rule_groups,
                 show_rule_group_labels,
             });
@@ -2240,29 +2242,28 @@ fn build_unique_keys(
         .collect()
 }
 
-/// Render a slot's `ifabsent` value readably for the Default row, peeling
-/// the typed-form wrapper down to the value a reader cares about:
-/// `ItemStatus(planned)` → `planned`, `int(8080)` → `8080`,
-/// `float(1.0)` → `1.0`, `string(svc)` → `"svc"` (quoted, so a string
-/// default is unambiguous), and a bare boolean (`true`/`True`) → `true`.
-/// Any other form is shown verbatim.
-fn format_ifabsent_default(raw: &str) -> String {
-    let trimmed = raw.trim();
-    match trimmed {
-        "true" | "True" => return "true".to_string(),
-        "false" | "False" => return "false".to_string(),
-        _ => {}
-    }
-    if let Some((form, arg)) = trimmed.strip_suffix(')').and_then(|s| s.split_once('(')) {
-        let arg = arg.trim();
-        return if form.trim() == "string" {
-            format!("\"{arg}\"")
-        } else {
-            // Enum / int / float / double all read best as the bare value.
-            arg.to_string()
-        };
-    }
-    trimmed.to_string()
+/// What the Default row shows: the value the slot's `ifabsent` states, text
+/// in quotes and a list in brackets, or, where it gives no default, the
+/// `ifabsent` as the schema declares it.
+fn shown_default(slot: &SlotDefinition, schema: &SchemaDefinition) -> Option<String> {
+    let value = match slot_default(slot, schema)? {
+        Ok(DefaultValue::Text(text)) => format!("\"{text}\""),
+        Ok(
+            DefaultValue::Temporal(text)
+            | DefaultValue::Decimal(text)
+            | DefaultValue::PermissibleValue(text),
+        ) => text.to_string(),
+        Ok(DefaultValue::Integer(n)) => n.to_string(),
+        // `Debug` keeps a whole number's fraction (`3.0`).
+        Ok(DefaultValue::Number(n)) => format!("{n:?}"),
+        Ok(DefaultValue::Boolean(b)) => b.to_string(),
+        Err(_) => return slot.ifabsent.clone(),
+    };
+    Some(if effective_cardinality(slot).multivalued {
+        format!("[{value}]")
+    } else {
+        value
+    })
 }
 
 /// A card's link target: the element's display IRI when it resolves. A
@@ -2347,18 +2348,76 @@ mod tests {
     }
 
     #[test]
-    fn format_ifabsent_default_normalizes_booleans_and_quotes_strings() {
-        // Capitalized LinkML booleans normalize to lowercase (a bare
-        // `True`/`False` would otherwise pass through verbatim); a
-        // `string(...)` default is quoted so it reads unambiguously; enum
-        // and numeric forms show the bare value.
-        assert_eq!(format_ifabsent_default("true"), "true");
-        assert_eq!(format_ifabsent_default("True"), "true");
-        assert_eq!(format_ifabsent_default("false"), "false");
-        assert_eq!(format_ifabsent_default("False"), "false");
-        assert_eq!(format_ifabsent_default("string(svc)"), "\"svc\"");
-        assert_eq!(format_ifabsent_default("int(8080)"), "8080");
-        assert_eq!(format_ifabsent_default("ItemStatus(planned)"), "planned");
+    fn a_slot_card_shows_a_default_as_the_value_its_range_reads() {
+        for (slot, shown) in [
+            ("range: float, ifabsent: int(3)", "3.0"),
+            ("range: integer, ifabsent: string(8080)", "8080"),
+            (
+                "range: decimal, ifabsent: decimal(0.12345678901234567890)",
+                "0.12345678901234567890",
+            ),
+            ("range: string, ifabsent: string(svc)", "\"svc\""),
+            ("range: string, ifabsent: 'true'", "\"true\""),
+            ("range: string, ifabsent: int(5)", "\"5\""),
+            ("range: string, ifabsent: 'string(\"svc\")'", "\"svc\""),
+            ("range: boolean, ifabsent: boolean(False)", "false"),
+            ("range: Stage, ifabsent: Phase(planned)", "planned"),
+            ("range: date, ifabsent: date(2020-01-02)", "2020-01-02"),
+            ("multivalued: true, ifabsent: string(svc)", "[\"svc\"]"),
+            ("maximum_cardinality: 5, ifabsent: string(svc)", "[\"svc\"]"),
+            (
+                "range: Stage, multivalued: true, ifabsent: planned",
+                "[planned]",
+            ),
+            // What gives no default is shown as the schema declares it.
+            ("range: integer, ifabsent: string(big)", "string(big)"),
+            ("range: string, ifabsent: class_curie", "class_curie"),
+            ("range: Depot, ifabsent: string(d1)", "string(d1)"),
+        ] {
+            let schema = schema_with_held_slot(slot);
+            assert_eq!(
+                shown_default(&schema.slots["held"], &schema).as_deref(),
+                Some(shown),
+                "`{slot}`"
+            );
+        }
+    }
+
+    #[test]
+    fn a_slot_card_has_a_default_row_only_when_the_slot_states_one() {
+        for (slot, row) in [
+            (
+                "range: float, ifabsent: int(3)",
+                Some(r#"<code class="mono">3.0</code>"#),
+            ),
+            ("ifabsent: ''", None),
+        ] {
+            let html = render_index(&HtmlWriter::new(), &schema_with_held_slot(slot));
+            let shown = card(&html, "slot-held")
+                .split_once("<dt>Default</dt>")
+                .and_then(|(_, rest)| rest.split_once("<dd>"))
+                .and_then(|(_, rest)| rest.split_once("</dd>"))
+                .map(|(value, _)| value);
+            assert_eq!(shown, row, "`{slot}`");
+        }
+    }
+
+    /// A schema whose one slot, `held`, has the YAML body `slot`.
+    fn schema_with_held_slot(slot: &str) -> SchemaDefinition {
+        serde_norway::from_str(&format!(
+            "\
+id: https://example.org/depots
+name: depots
+slots:
+  held: {{{slot}}}
+classes:
+  Config: {{slots: [held]}}
+  Depot: {{attributes: {{id: {{identifier: true}}}}}}
+enums:
+  Stage: {{permissible_values: {{planned: {{}}, placed: {{}}}}}}
+"
+        ))
+        .unwrap()
     }
 
     fn cohort_context(viewing: &str, current: &str, edge: Option<&str>) -> VersionContext {

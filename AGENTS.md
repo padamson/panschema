@@ -58,6 +58,7 @@ panschema/                        # workspace root
 │   │   ├── linkml_resolve.rs     # is_a / mixin / slot_usage resolution, effective cardinality, element IRIs
 │   │   ├── instances.rs          # instance model: records from LinkML data, anchor expansion, record IRIs
 │   │   ├── primitives.rs         # scalar kinds and their parsing
+│   │   ├── defaults.rs           # the default a slot's `ifabsent` states
 │   │   ├── rules.rs              # class rules and permissible-value matching
 │   │   ├── validate.rs           # instance data against the schema: the checks `verify --data` runs
 │   │   ├── diagnostics.rs        # load, projection, and cross-graph diagnostics as values

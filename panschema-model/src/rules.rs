@@ -55,7 +55,7 @@ pub fn permitted_value_key<'e>(enum_def: &'e EnumDefinition, value: &str) -> Opt
             enum_def
                 .permissible_values
                 .iter()
-                .find(|(_, pv)| pv.text == value)
+                .find(|(key, pv)| pv.text_or(key) == value)
                 .map(|(key, _)| key.as_str())
         })
 }
@@ -379,6 +379,22 @@ fn describe_slot_condition(slot: &str, cond: &SlotCondition) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_value_names_no_permissible_value_that_states_no_text() {
+        let enum_def: EnumDefinition = serde_norway::from_str(
+            "{name: Stage, permissible_values: {planned: {}, moving: {text: in-transit}}}",
+        )
+        .unwrap();
+        for (value, key) in [
+            ("", None),
+            ("planned", Some("planned")),
+            ("moving", Some("moving")),
+            ("in-transit", Some("moving")),
+        ] {
+            assert_eq!(permitted_value_key(&enum_def, value), key, "`{value}`");
+        }
+    }
 
     #[test]
     fn values_containing_backticks_stay_one_code_span() {

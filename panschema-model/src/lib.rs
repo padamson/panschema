@@ -80,6 +80,7 @@
 
 use std::path::Path;
 
+pub mod defaults;
 pub mod diagnostics;
 pub mod findings;
 pub mod import_resolve;

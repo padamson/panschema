@@ -324,12 +324,7 @@ pub fn build_rdf_graph(schema: &SchemaDefinition) -> IoResult<FastGraph> {
             let value_iri = make_iri(&value_iri_str)?;
             triple(&mut graph, &value_iri, rdf::type_, owl_named_individual_t)?;
             triple(&mut graph, &value_iri, rdf::type_, &enum_iri)?;
-            let label = if pv.text.is_empty() {
-                key.as_str()
-            } else {
-                pv.text.as_str()
-            };
-            triple(&mut graph, &value_iri, rdfs::label, label)?;
+            triple(&mut graph, &value_iri, rdfs::label, pv.text_or(key))?;
             if let Some(description) = &pv.description {
                 triple(&mut graph, &value_iri, rdfs::comment, description.as_str())?;
             }

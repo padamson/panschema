@@ -474,22 +474,28 @@ The range decides the type and how the text reads; the form's name is
 ignored. A float takes `int(3)` as `3.0`, an integer takes `float(3.0)`
 as `3`, a string takes the text, one pair of quotes aside, and an enum
 takes a permissible value under any form name. A boolean takes only
-`true` or `false`, in either case of the first letter. Text the range
-cannot hold gives no usable default: the generator raises an error, or
-writes Python that does not run, except that the dataclasses truncate
-`2.5` to an integer. The dataclasses hold a list's default as its one
-element, where the pydantic model fails to build. It is the evidence
-behind the generated Rust typing a defaulted field by its range.
+`true` or `false`, in either case of the first letter. A date, time, or
+datetime takes text that spells one Python can hold (no February 30th,
+year 0, or hour 24), a plain date with no zone, and `date_or_datetime`
+takes a date or a datetime. Text the range cannot hold gives no usable
+default: the generator raises an error, or writes Python that does not
+run, except that the dataclasses truncate `2.5` to an integer. The
+dataclasses hold a list's default as its one element, where the pydantic
+model fails to build. It is the evidence behind
+`panschema_model::defaults`, which reads a default for the generated Rust
+and the HTML docs alike.
 
-The generated Rust reads some defaults differently. Each of these gets a
-`// WARNING:` comment in place of a default:
+panschema reads some defaults differently. Each of these gives none: the
+generated Rust says so in a `// WARNING:` comment, and the HTML docs show
+the `ifabsent` as the schema declares it.
 
 - a bare `class_curie` or another computed form, which the metamodel
   defines as a computed value and the generators write as text
   (`class_curie`), as a type name (`default_range`), or not at all
   (`bnode`);
 - a union, which LinkML reads as its slot's own range or a string;
-- a date or time, which the Rust writer does not yet spell;
+- a date or time in generated Rust, which the Rust writer does not yet
+  spell (the HTML docs show it);
 - an integer written with an exponent (`1e3`);
 - a form with a parenthesis inside it, or a quoted value with that quote
   inside it (`f(x) and g(y)`, `string(a(b))`, `"a" or "b"`), which LinkML
@@ -499,7 +505,7 @@ And these give a different value with no warning:
 
 - LinkML also ends text that is no form at its first parenthesis, and a
   form's value at any quote, so `see (a)` is `see ` and `string(a"b)` is
-  `a`, where the generated Rust keeps the whole text;
+  `a`, where panschema keeps the whole text;
 - `string(bnode)` states the text `bnode`, where LinkML reads the
   computed form inside any other;
 - a CURIE stays as written (`ex:a`), where the dataclasses expand it.

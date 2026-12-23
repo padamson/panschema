@@ -178,6 +178,46 @@
    gen-pydantic: Optional[str] = Field(default=time(3, 4, 5))
    pydantic holds: ValidationError: 1 validation error for Parcel
    dataclass holds: '03:04:05' (str)
+== date, not a date: {range: date, ifabsent: date(soon)}
+   gen-pydantic: ValueError: The ifabsent value `date(soon)` of the `held` slot does not match a valid date value
+   pydantic holds: ValueError: The ifabsent value `date(soon)` of the `held` slot does not match a valid date value
+   dataclass holds: ValueError: The ifabsent value `date(soon)` of the `parcel__held` slot does not match a valid date value
+== date, no such day: {range: date, ifabsent: date(2020-02-30)}
+   gen-pydantic: Optional[date] = Field(default=date(2020, 2, 30))
+   pydantic holds: ValueError: day is out of range for month
+   dataclass holds: ValueError: day is out of range for month
+== date, year zero: {range: date, ifabsent: date(0000-01-01)}
+   gen-pydantic: Optional[date] = Field(default=date(0, 1, 1))
+   pydantic holds: ValueError: year 0 is out of range
+   dataclass holds: ValueError: year 0 is out of range
+== time, hour 24: {range: time, ifabsent: 'time(24:00:00)'}
+   gen-pydantic: Optional[str] = Field(default=time(24, 0, 0))
+   pydantic holds: ValueError: hour must be in 0..23
+   dataclass holds: ValueError: hour must be in 0..23
+== datetime, hour 24: {range: datetime, ifabsent: 'datetime(2020-01-02T24:00:00)'}
+   gen-pydantic: Optional[datetime ] = Field(default=datetime(2020, 1, 2, 24, 0, 0))
+   pydantic holds: ValueError: hour must be in 0..23
+   dataclass holds: ValueError: hour must be in 0..23
+== enum, empty: {range: Stage, ifabsent: string()}
+   gen-pydantic: ValueError: The ifabsent value `string()` of the `held` slot could not be processed
+   pydantic holds: ValueError: The ifabsent value `string()` of the `held` slot could not be processed
+   dataclass holds: ValueError: The ifabsent value `string()` of the `parcel__held` slot could not be processed
+== date, zone: {range: date, ifabsent: date(2020-01-02Z)}
+   gen-pydantic: ValueError: The ifabsent value `date(2020-01-02Z)` of the `held` slot does not match a valid date value
+   pydantic holds: ValueError: The ifabsent value `date(2020-01-02Z)` of the `held` slot does not match a valid date value
+   dataclass holds: ValueError: The ifabsent value `date(2020-01-02Z)` of the `parcel__held` slot does not match a valid date value
+== date or datetime, date: {range: date_or_datetime, ifabsent: date(2020-01-02)}
+   gen-pydantic: Optional[str] = Field(default=date(2020, 1, 2))
+   pydantic holds: ValidationError: 1 validation error for Parcel
+   dataclass holds: '2020-01-02' (str)
+== date or datetime, datetime: {range: date_or_datetime, ifabsent: 'datetime(2020-01-02T03:04:05Z)'}
+   gen-pydantic: Optional[str] = Field(default=datetime(2020, 1, 2, 3, 4, 5))
+   pydantic holds: ValidationError: 1 validation error for Parcel
+   dataclass holds: '2020-01-02 03:04:05' (str)
+== date or datetime, neither: {range: date_or_datetime, ifabsent: string(soon)}
+   gen-pydantic: ValueError: The ifabsent value `string(soon)` of the `held` slot does not match a valid date or datetime value
+   pydantic holds: ValueError: The ifabsent value `string(soon)` of the `held` slot does not match a valid date or datetime value
+   dataclass holds: ValueError: The ifabsent value `string(soon)` of the `parcel__held` slot does not match a valid date or datetime value
 == uri, uri form: {range: uri, ifabsent: 'uri(https://example.org/a)'}
    gen-pydantic: Optional[str] = Field(default="https://example.org/a")
    pydantic holds: 'https://example.org/a' (str)

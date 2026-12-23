@@ -497,6 +497,21 @@ pub fn effective_primitive(
     }
 }
 
+/// The primitive a range's values have: its own, or its custom type's.
+/// `None` for a class or an enum, which outranks a `types:` entry of the
+/// same name and which a built-in's name outranks.
+pub fn range_primitive(
+    schema: &crate::linkml::SchemaDefinition,
+    range: &str,
+) -> Option<&'static str> {
+    if canonical_primitive(range).is_none()
+        && (schema.classes.contains_key(range) || schema.enums.contains_key(range))
+    {
+        return None;
+    }
+    effective_primitive(schema, range)
+}
+
 /// The built-in primitive a type's `base` names: the Python type LinkML's
 /// own types give as their `base` (`str`, `int`, `Bool`, `XSDDate`, ...),
 /// or one of the other spellings LinkML's validator reads (`integer`,
@@ -1524,6 +1539,30 @@ types:
             typed("double", &ScalarValue::Float(1e300)).is_some(),
             "double's value space holds it"
         );
+    }
+
+    #[test]
+    fn a_class_or_enum_outranks_a_type_of_its_name_and_a_built_in_outranks_both() {
+        let schema: crate::linkml::SchemaDefinition = serde_norway::from_str(
+            "\
+name: s
+types: {Score: {typeof: integer}, Depot: {typeof: integer}, Stage: {typeof: integer}}
+classes: {Depot: {}, date: {}}
+enums: {Stage: {}, time: {}}
+",
+        )
+        .unwrap();
+        for (range, primitive) in [
+            ("Score", Some("integer")),
+            ("int", Some("integer")),
+            ("Depot", None),
+            ("Stage", None),
+            ("Nowhere", None),
+            ("date", Some("date")),
+            ("time", Some("time")),
+        ] {
+            assert_eq!(range_primitive(&schema, range), primitive, "`{range}`");
+        }
     }
 
     #[test]

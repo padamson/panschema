@@ -1131,6 +1131,16 @@ impl PermissibleValue {
             meaning: None,
         }
     }
+
+    /// The value's text, or `key`, the name it is declared under, when it
+    /// states none.
+    pub fn text_or<'a>(&'a self, key: &'a str) -> &'a str {
+        if self.text.is_empty() {
+            key
+        } else {
+            &self.text
+        }
+    }
 }
 
 /// A type definition in a LinkML schema

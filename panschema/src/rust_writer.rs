@@ -16,6 +16,7 @@ use std::fmt::{self, Write};
 use crate::casing::{pascal_case, snake_case};
 use std::path::Path;
 
+use crate::defaults::DefaultValue;
 use crate::io::{IoError, IoResult, Writer};
 use crate::linkml::{ClassDefinition, EnumDefinition, SchemaDefinition, SlotDefinition};
 
@@ -127,23 +128,10 @@ impl DictMap {
     }
 }
 
-/// The primitive a range's field holds: its own, or its custom type's.
-/// `None` for a class or an enum, which outranks a `types:` entry of the
-/// same name: the generated struct or enum is a declaration the field can
-/// reference, and the custom type has none.
-fn field_primitive(schema: &SchemaDefinition, range: &str) -> Option<&'static str> {
-    if crate::primitives::canonical_primitive(range).is_none()
-        && (schema.classes.contains_key(range) || schema.enums.contains_key(range))
-    {
-        return None;
-    }
-    crate::primitives::effective_primitive(schema, range)
-}
-
 /// Whether a range's Rust type is totally ordered: a primitive with `Eq`,
 /// which an id type then derives `Ord` over and a map can be keyed by.
 fn orders(range: &str, ctx: &RenderCtx<'_>) -> bool {
-    field_primitive(ctx.schema, range).is_some()
+    crate::primitives::range_primitive(ctx.schema, range).is_some()
         && type_supports_eq_hash(range, ctx.schema, ctx.roles, ctx.eq_hash_support)
 }
 
@@ -622,7 +610,7 @@ fn type_supports_eq_hash(
     support: &BTreeMap<String, bool>,
 ) -> bool {
     // A built-in, an alias or a custom type is its primitive's.
-    if let Some(primitive) = field_primitive(schema, range) {
+    if let Some(primitive) = crate::primitives::range_primitive(schema, range) {
         return !matches!(primitive, "float" | "double" | "decimal");
     }
     if schema.classes.contains_key(range) {
@@ -751,15 +739,6 @@ fn render_header<W: Write>(
     out.write_str("#![allow(non_camel_case_types, non_snake_case, dead_code, clippy::all)]\n\n")
 }
 
-/// The text a permissible value stands for: its own, or its key.
-fn permissible_text<'e>(key: &'e str, value: &'e crate::linkml::PermissibleValue) -> &'e str {
-    if value.text.is_empty() {
-        key
-    } else {
-        &value.text
-    }
-}
-
 fn render_enum<W: Write>(out: &mut W, name: &str, def: &EnumDefinition) -> fmt::Result {
     render_doc_comment(out, "", def.description.as_deref())?;
     out.write_str(
@@ -768,7 +747,7 @@ fn render_enum<W: Write>(out: &mut W, name: &str, def: &EnumDefinition) -> fmt::
     out.write_str("#[non_exhaustive]\n")?;
     writeln!(out, "pub enum {} {{", type_ident(name))?;
     for (key, value) in &def.permissible_values {
-        let text = permissible_text(key, value);
+        let text = value.text_or(key);
         render_doc_comment(out, "    ", value.description.as_deref())?;
         let sanitized = variant_ident_for(text);
         let variant_ident = raw_if_keyword(&sanitized);
@@ -820,7 +799,7 @@ fn render_id_type<W: Write>(
     let inner_of = |id: &SlotDefinition| type_for_range(slot_range(id), ctx);
     let range = slot_range(id);
     let eq_hash = type_supports_eq_hash(range, ctx.schema, ctx.roles, ctx.eq_hash_support);
-    let primitive = field_primitive(ctx.schema, range).is_some();
+    let primitive = crate::primitives::range_primitive(ctx.schema, range).is_some();
     // `(true, true)` is `orders`, the predicate a map key is checked by.
     let derives = match (eq_hash, primitive) {
         (true, true) => "Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord",
@@ -1068,14 +1047,15 @@ fn render_class<W: Write>(
     for (slot_name, slot) in &resolved {
         let snake = snake_case(slot_name);
         let rust_field = raw_if_keyword(&snake);
-        let ifabsent_default = field_default(slot, ctx);
+        let ifabsent = read_ifabsent(slot, ctx);
         // An `ifabsent` that's set but gives the field no default falls
         // back to the normal rendering, flagged with a warning so the
         // dropped default is visible rather than silent.
         let optional = !must_be_present(slot);
-        if let Some((expr, Err(why))) = read_ifabsent(slot, ctx) {
+        if let Some(Err(why)) = &ifabsent {
             // On one line, so none of it leaves the comment.
-            let expr = expr.split_whitespace().collect::<Vec<_>>().join(" ");
+            let stated = slot.ifabsent.as_deref().unwrap_or_default();
+            let expr = stated.split_whitespace().collect::<Vec<_>>().join(" ");
             let fallback = match (is_multivalued(slot), optional) {
                 (false, false) => "a required `T` with no default",
                 (false, true) => "`Option<T>` with no default",
@@ -1088,6 +1068,7 @@ fn render_class<W: Write>(
                  //          {why}; field falls back to {fallback}.\n"
             )?;
         }
+        let ifabsent_default = ifabsent.and_then(Result::ok);
 
         let dict = dict_shape(slot, ctx);
         if matches!(dict, Some(DictShape::List)) {
@@ -2003,7 +1984,7 @@ fn type_for_range(range: &str, ctx: &RenderCtx<'_>) -> String {
     // type agrees with the primitive every other projection resolves the
     // same range to; a non-primitive keeps its original name for the
     // class/enum/trait lookup.
-    let canonical = match field_primitive(schema, range) {
+    let canonical = match crate::primitives::range_primitive(schema, range) {
         Some(p) => p,
         None => range,
     };
@@ -2165,45 +2146,55 @@ fn type_ident(name: &str) -> std::borrow::Cow<'_, str> {
 /// expression of the type [`defaulted_type`] gives; `None` when the slot
 /// states no `ifabsent` or takes no default from it.
 fn field_default(slot: &SlotDefinition, ctx: &RenderCtx<'_>) -> Option<String> {
-    read_ifabsent(slot, ctx)?.1.ok()
+    read_ifabsent(slot, ctx)?.ok()
 }
 
-/// The `ifabsent` a slot states, with the value it gives the field or why
-/// it gives none. The range decides the value's type and how the text
-/// reads, whatever type the form names
-/// (`conformance/probe_ifabsent_ranges.py`), and a list holds the value as
-/// its one element. LinkML reads an empty `ifabsent` as none.
-fn read_ifabsent<'s>(
-    slot: &'s SlotDefinition,
-    ctx: &RenderCtx<'_>,
-) -> Option<(&'s str, Result<String, &'static str>)> {
-    use crate::linkml_resolve::Holding;
-    let ifabsent = slot.ifabsent.as_deref()?.trim();
-    if ifabsent.is_empty() {
-        return None;
-    }
-    // Every record that left an identifier or key out would share it.
-    let value = if slot.identifier {
-        Err("an identifier takes no default")
-    } else if slot.key {
-        Err("a key takes no default")
-    } else if !slot.any_of.is_empty() {
-        Err("a union takes no default")
-    } else {
-        match slot_holding(slot, ctx.effective) {
-            Some((_, Holding::Reference(_))) => Err("a reference takes no default"),
-            Some(_) => Err("a record takes no default"),
-            None => ifabsent_value(ifabsent, slot_range(slot), ctx.schema),
-        }
+/// The value a slot's `ifabsent` gives its field, or why it gives none. A
+/// list holds the value as its one element.
+fn read_ifabsent(slot: &SlotDefinition, ctx: &RenderCtx<'_>) -> Option<Result<String, String>> {
+    let value = match crate::defaults::slot_default(slot, ctx.schema)? {
+        Ok(value) => default_expr(value, slot_range(slot), ctx),
+        Err(why) => Err(why.to_string()),
     };
-    let value = value.map(|value| {
+    Some(value.map(|value| {
         if is_multivalued(slot) {
             format!("vec![{value}]")
         } else {
             value
         }
-    });
-    Some((ifabsent, value))
+    }))
+}
+
+/// A default as a Rust expression of the type `range` generates.
+fn default_expr(
+    value: DefaultValue<'_>,
+    range: &str,
+    ctx: &RenderCtx<'_>,
+) -> Result<String, String> {
+    Ok(match value {
+        DefaultValue::Temporal(_)
+            if !crate::primitives::range_primitive(ctx.schema, range).is_some_and(held_as_text) =>
+        {
+            return Err("generated Rust gives a date or time no default".to_string());
+        }
+        DefaultValue::Text(text) | DefaultValue::Temporal(text) => {
+            format!("\"{}\".to_string()", escape_str(text))
+        }
+        DefaultValue::Integer(n) => n.to_string(),
+        // `Debug` always spells a finite float as a float literal.
+        DefaultValue::Number(n) => format!("{n:?}"),
+        // A decimal range generates an `f64`.
+        DefaultValue::Decimal(text) => {
+            let n: f64 = text.parse().expect("a decimal default parses as an `f64`");
+            format!("{n:?}")
+        }
+        DefaultValue::Boolean(b) => b.to_string(),
+        DefaultValue::PermissibleValue(text) => format!(
+            "{}::{}",
+            type_ident(range),
+            raw_if_keyword(&variant_ident_for(text))
+        ),
+    })
 }
 
 /// The type of a field that always has a value: its range's, or a list of it.
@@ -2219,99 +2210,6 @@ fn defaulted_type(slot: &SlotDefinition, ctx: &RenderCtx<'_>) -> String {
 /// A slot's range, or the `string` one that states none has.
 fn slot_range(slot: &SlotDefinition) -> &str {
     slot.range.as_deref().unwrap_or("string")
-}
-
-/// Read an `ifabsent` as a value of `range`, a Rust expression, or say why
-/// it gives none: text the range cannot hold, a class, or a range with no
-/// literal here (a date or a time).
-fn ifabsent_value(
-    ifabsent: &str,
-    range: &str,
-    schema: &SchemaDefinition,
-) -> Result<String, &'static str> {
-    let text = ifabsent_text(ifabsent)
-        .ok_or("its value holds a parenthesis or quote that could end it")?;
-    let value = match field_primitive(schema, range) {
-        None => enum_value(text, range, schema),
-        Some(primitive) if held_as_text(primitive) => (!IFABSENT_KEYWORDS.contains(&ifabsent))
-            .then(|| format!("\"{}\".to_string()", escape_str(text))),
-        Some("integer") => integer_value(text).map(|n| n.to_string()),
-        // `Debug` always spells a finite float as a float literal.
-        Some("float" | "double" | "decimal") => text
-            .parse()
-            .ok()
-            .filter(|f: &f64| f.is_finite())
-            .map(|f| format!("{f:?}")),
-        Some("boolean") => match text {
-            "true" | "True" => Some("true".to_string()),
-            "false" | "False" => Some("false".to_string()),
-            _ => None,
-        },
-        Some(_) => None,
-    };
-    value.ok_or("it gives no default the slot's range can hold")
-}
-
-/// The bare `ifabsent` forms LinkML computes a value for, rather than
-/// reading as text.
-const IFABSENT_KEYWORDS: [&str; 7] = [
-    "bnode",
-    "class_curie",
-    "class_uri",
-    "default_ns",
-    "default_range",
-    "slot_curie",
-    "slot_uri",
-];
-
-/// The value an `ifabsent` states: what a `<form>(<value>)` holds, less one
-/// pair of quotes around it, or the whole text when it has no form. `None`
-/// when a parenthesis inside a form, or its own quote inside a quoted value,
-/// could end the value early, as each does in LinkML's reading.
-fn ifabsent_text(ifabsent: &str) -> Option<&str> {
-    let is_name =
-        |form: &str| !form.is_empty() && form.chars().all(|c| c.is_alphanumeric() || c == '_');
-    let form = ifabsent
-        .strip_suffix(')')
-        .and_then(|s| s.split_once('('))
-        .filter(|(form, _)| is_name(form));
-    let text = match form {
-        Some((_, value)) if value.contains(['(', ')']) => return None,
-        Some((_, value)) => value.trim(),
-        None => ifabsent,
-    };
-    for quote in ['"', '\''] {
-        if let Some(inner) = text.strip_prefix(quote).and_then(|t| t.strip_suffix(quote)) {
-            return (!inner.contains(quote)).then_some(inner);
-        }
-    }
-    Some(text)
-}
-
-/// The integer `text` spells, a fraction of nothing but zeros (`3.0`) aside.
-fn integer_value(text: &str) -> Option<i64> {
-    let whole = match text.split_once('.') {
-        Some((whole, fraction)) if fraction.bytes().all(|b| b == b'0') => whole,
-        _ => text,
-    };
-    whole.parse().ok()
-}
-
-/// The variant of the enum `range` whose permissible value is `text`, as
-/// [`render_enum`] names it.
-fn enum_value(text: &str, range: &str, schema: &SchemaDefinition) -> Option<String> {
-    schema
-        .enums
-        .get(range)?
-        .permissible_values
-        .iter()
-        .find(|(key, value)| permissible_text(key, value) == text)?;
-    let variant = variant_ident_for(text);
-    Some(format!(
-        "{}::{}",
-        type_ident(range),
-        raw_if_keyword(&variant)
-    ))
 }
 
 /// Name of the module-level default fn for a slot's `ifabsent` default.
@@ -4747,6 +4645,7 @@ enums:
       planned: {{}}
       placed: {{}}
       in-transit: {{}}
+      virtual: {{}}
 classes:
   Depot:
     attributes:
@@ -4763,72 +4662,27 @@ classes:
         for (slot, ty, value) in [
             ("range: float, ifabsent: int(3)", "f64", "3.0"),
             ("range: float, ifabsent: '2.5'", "f64", "2.5"),
-            ("range: double, ifabsent: float(.5)", "f64", "0.5"),
             ("range: decimal, ifabsent: decimal(1.5)", "f64", "1.5"),
             ("range: integer, ifabsent: string(7)", "i64", "7"),
             ("range: integer, ifabsent: int(-7)", "i64", "-7"),
             ("range: integer, ifabsent: float(3.0)", "i64", "3"),
-            (
-                "range: integer, ifabsent: float(9007199254740993.0)",
-                "i64",
-                "9007199254740993",
-            ),
             ("range: Score, ifabsent: string(3)", "i64", "3"),
-            (
-                "range: string, ifabsent: (a)",
-                "String",
-                "\"(a)\".to_string()",
-            ),
-            (
-                "range: string, ifabsent: my_form(a)",
-                "String",
-                "\"a\".to_string()",
-            ),
             (
                 "range: string, ifabsent: 'true'",
                 "String",
                 "\"true\".to_string()",
             ),
-            (
-                "range: string, ifabsent: int(5)",
-                "String",
-                "\"5\".to_string()",
-            ),
-            (
-                "range: string, ifabsent: Stage(planned)",
-                "String",
-                "\"planned\".to_string()",
-            ),
             ("ifabsent: plain", "String", "\"plain\".to_string()"),
-            (
-                "range: string, ifabsent: see (a)",
-                "String",
-                "\"see (a)\".to_string()",
-            ),
-            ("ifabsent: string()", "String", "\"\".to_string()"),
-            (
-                "ifabsent: 'string(\"plain\")'",
-                "String",
-                "\"plain\".to_string()",
-            ),
-            (
-                "ifabsent: \"string('plain')\"",
-                "String",
-                "\"plain\".to_string()",
-            ),
-            ("ifabsent: '\"plain\"'", "String", "\"plain\".to_string()"),
             (
                 "range: curie, ifabsent: curie(ex:a)",
                 "String",
                 "\"ex:a\".to_string()",
             ),
-            ("ifabsent: 'string(\"a)'", "String", "\"\\\"a\".to_string()"),
             (
                 "ifabsent: 'string(a\"b\\c)'",
                 "String",
                 "\"a\\\"b\\\\c\".to_string()",
             ),
-            ("ifabsent: string(bnode)", "String", "\"bnode\".to_string()"),
             (
                 "range: uri, ifabsent: 'uri(https://example.org/a)'",
                 "String",
@@ -4855,21 +4709,20 @@ classes:
                 "\"2020-01-02\".to_string()",
             ),
             ("range: boolean, ifabsent: string(true)", "bool", "true"),
-            ("range: boolean, ifabsent: boolean(False)", "bool", "false"),
             (
                 "range: Stage, ifabsent: string(planned)",
                 "Stage",
                 "Stage::planned",
             ),
             (
+                "range: Stage, ifabsent: virtual",
+                "Stage",
+                "Stage::r#virtual",
+            ),
+            (
                 "range: Stage, ifabsent: in-transit",
                 "Stage",
                 "Stage::in_transit",
-            ),
-            (
-                "range: Stage, ifabsent: Phase(placed)",
-                "Stage",
-                "Stage::placed",
             ),
             (
                 "multivalued: true, ifabsent: string(x)",
@@ -4904,8 +4757,10 @@ classes:
     }
 
     #[test]
-    fn an_ifabsent_its_range_cannot_hold_warns_and_keeps_the_range_type() {
+    fn an_ifabsent_that_gives_no_default_warns_and_keeps_the_range_type() {
         let unresolved = "it gives no default the slot's range can hold";
+        let computed = "a computed value gives no default";
+        let record = "a record or a reference takes no default";
         let unclear = "its value holds a parenthesis or quote that could end it";
         for (slot, ty, why) in [
             (
@@ -4919,38 +4774,21 @@ classes:
                 unresolved,
             ),
             (
-                "range: integer, ifabsent: float(4503599627370497.4)",
-                "Option<i64>",
-                unresolved,
-            ),
-            (
-                "range: float, ifabsent: float(big)",
-                "Option<f64>",
-                unresolved,
-            ),
-            (
-                "range: float, ifabsent: float(inf)",
-                "Option<f64>",
-                unresolved,
-            ),
-            (
-                "range: boolean, ifabsent: int(1)",
-                "Option<bool>",
-                unresolved,
-            ),
-            (
                 "range: date, ifabsent: string(2020-01-02)",
                 "Option<chrono::NaiveDate>",
-                unresolved,
+                "generated Rust gives a date or time no default",
+            ),
+            (
+                "range: time, ifabsent: 'time(03:04:05)'",
+                "Option<chrono::NaiveTime>",
+                "generated Rust gives a date or time no default",
             ),
             (
                 "range: Stage, ifabsent: string(shipped)",
                 "Option<Stage>",
                 unresolved,
             ),
-            ("ifabsent: class_curie", "Option<String>", unresolved),
-            ("ifabsent: bnode", "Option<String>", unresolved),
-            ("ifabsent: default_range", "Option<String>", unresolved),
+            ("ifabsent: class_curie", "Option<String>", computed),
             (
                 "range: integer, required: true, ifabsent: string(big)",
                 "i64",
@@ -4966,18 +4804,21 @@ classes:
                 "Vec<i64>",
                 unresolved,
             ),
-            ("ifabsent: f(x) and g(y)", "Option<String>", unclear),
+            (
+                "range: date_or_datetime, ifabsent: string(soon)",
+                "Option<String>",
+                unresolved,
+            ),
             ("ifabsent: string(a(b))", "Option<String>", unclear),
-            ("ifabsent: '\"a\" or \"b\"'", "Option<String>", unclear),
             (
                 "range: Depot, ifabsent: string(d1)",
                 "Option<Box<Depot>>",
-                "a record takes no default",
+                record,
             ),
             (
                 "range: Depot, multivalued: true, ifabsent: string(d1)",
                 "Vec<Depot>",
-                "a record takes no default",
+                record,
             ),
             (
                 "range: string, any_of: [{range: string}, {range: integer}], ifabsent: int(3)",
@@ -6381,7 +6222,7 @@ classes:
             ast::fn_returns(&out, "default_winery_id").is_none()
                 && ast::fn_returns(&out, "default_wine_made_by").is_none()
                 && out.contains("an identifier takes no default")
-                && out.contains("a reference takes no default"),
+                && out.contains("a record or a reference takes no default"),
             "no default fn, and each warning says why; got:\n{out}"
         );
     }
