@@ -59,7 +59,7 @@ jobs:
     - uses: padamson/rust-ci-workflows/actions/sibling-reqs@89ca2bda276c0afac57ae84c5354eb3e981c95e8 # v0.5.0
 
     - name: Install cargo-semver-checks
-      uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
       with:
         tool: cargo-semver-checks
         fallback: none
@@ -150,7 +150,7 @@ jobs:
     # to build without wasm-pack when the bundle is absent — no stubs in a
     # shipped binary), so the bundle is built before the release build.
     - name: Install wasm-pack
-      uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
       with:
         tool: wasm-pack
         fallback: none
@@ -244,7 +244,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
     - name: Install parse-changelog
-      uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
       with:
         tool: parse-changelog
         fallback: none
@@ -266,7 +266,7 @@ jobs:
       run: ls -la artifacts/
 
     - name: Create GitHub Release
-      uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+      uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
       with:
         files: artifacts/*
         body_path: release_notes.md
@@ -295,7 +295,7 @@ jobs:
         targets: wasm32-unknown-unknown
 
     - name: Install wasm-pack
-      uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
       with:
         tool: wasm-pack
         fallback: none
