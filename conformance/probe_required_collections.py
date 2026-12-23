@@ -16,9 +16,9 @@ It is the evidence behind the generated Rust refusing a `required` list or
 dict that is left out or set to `null`, giving it no serde default and a
 `new()` parameter, while one that is not `required` reads both as empty,
 whatever its `minimum_cardinality` (`render_class`, `render_constructor`,
-and `must_be_present` in `panschema/src/rust_writer.rs`). It also backs the
-warning on a list that declares `ifabsent`, which the generated Rust does
-not fill.
+and `must_be_present` in `panschema/src/rust_writer.rs`). It also backs a
+required list that declares `ifabsent` taking its default when it is left
+out and refusing a `null`, as the runtime does.
 """
 
 import json

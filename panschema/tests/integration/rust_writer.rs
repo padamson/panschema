@@ -428,23 +428,42 @@ fn main() {
         prefix: "db".to_string(),
         enabled: false,
         verbose: true,
+        weight: 0.5,
+        flag_text: "maybe".to_string(),
+        tags: Vec::new(),
+        stages: Vec::new(),
         // Custom-type ranges compile as their primitives: a `typeof` chain
         // as `i64`, a root type as the `String` its `base` names.
         score: Some(7),
         note: Some("free text".to_string()),
     };
     let cfg_json = serde_json::to_string(&cfg).expect("serialize ServiceConfig");
-    let _cfg_back: codegen::ServiceConfig =
-        serde_json::from_str(&cfg_json).expect("ServiceConfig round-trips");
+    let cfg_back: codegen::ServiceConfig =
+        serde_json::from_str(&cfg_json).expect("ServiceConfig deserializes");
+    assert_eq!(cfg_back, cfg, "an empty defaulted list reads back empty, not as its default");
     // An empty object deserializes every field to its `ifabsent` literal.
     let cfg_default: codegen::ServiceConfig =
         serde_json::from_str("{}").expect("deserialize ServiceConfig with no fields");
+    assert_eq!(
+        codegen::ServiceConfig::default(),
+        cfg_default,
+        "`Default` holds what an empty record reads as"
+    );
     assert_eq!(cfg_default.port, 8080, "int ifabsent default");
     assert_eq!(cfg_default.ratio, 1.0, "float ifabsent default");
     assert_eq!(cfg_default.scale, 2.0, "whole-number double ifabsent default");
     assert_eq!(cfg_default.prefix, "svc", "string ifabsent default");
     assert!(cfg_default.enabled, "boolean true ifabsent default");
     assert!(!cfg_default.verbose, "boolean false ifabsent default");
+    assert_eq!(cfg_default.weight, 3.0, "an int form at a float range");
+    assert_eq!(cfg_default.flag_text, "true", "a boolean spelling at a string range");
+    assert_eq!(cfg_default.tags, ["new"], "a list's default is its one element");
+    assert_eq!(cfg_default.stages, [codegen::ItemStatus::planned], "a list of enum values");
+    let cfg_null: codegen::ServiceConfig =
+        serde_json::from_str(r#"{"tags":null}"#).expect("an optional list set to null is absent");
+    assert_eq!(cfg_null.tags, ["new"], "null reads as the list's default");
+    serde_json::from_str::<codegen::ServiceConfig>(r#"{"stages":null}"#)
+        .expect_err("a required list set to null is refused");
 
     // Keyword permissible value serializes back to its original wire name.
     let v = codegen::ItemStatus::r#virtual;

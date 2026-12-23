@@ -455,8 +455,54 @@ out, whatever its `minimum_cardinality: 0`. The validator refuses
 It is the evidence behind panschema's generated Rust giving a `required`
 list or dict no serde default and taking it in `new()`, where one that
 is not `required` reads absence and `null` as empty whatever its
-`minimum_cardinality`, and behind the warning the generated Rust carries
-on a list that declares `ifabsent`, which it does not fill.
+`minimum_cardinality`, and behind a required list that declares
+`ifabsent` taking its default when it is left out and refusing a `null`.
+
+```bash
+uv run --project conformance conformance/probe_ifabsent_ranges.py
+```
+
+The ifabsent-ranges probe gives one slot a range and an `ifabsent` whose
+form may name another type (`int(3)` at a float, a bare `true` at a
+string, `Phase(planned)` at the enum `Stage`), and prints the field
+`gen-pydantic` writes and the value the generated dataclasses and
+pydantic model hold for a record that leaves the slot out. Each case is a
+schema of its own, since the generators refuse a whole schema over one
+default they cannot read.
+
+The range decides the type and how the text reads; the form's name is
+ignored. A float takes `int(3)` as `3.0`, an integer takes `float(3.0)`
+as `3`, a string takes the text, one pair of quotes aside, and an enum
+takes a permissible value under any form name. A boolean takes only
+`true` or `false`, in either case of the first letter. Text the range
+cannot hold gives no usable default: the generator raises an error, or
+writes Python that does not run, except that the dataclasses truncate
+`2.5` to an integer. The dataclasses hold a list's default as its one
+element, where the pydantic model fails to build. It is the evidence
+behind the generated Rust typing a defaulted field by its range.
+
+The generated Rust reads some defaults differently. Each of these gets a
+`// WARNING:` comment in place of a default:
+
+- a bare `class_curie` or another computed form, which the metamodel
+  defines as a computed value and the generators write as text
+  (`class_curie`), as a type name (`default_range`), or not at all
+  (`bnode`);
+- a union, which LinkML reads as its slot's own range or a string;
+- a date or time, which the Rust writer does not yet spell;
+- an integer written with an exponent (`1e3`);
+- a form with a parenthesis inside it, or a quoted value with that quote
+  inside it (`f(x) and g(y)`, `string(a(b))`, `"a" or "b"`), which LinkML
+  ends at that character (`x`, `a`, `a`).
+
+And these give a different value with no warning:
+
+- LinkML also ends text that is no form at its first parenthesis, and a
+  form's value at any quote, so `see (a)` is `see ` and `string(a"b)` is
+  `a`, where the generated Rust keeps the whole text;
+- `string(bnode)` states the text `bnode`, where LinkML reads the
+  computed form inside any other;
+- a CURIE stays as written (`ex:a`), where the dataclasses expand it.
 
 ```bash
 uv run --project conformance conformance/probe_value_arity.py

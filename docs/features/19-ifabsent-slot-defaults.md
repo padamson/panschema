@@ -68,7 +68,9 @@ generates a field that deserializes to that enum variant when absent — the slp
 
 **Acceptance Criteria:**
 - [x] The codegen parses the scalar `ifabsent` forms (`int(...)`, `string(...)`, `float(...)`/`double(...)`, boolean) and emits a non-`Option` field with a `#[serde(default = "<fn>")]` returning the literal (`render_class_emits_ifabsent_scalar_defaults`).
-- [x] String defaults are escaped correctly in the generated literal; numeric forms map to the field's Rust numeric type (`i64`/`f64`, whole-number floats suffixed to type as `f64`).
+- [x] String defaults are escaped correctly in the generated literal; the slot's range picks the field's Rust type, and a number is spelled as a literal of it (`3.0` for `int(3)` at a float range).
+- [x] The form's name does not matter, as in LinkML (`conformance/probe_ifabsent_ranges.py`): the text is read as a value of the range, and text the range cannot hold falls back with a `// WARNING:` comment (`the_range_types_a_defaulted_field_and_ifabsent_supplies_its_value`, `an_ifabsent_its_range_cannot_hold_warns_and_keeps_the_range_type`).
+- [x] A list takes the value as its one element.
 
 ---
 
@@ -96,16 +98,13 @@ reader sees the declared default without reading the schema source.
 **Priority:** Could Have
 
 **User Value:** Honor the rare `ifabsent` forms — `class_curie`, `slot_curie`,
-`date`/`datetime`, and a *non-empty* default list for a multivalued slot.
+and `date`/`datetime`.
 
 **Why deferred:** Slices 1–2 (enum + scalar) cover the dogfood need and the
 overwhelming majority of real `ifabsent` uses. What's left is genuinely rare.
 Static `date`/`datetime` defaults are uncommon (LinkML defaults are static
 literals — there is no `now()`), and `class_curie`/`slot_curie` defaults are
-meta-modeling territory. The common multivalued case — *default to empty* —
-needs no `ifabsent` at all: a multivalued slot already generates a `Vec<T>` that
-`#[serde(default)]` fills with an empty vec on absence, so only a *non-empty*
-default list falls here. Pick any of these up when a consumer actually needs it.
+meta-modeling territory. Pick any of these up when a consumer actually needs it.
 
 **Acceptance Criteria:**
 - [ ] (when undeferred) The deferred forms parse and emit correct Rust defaults, with tests per form.

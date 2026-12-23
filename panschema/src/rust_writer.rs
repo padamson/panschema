@@ -161,7 +161,7 @@ fn dict_shape(slot: &SlotDefinition, ctx: &RenderCtx<'_>) -> Option<DictShape> {
         return None;
     }
     let key_slot = &ctx.effective[range][key];
-    let key_range = key_slot.range.as_deref().unwrap_or("string");
+    let key_range = slot_range(key_slot);
     if !orders(key_range, ctx) {
         return Some(DictShape::List);
     }
@@ -373,6 +373,23 @@ fn validate_identifiers(schema: &SchemaDefinition) -> IoResult<()> {
     for name in schema.slots.keys() {
         if !ok(name) {
             return Err(bad("slot", name));
+        }
+    }
+    // A range the schema does not define is written as the field's type.
+    for slots in effective_slots_by_class(schema).values() {
+        for (name, slot) in slots {
+            let branches = slot.any_of.iter().filter_map(|b| b.range.as_ref());
+            if let Some(range) = slot
+                .range
+                .iter()
+                .chain(branches)
+                .find(|r| !ok(r) && !schema.types.contains_key(*r))
+            {
+                return Err(IoError::Write(format!(
+                    "range `{range}` of slot `{name}` cannot be a Rust type name; \
+                     name a class, enum, or type the schema defines"
+                )));
+            }
         }
     }
     for (name, def) in &schema.enums {
@@ -590,11 +607,7 @@ fn field_supports_eq_hash(
     }
     // A reference is its target's id, so the id's type decides, not the
     // target's fields.
-    let range = referenced_id(slot, effective)
-        .unwrap_or(slot)
-        .range
-        .as_deref()
-        .unwrap_or("string");
+    let range = slot_range(referenced_id(slot, effective).unwrap_or(slot));
     type_supports_eq_hash(range, schema, roles, support)
 }
 
@@ -738,6 +751,15 @@ fn render_header<W: Write>(
     out.write_str("#![allow(non_camel_case_types, non_snake_case, dead_code, clippy::all)]\n\n")
 }
 
+/// The text a permissible value stands for: its own, or its key.
+fn permissible_text<'e>(key: &'e str, value: &'e crate::linkml::PermissibleValue) -> &'e str {
+    if value.text.is_empty() {
+        key
+    } else {
+        &value.text
+    }
+}
+
 fn render_enum<W: Write>(out: &mut W, name: &str, def: &EnumDefinition) -> fmt::Result {
     render_doc_comment(out, "", def.description.as_deref())?;
     out.write_str(
@@ -746,18 +768,14 @@ fn render_enum<W: Write>(out: &mut W, name: &str, def: &EnumDefinition) -> fmt::
     out.write_str("#[non_exhaustive]\n")?;
     writeln!(out, "pub enum {} {{", type_ident(name))?;
     for (key, value) in &def.permissible_values {
-        let text = if value.text.is_empty() {
-            key
-        } else {
-            &value.text
-        };
+        let text = permissible_text(key, value);
         render_doc_comment(out, "    ", value.description.as_deref())?;
         let sanitized = variant_ident_for(text);
         let variant_ident = raw_if_keyword(&sanitized);
         // A rename is needed when sanitizing changed the text OR when the
         // ident had to be keyword-escaped, so the wire format keeps the
         // original permissible value.
-        let needs_rename = sanitized != *text || variant_ident != sanitized;
+        let needs_rename = sanitized != text || variant_ident != sanitized;
         if needs_rename {
             writeln!(out, "    #[serde(rename = \"{}\")]", escape_str(text))?;
         }
@@ -799,9 +817,8 @@ fn render_id_type<W: Write>(
     let Some(id) = identifier_of(name, ctx.effective) else {
         return Ok(());
     };
-    let inner_of =
-        |id: &SlotDefinition| type_for_range(id.range.as_deref().unwrap_or("string"), ctx);
-    let range = id.range.as_deref().unwrap_or("string");
+    let inner_of = |id: &SlotDefinition| type_for_range(slot_range(id), ctx);
+    let range = slot_range(id);
     let eq_hash = type_supports_eq_hash(range, ctx.schema, ctx.roles, ctx.eq_hash_support);
     let primitive = field_primitive(ctx.schema, range).is_some();
     // `(true, true)` is `orders`, the predicate a map key is checked by.
@@ -1036,7 +1053,7 @@ fn render_class<W: Write>(
         .map(|(k, rs)| (k.clone(), rs.definition.clone()))
         .collect();
     let eq_hash_ok = eq_hash_support.get(name).copied().unwrap_or(false);
-    let derives = compute_struct_derives(&resolved, schema, eq_hash_ok);
+    let derives = compute_struct_derives(&resolved, ctx, eq_hash_ok);
     writeln!(out, "#[derive({derives})]")?;
     writeln!(out, "pub struct {} {{", type_ident(name))?;
 
@@ -1052,21 +1069,13 @@ fn render_class<W: Write>(
         let snake = snake_case(slot_name);
         let rust_field = raw_if_keyword(&snake);
         let ifabsent_default = field_default(slot, ctx);
-
         // An `ifabsent` that's set but gives the field no default falls
         // back to the normal rendering, flagged with a warning so the
         // dropped default is visible rather than silent.
         let optional = !must_be_present(slot);
-        if let (None, Some(expr)) = (&ifabsent_default, slot.ifabsent.as_deref()) {
-            let why = if slot.identifier {
-                "an identifier takes no default"
-            } else if referenced_id(slot, ctx.effective).is_some() {
-                "a reference takes no default"
-            } else if is_multivalued(slot) {
-                "a list or dict takes no default"
-            } else {
-                "it does not resolve to a known default"
-            };
+        if let Some((expr, Err(why))) = read_ifabsent(slot, ctx) {
+            // On one line, so none of it leaves the comment.
+            let expr = expr.split_whitespace().collect::<Vec<_>>().join(" ");
             let fallback = match (is_multivalued(slot), optional) {
                 (false, false) => "a required `T` with no default",
                 (false, true) => "`Option<T>` with no default",
@@ -1089,11 +1098,10 @@ fn render_class<W: Write>(
             )?;
         }
 
-        let rust_type = match &ifabsent_default {
-            // A resolved default is always present, so the faithful shape
-            // is the bare type, not `Option<T>`.
-            Some(d) => d.rust_type(),
-            None => field_type_for(name, slot_name, slot, ctx, any_of_enums),
+        let rust_type = if ifabsent_default.is_some() {
+            defaulted_type(slot, ctx)
+        } else {
+            field_type_for(name, slot_name, slot, ctx, any_of_enums)
         };
         render_doc_comment(out, "    ", slot.description.as_deref())?;
         if let Some(origin) = resolved_p[slot_name].provenance.origin_label(name) {
@@ -1109,16 +1117,16 @@ fn render_class<W: Write>(
         // LinkML reads an optional slot set to null as absent
         // (`conformance/probe_null_values.py`), and serde reads a defaulted
         // field, a `Vec`, or a map from its own shape only, so each optional
-        // one reads a null through a helper. A required list or dict takes
-        // no default: LinkML refuses it left out or set to null
+        // one reads a null through a helper. A required list or dict with
+        // no `ifabsent` takes no default: LinkML refuses it left out or null
         // (`conformance/probe_required_collections.py`).
-        if let Some(d) = &ifabsent_default {
+        if let Some(value) = ifabsent_default {
             let fn_name = ifabsent_default_fn_name(name, slot_name);
             serde_attrs.push(format!("default = \"{fn_name}\""));
             if optional {
                 serde_attrs.push(format!("deserialize_with = \"null_or_{fn_name}\""));
             }
-            ifabsent_default_fns.push((fn_name, rust_type.clone(), d.default_expr(), optional));
+            ifabsent_default_fns.push((fn_name, rust_type.clone(), value, optional));
         } else if optional && !is_multivalued(slot) {
             serde_attrs.push("default".to_string());
             serde_attrs.push("skip_serializing_if = \"Option::is_none\"".to_string());
@@ -1212,9 +1220,10 @@ fn render_class<W: Write>(
 /// Emit `impl <Name> { pub fn new(<required_fields…>) -> Self }` so
 /// downstream consumers can construct an instance without naming every
 /// optional field — surviving future schema additions of optional
-/// fields without breaking calling code. Skipped when the struct has
-/// no required fields, since `Default::default()` already covers that
-/// shape and an empty-arg `new()` would be redundant.
+/// fields without breaking calling code. A struct with no required field
+/// has a `Default` instead of an empty-arg `new()`: the derived one, or,
+/// where an `ifabsent` gives some field a value, one written here that
+/// holds it.
 #[allow(clippy::too_many_arguments)]
 fn render_constructor<W: Write>(
     out: &mut W,
@@ -1225,8 +1234,7 @@ fn render_constructor<W: Write>(
 ) -> fmt::Result {
     // A slot with a resolvable `ifabsent` default always has a value (the
     // default), so it's neither a required constructor param nor an
-    // `Option` set to `None` — the ctor initializes it from the generated
-    // default fn.
+    // `Option` set to `None` — the constructor writes the default.
     let params: Vec<(String, String)> = resolved
         .iter()
         .filter(|(_, slot)| must_be_present(slot) && field_default(slot, ctx).is_none())
@@ -1237,23 +1245,34 @@ fn render_constructor<W: Write>(
             )
         })
         .collect();
-    if params.is_empty() {
+    if !params.is_empty() {
+        let param_list = params
+            .iter()
+            .map(|(field, ty)| format!("{field}: {ty}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        writeln!(out, "impl {} {{", type_ident(name))?;
+        writeln!(out, "    pub fn new({param_list}) -> Self {{")?;
+    } else if resolved
+        .values()
+        .any(|slot| field_default(slot, ctx).is_some())
+    {
+        // By path: a class named `Default` would shadow the bare name.
+        writeln!(
+            out,
+            "impl ::core::default::Default for {} {{",
+            type_ident(name)
+        )?;
+        writeln!(out, "    fn default() -> Self {{")?;
+    } else {
         return Ok(());
     }
-    let param_list = params
-        .iter()
-        .map(|(field, ty)| format!("{field}: {ty}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    writeln!(out, "impl {} {{", type_ident(name))?;
-    writeln!(out, "    pub fn new({param_list}) -> Self {{")?;
     writeln!(out, "        Self {{")?;
     for (slot_name, slot) in resolved {
         let snake = snake_case(slot_name);
         let field = raw_if_keyword(&snake);
-        if let Some(d) = field_default(slot, ctx) {
-            writeln!(out, "            {field}: {},", d.default_expr())?;
+        if let Some(value) = field_default(slot, ctx) {
+            writeln!(out, "            {field}: {value},")?;
         } else if must_be_present(slot) {
             writeln!(out, "            {field},")?;
         } else if let Some(DictShape::Map(_)) = dict_shape(slot, ctx) {
@@ -1760,7 +1779,7 @@ fn render_designated_deserialize<W: Write>(
 /// per-class analysis the `eq_hash_ok` argument carries the result of.
 fn compute_struct_derives(
     slots: &BTreeMap<String, SlotDefinition>,
-    schema: &SchemaDefinition,
+    ctx: &RenderCtx<'_>,
     eq_hash_ok: bool,
 ) -> String {
     let mut derives = vec!["Debug", "Clone", "PartialEq"];
@@ -1774,7 +1793,7 @@ fn compute_struct_derives(
     // the default fn on deserialize.
     let all_default = slots
         .values()
-        .all(|slot| supports_default(slot) && resolve_ifabsent_default(slot, schema).is_none());
+        .all(|slot| supports_default(slot) && field_default(slot, ctx).is_none());
     if all_default {
         derives.push("Default");
     }
@@ -1838,7 +1857,7 @@ fn supports_default(slot: &SlotDefinition) -> bool {
     // `range: None` falls back to LinkML's implicit `default_range`,
     // which is `string` by convention — the same fallback `type_for_range`
     // applies. `String` implements `Default`.
-    let range = slot.range.as_deref().unwrap_or("string");
+    let range = slot_range(slot);
     matches!(
         range,
         // String-like primitives — all `Default`.
@@ -1959,6 +1978,15 @@ fn has_concrete_descendants(
     })
 }
 
+/// Whether `primitive` names a primitive whose Rust type is `String`: any that
+/// holds text, less the temporal ones the time crate has a type for. It has
+/// no one type for `date_or_datetime`.
+fn held_as_text(primitive: &str) -> bool {
+    crate::primitives::canonical_primitive(primitive).is_some()
+        && crate::primitives::is_text(primitive)
+        && !matches!(primitive, "date" | "datetime" | "time")
+}
+
 /// Map a LinkML range (primitive name, class name, enum name) to a Rust
 /// type. Range names that resolve to a trait class are rewritten to
 /// `<Name>Kind` so the field type is a sized closed enum of concrete
@@ -1980,8 +2008,7 @@ fn type_for_range(range: &str, ctx: &RenderCtx<'_>) -> String {
         None => range,
     };
     match canonical {
-        "string" | "uri" | "uriorcurie" | "curie" | "ncname" | "objectidentifier"
-        | "nodeidentifier" => "String".to_string(),
+        text if held_as_text(text) => "String".to_string(),
         "integer" => "i64".to_string(),
         "boolean" => "bool".to_string(),
         "float" | "double" | "decimal" => "f64".to_string(),
@@ -2134,214 +2161,162 @@ fn type_ident(name: &str) -> std::borrow::Cow<'_, str> {
     raw_if_keyword(name)
 }
 
-/// A resolved enum-valued `ifabsent` default: the slot's range enum and
-/// the matching permissible value, ready to render as
-/// `<enum_name>::<variant_path>`.
-struct IfAbsentEnumDefault {
-    /// The enum type name (the slot's `range`).
-    enum_name: String,
-    /// The variant path segment, already keyword-escaped
-    /// (e.g. `planned` or `r#virtual`).
-    variant_path: String,
+/// The value of a field its slot's `ifabsent` defaults, as a Rust
+/// expression of the type [`defaulted_type`] gives; `None` when the slot
+/// states no `ifabsent` or takes no default from it.
+fn field_default(slot: &SlotDefinition, ctx: &RenderCtx<'_>) -> Option<String> {
+    read_ifabsent(slot, ctx)?.1.ok()
 }
 
-/// A resolved `ifabsent` default ready to render in Rust codegen — either
-/// an enum variant or a scalar literal. Both forms render as a non-`Option`
-/// field initialized from a generated module-level default fn.
-enum IfAbsentDefault {
-    /// `<Enum>(<value>)` / bare permissible value resolved against the
-    /// slot's range enum.
-    Enum(IfAbsentEnumDefault),
-    /// A scalar form: `int(N)`, `float(F)`/`double(F)`, `string(S)`, or a
-    /// boolean. Carries the Rust field type and the default fn's return
-    /// expression.
-    Scalar {
-        /// The Rust field type (`i64`, `f64`, `String`, `bool`).
-        rust_type: String,
-        /// The default fn body, e.g. `8080`, `1.0f64`, `"svc".to_string()`,
-        /// or `true` — emitted verbatim as `fn …() -> <rust_type> { <expr> }`.
-        expr: String,
-    },
-}
-
-impl IfAbsentDefault {
-    /// The Rust field type this default renders as (non-`Option`).
-    fn rust_type(&self) -> String {
-        match self {
-            IfAbsentDefault::Enum(d) => type_ident(&d.enum_name).into_owned(),
-            IfAbsentDefault::Scalar { rust_type, .. } => rust_type.clone(),
-        }
-    }
-
-    /// The default fn body expression — the value the field takes when the
-    /// wire form omits it.
-    fn default_expr(&self) -> String {
-        match self {
-            IfAbsentDefault::Enum(d) => {
-                format!("{}::{}", type_ident(&d.enum_name), d.variant_path)
-            }
-            IfAbsentDefault::Scalar { expr, .. } => expr.clone(),
-        }
-    }
-}
-
-/// The `ifabsent` default a field takes, which an identifier or a
-/// reference never does: a defaulted identifier would give every record
-/// that leaves it out the same id, and either field keeps its id type.
-fn field_default(slot: &SlotDefinition, ctx: &RenderCtx<'_>) -> Option<IfAbsentDefault> {
-    if slot.identifier || referenced_id(slot, ctx.effective).is_some() {
-        return None;
-    }
-    resolve_ifabsent_default(slot, ctx.schema)
-}
-
-/// Resolve a non-multivalued slot's `ifabsent` to a renderable default —
-/// the enum form (delegated to [`resolve_ifabsent_enum_default`]) or one of
-/// the scalar forms (`int`, `float`/`double`, `string`, boolean). Returns
-/// `None` (signalling the `Option<T>` + warning fallback) for any form
-/// that doesn't parse or resolve.
-fn resolve_ifabsent_default(
-    slot: &SlotDefinition,
-    schema: &SchemaDefinition,
-) -> Option<IfAbsentDefault> {
-    if let Some(enum_default) = resolve_ifabsent_enum_default(slot, schema) {
-        return Some(IfAbsentDefault::Enum(enum_default));
-    }
-    resolve_ifabsent_scalar_default(slot)
-}
-
-/// Resolve a non-multivalued slot's `ifabsent` scalar form to its Rust type
-/// and default expression.
-///
-/// Accepted forms:
-/// - `int(N)` → `i64`, expr `N` (the integer literal, sign preserved).
-/// - `float(F)` / `double(F)` → `f64`, expr `F` (a float literal — a bare
-///   `1` is rendered `1f64` so it types as `f64`).
-/// - `string(S)` → `String`, expr `"<escaped S>".to_string()`.
-/// - boolean (`true`/`false`/`True`/`False`) → `bool`, expr `true`/`false`.
-///
-/// Returns `None` for the multivalued case, an absent `ifabsent`, or any
-/// form whose argument doesn't parse as the declared type.
-fn resolve_ifabsent_scalar_default(slot: &SlotDefinition) -> Option<IfAbsentDefault> {
-    if is_multivalued(slot) {
-        return None;
-    }
+/// The `ifabsent` a slot states, with the value it gives the field or why
+/// it gives none. The range decides the value's type and how the text
+/// reads, whatever type the form names
+/// (`conformance/probe_ifabsent_ranges.py`), and a list holds the value as
+/// its one element. LinkML reads an empty `ifabsent` as none.
+fn read_ifabsent<'s>(
+    slot: &'s SlotDefinition,
+    ctx: &RenderCtx<'_>,
+) -> Option<(&'s str, Result<String, &'static str>)> {
+    use crate::linkml_resolve::Holding;
     let ifabsent = slot.ifabsent.as_deref()?.trim();
-
-    // Bare boolean form: `true`/`false` (LinkML may capitalize them).
-    match ifabsent {
-        "true" | "True" => {
-            return Some(IfAbsentDefault::Scalar {
-                rust_type: "bool".to_string(),
-                expr: "true".to_string(),
-            });
-        }
-        "false" | "False" => {
-            return Some(IfAbsentDefault::Scalar {
-                rust_type: "bool".to_string(),
-                expr: "false".to_string(),
-            });
-        }
-        _ => {}
+    if ifabsent.is_empty() {
+        return None;
     }
-
-    // `<form>(<arg>)` forms.
-    let (form, arg) = ifabsent.strip_suffix(')').and_then(|s| s.split_once('('))?;
-    let form = form.trim();
-    let arg = arg.trim();
-
-    match form {
-        "int" => {
-            // Validate it's an integer so an unparseable arg falls back to
-            // the warning path rather than emitting code that won't compile.
-            let n: i64 = arg.parse().ok()?;
-            Some(IfAbsentDefault::Scalar {
-                rust_type: "i64".to_string(),
-                expr: n.to_string(),
-            })
+    // Every record that left an identifier or key out would share it.
+    let value = if slot.identifier {
+        Err("an identifier takes no default")
+    } else if slot.key {
+        Err("a key takes no default")
+    } else if !slot.any_of.is_empty() {
+        Err("a union takes no default")
+    } else {
+        match slot_holding(slot, ctx.effective) {
+            Some((_, Holding::Reference(_))) => Err("a reference takes no default"),
+            Some(_) => Err("a record takes no default"),
+            None => ifabsent_value(ifabsent, slot_range(slot), ctx.schema),
         }
-        "float" | "double" => {
-            let f: f64 = arg.parse().ok()?;
-            // Render with an `f64` suffix so a whole-number default like
-            // `float(1)` types as a float, not an integer literal.
-            let expr = if arg.contains(['.', 'e', 'E']) {
-                arg.to_string()
-            } else {
-                format!("{f}f64")
-            };
-            Some(IfAbsentDefault::Scalar {
-                rust_type: "f64".to_string(),
-                expr,
-            })
+    };
+    let value = value.map(|value| {
+        if is_multivalued(slot) {
+            format!("vec![{value}]")
+        } else {
+            value
         }
-        "string" => Some(IfAbsentDefault::Scalar {
-            rust_type: "String".to_string(),
-            expr: format!("\"{}\".to_string()", escape_str(arg)),
-        }),
-        _ => None,
+    });
+    Some((ifabsent, value))
+}
+
+/// The type of a field that always has a value: its range's, or a list of it.
+fn defaulted_type(slot: &SlotDefinition, ctx: &RenderCtx<'_>) -> String {
+    let base = type_for_range(slot_range(slot), ctx);
+    if is_multivalued(slot) {
+        format!("Vec<{base}>")
+    } else {
+        base
     }
 }
 
-/// Resolve a non-multivalued slot's `ifabsent` against the schema's enums
-/// when the slot's `range` is an enum.
-///
-/// Accepts both the explicit `<EnumName>(<value>)` form and the bare
-/// `<value>` form (resolved against the slot's `range` enum). Returns
-/// `Some` only when the range is a defined enum, the (optional) enum
-/// prefix matches the range, and the value is one of that enum's
-/// permissible values. Returns `None` (signalling fallback) for any
-/// unresolvable case: no `ifabsent`, multivalued, non-enum range, a
-/// mismatched enum prefix, or an unknown permissible value.
-fn resolve_ifabsent_enum_default(
-    slot: &SlotDefinition,
-    schema: &SchemaDefinition,
-) -> Option<IfAbsentEnumDefault> {
-    if is_multivalued(slot) {
-        return None;
-    }
-    let ifabsent = slot.ifabsent.as_deref()?.trim();
-    let range = slot.range.as_deref()?;
-    let enum_def = schema.enums.get(range)?;
+/// A slot's range, or the `string` one that states none has.
+fn slot_range(slot: &SlotDefinition) -> &str {
+    slot.range.as_deref().unwrap_or("string")
+}
 
-    // Parse `<EnumName>(<value>)` or bare `<value>`.
-    let value = match ifabsent.strip_suffix(')').and_then(|s| s.split_once('(')) {
-        Some((prefix, value)) => {
-            // Explicit enum prefix must name the slot's range enum.
-            if prefix.trim() != range {
-                return None;
-            }
-            value.trim()
-        }
+/// Read an `ifabsent` as a value of `range`, a Rust expression, or say why
+/// it gives none: text the range cannot hold, a class, or a range with no
+/// literal here (a date or a time).
+fn ifabsent_value(
+    ifabsent: &str,
+    range: &str,
+    schema: &SchemaDefinition,
+) -> Result<String, &'static str> {
+    let text = ifabsent_text(ifabsent)
+        .ok_or("its value holds a parenthesis or quote that could end it")?;
+    let value = match field_primitive(schema, range) {
+        None => enum_value(text, range, schema),
+        Some(primitive) if held_as_text(primitive) => (!IFABSENT_KEYWORDS.contains(&ifabsent))
+            .then(|| format!("\"{}\".to_string()", escape_str(text))),
+        Some("integer") => integer_value(text).map(|n| n.to_string()),
+        // `Debug` always spells a finite float as a float literal.
+        Some("float" | "double" | "decimal") => text
+            .parse()
+            .ok()
+            .filter(|f: &f64| f.is_finite())
+            .map(|f| format!("{f:?}")),
+        Some("boolean") => match text {
+            "true" | "True" => Some("true".to_string()),
+            "false" | "False" => Some("false".to_string()),
+            _ => None,
+        },
+        Some(_) => None,
+    };
+    value.ok_or("it gives no default the slot's range can hold")
+}
+
+/// The bare `ifabsent` forms LinkML computes a value for, rather than
+/// reading as text.
+const IFABSENT_KEYWORDS: [&str; 7] = [
+    "bnode",
+    "class_curie",
+    "class_uri",
+    "default_ns",
+    "default_range",
+    "slot_curie",
+    "slot_uri",
+];
+
+/// The value an `ifabsent` states: what a `<form>(<value>)` holds, less one
+/// pair of quotes around it, or the whole text when it has no form. `None`
+/// when a parenthesis inside a form, or its own quote inside a quoted value,
+/// could end the value early, as each does in LinkML's reading.
+fn ifabsent_text(ifabsent: &str) -> Option<&str> {
+    let is_name =
+        |form: &str| !form.is_empty() && form.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let form = ifabsent
+        .strip_suffix(')')
+        .and_then(|s| s.split_once('('))
+        .filter(|(form, _)| is_name(form));
+    let text = match form {
+        Some((_, value)) if value.contains(['(', ')']) => return None,
+        Some((_, value)) => value.trim(),
         None => ifabsent,
     };
-
-    // The value must be a permissible value of the range enum. Match on
-    // the rendered text (`value.text` when present, else the map key),
-    // mirroring how `render_enum` chooses the variant ident.
-    let matches = enum_def.permissible_values.iter().find(|(key, pv)| {
-        let text = if pv.text.is_empty() {
-            key.as_str()
-        } else {
-            pv.text.as_str()
-        };
-        text == value
-    })?;
-    let (key, pv) = matches;
-    let text = if pv.text.is_empty() {
-        key.as_str()
-    } else {
-        pv.text.as_str()
-    };
-    let variant_path = raw_if_keyword(&variant_ident_for(text)).into_owned();
-    Some(IfAbsentEnumDefault {
-        enum_name: range.to_string(),
-        variant_path,
-    })
+    for quote in ['"', '\''] {
+        if let Some(inner) = text.strip_prefix(quote).and_then(|t| t.strip_suffix(quote)) {
+            return (!inner.contains(quote)).then_some(inner);
+        }
+    }
+    Some(text)
 }
 
-/// Name of the module-level default fn for a slot's `ifabsent` enum
-/// default. Collision-free per (struct, field): `default_<struct>_<field>`
-/// in snake_case.
+/// The integer `text` spells, a fraction of nothing but zeros (`3.0`) aside.
+fn integer_value(text: &str) -> Option<i64> {
+    let whole = match text.split_once('.') {
+        Some((whole, fraction)) if fraction.bytes().all(|b| b == b'0') => whole,
+        _ => text,
+    };
+    whole.parse().ok()
+}
+
+/// The variant of the enum `range` whose permissible value is `text`, as
+/// [`render_enum`] names it.
+fn enum_value(text: &str, range: &str, schema: &SchemaDefinition) -> Option<String> {
+    schema
+        .enums
+        .get(range)?
+        .permissible_values
+        .iter()
+        .find(|(key, value)| permissible_text(key, value) == text)?;
+    let variant = variant_ident_for(text);
+    Some(format!(
+        "{}::{}",
+        type_ident(range),
+        raw_if_keyword(&variant)
+    ))
+}
+
+/// Name of the module-level default fn for a slot's `ifabsent` default.
+/// Collision-free per (struct, field): `default_<struct>_<field>` in
+/// snake_case.
 fn ifabsent_default_fn_name(class_name: &str, slot_name: &str) -> String {
     format!(
         "default_{}_{}",
@@ -2799,6 +2774,35 @@ mod tests {
             err.to_string().contains("Evil"),
             "error must name the offending entity; got: {err}"
         );
+    }
+
+    #[test]
+    fn a_range_that_cannot_be_a_rust_type_name_is_rejected_loudly() {
+        for (held, range) in [
+            (
+                "range: 'String>, pub injected: Option<String'",
+                "String>, pub injected: Option<String",
+            ),
+            ("any_of: [{range: string}, {range: 'A, B'}]", "A, B"),
+        ] {
+            let schema = schema_from_yaml(&format!(
+                "name: s\nclasses:\n  Config:\n    attributes:\n      held: {{{held}}}\n"
+            ));
+            let err = try_write(&schema).expect_err("the range would be written as tokens");
+            assert!(
+                err.to_string()
+                    .contains(&format!("range `{range}` of slot `held`")),
+                "`{held}`; got: {err}"
+            );
+        }
+        let unresolved = schema_from_yaml(
+            "name: s\nclasses:\n  Config:\n    attributes:\n      held: {range: Elsewhere}\n",
+        );
+        try_write(&unresolved).expect("a name another schema may define is kept");
+        let defined = schema_from_yaml(
+            "name: s\ntypes:\n  positive-integer: {typeof: integer}\n  free-form: {}\nclasses:\n  Config:\n    attributes:\n      held: {range: positive-integer}\n      other: {range: free-form}\n",
+        );
+        try_write(&defined).expect("a defined type is written as its Rust type, not its name");
     }
 
     #[test]
@@ -3411,6 +3415,11 @@ classes:
             .collect()
     }
 
+    fn struct_derives(slots: &BTreeMap<String, SlotDefinition>) -> String {
+        let schema = SchemaDefinition::new("s");
+        compute_struct_derives(slots, &chrono_ctx(&schema, &BTreeMap::new()), false)
+    }
+
     #[test]
     fn derives_include_default_when_every_field_supports_it() {
         let slots = slots_from(&[
@@ -3418,7 +3427,7 @@ classes:
             ("multi", slot_shape(Some("string"), true, true)),
             ("required_string", slot_shape(Some("string"), true, false)),
         ]);
-        let derives = compute_struct_derives(&slots, &SchemaDefinition::new("s"), false);
+        let derives = struct_derives(&slots);
         assert!(derives.contains("Default"), "got: {derives}");
         assert!(derives.contains("PartialEq"));
     }
@@ -3429,7 +3438,7 @@ classes:
             ("created", slot_shape(Some("datetime"), true, false)),
             ("label", slot_shape(Some("string"), true, false)),
         ]);
-        let derives = compute_struct_derives(&slots, &SchemaDefinition::new("s"), false);
+        let derives = struct_derives(&slots);
         assert!(!derives.contains("Default"), "got: {derives}");
         // PartialEq stays — datetime supports it.
         assert!(derives.contains("PartialEq"));
@@ -3438,7 +3447,7 @@ classes:
     #[test]
     fn derives_always_include_debug_clone_partialeq_serde() {
         let slots = slots_from(&[("required_class", slot_shape(Some("SomeClass"), true, false))]);
-        let derives = compute_struct_derives(&slots, &SchemaDefinition::new("s"), false);
+        let derives = struct_derives(&slots);
         assert!(derives.contains("Debug"));
         assert!(derives.contains("Clone"));
         assert!(derives.contains("PartialEq"));
@@ -3449,7 +3458,7 @@ classes:
     #[test]
     fn derives_for_empty_struct_include_default() {
         // No fields → everything supports Default vacuously.
-        let derives = compute_struct_derives(&BTreeMap::new(), &SchemaDefinition::new("s"), false);
+        let derives = struct_derives(&BTreeMap::new());
         assert!(derives.contains("Default"));
     }
 
@@ -4640,37 +4649,11 @@ classes:
     }
 
     #[test]
-    fn render_class_falls_back_with_warning_for_non_enum_ifabsent_range() {
-        // `ifabsent` with an enum prefix that doesn't name a defined enum
-        // (here the range isn't an enum at all) cannot resolve: warning +
-        // `Option<T>` fallback, no default fn.
-        let mut schema = SchemaDefinition::new("s");
-        let mut status = SlotDefinition::new("status");
-        status.range = Some("string".to_string());
-        status.ifabsent = Some("ItemStatus(planned)".to_string());
-        let mut class = ClassDefinition::new("PlacedItem");
-        class.attributes.insert("status".to_string(), status);
-        schema
-            .classes
-            .insert("PlacedItem".to_string(), class.clone());
-
-        let out = render_placed_item(&schema, &class);
-        assert!(
-            out.contains("// WARNING"),
-            "ifabsent over a non-enum range should warn; got:\n{out}"
-        );
-        assert!(
-            ast::fn_returns(&out, "default_placed_item_status").is_none(),
-            "no default fn for a non-enum ifabsent range; got:\n{out}"
-        );
-    }
-
-    #[test]
     fn render_class_emits_ifabsent_scalar_defaults() {
         // Each scalar `ifabsent` form renders as a non-`Option` field of
         // the form's Rust type, with `#[serde(default = "<fn>")]` and a
         // module-level default fn returning the literal: `int(N)` → `i64`,
-        // `float(F)`/`double(F)` → `f64` (whole numbers suffixed so they
+        // `float(F)`/`double(F)` → `f64` (whole numbers spelled so they
         // type as floats), `string(S)` → `String` (escaped), boolean →
         // `bool` (case-insensitive `true`/`false`).
         let mut schema = SchemaDefinition::new("s");
@@ -4731,8 +4714,8 @@ classes:
         );
         assert!(
             ast::fn_returns(&out, "default_config_scale")
-                == Some((ast::ty("f64"), ast::block("{ 2f64 }"))),
-            "whole-number double should be suffixed to type as f64; got:\n{out}"
+                == Some((ast::ty("f64"), ast::block("{ 2.0 }"))),
+            "whole-number double should be spelled as a float literal; got:\n{out}"
         );
         assert!(
             ast::fn_returns(&out, "default_config_prefix")
@@ -4751,29 +4734,354 @@ classes:
         );
     }
 
-    #[test]
-    fn resolve_ifabsent_scalar_default_escapes_string_literal() {
-        // A `string(...)` default whose argument contains a quote or
-        // backslash must be escaped so the generated `"…".to_string()`
-        // literal compiles.
-        let mut slot = SlotDefinition::new("label");
-        slot.range = Some("string".to_string());
-        slot.ifabsent = Some("string(a\"b\\c)".to_string());
-        let Some(IfAbsentDefault::Scalar { expr, .. }) = resolve_ifabsent_scalar_default(&slot)
-        else {
-            panic!("string(...) form should resolve to a scalar default");
-        };
-        assert_eq!(expr, "\"a\\\"b\\\\c\".to_string()");
+    /// A `Config` class whose one slot, `held`, has the body `slot`.
+    fn render_held(slot: &str) -> String {
+        RustWriter::new().render(&schema_from_yaml(&format!(
+            "\
+name: s
+types:
+  Score: {{typeof: integer}}
+enums:
+  Stage:
+    permissible_values:
+      planned: {{}}
+      placed: {{}}
+      in-transit: {{}}
+classes:
+  Depot:
+    attributes:
+      label: {{}}
+  Config:
+    attributes:
+      held: {{{slot}}}
+"
+        )))
     }
 
     #[test]
-    fn resolve_ifabsent_scalar_default_rejects_unparseable_numeric() {
-        // An `int(...)` whose argument isn't an integer falls through to
-        // the `None` fallback rather than emitting non-compiling code.
-        let mut slot = SlotDefinition::new("port");
-        slot.range = Some("integer".to_string());
-        slot.ifabsent = Some("int(not-a-number)".to_string());
-        assert!(resolve_ifabsent_scalar_default(&slot).is_none());
+    fn the_range_types_a_defaulted_field_and_ifabsent_supplies_its_value() {
+        for (slot, ty, value) in [
+            ("range: float, ifabsent: int(3)", "f64", "3.0"),
+            ("range: float, ifabsent: '2.5'", "f64", "2.5"),
+            ("range: double, ifabsent: float(.5)", "f64", "0.5"),
+            ("range: decimal, ifabsent: decimal(1.5)", "f64", "1.5"),
+            ("range: integer, ifabsent: string(7)", "i64", "7"),
+            ("range: integer, ifabsent: int(-7)", "i64", "-7"),
+            ("range: integer, ifabsent: float(3.0)", "i64", "3"),
+            (
+                "range: integer, ifabsent: float(9007199254740993.0)",
+                "i64",
+                "9007199254740993",
+            ),
+            ("range: Score, ifabsent: string(3)", "i64", "3"),
+            (
+                "range: string, ifabsent: (a)",
+                "String",
+                "\"(a)\".to_string()",
+            ),
+            (
+                "range: string, ifabsent: my_form(a)",
+                "String",
+                "\"a\".to_string()",
+            ),
+            (
+                "range: string, ifabsent: 'true'",
+                "String",
+                "\"true\".to_string()",
+            ),
+            (
+                "range: string, ifabsent: int(5)",
+                "String",
+                "\"5\".to_string()",
+            ),
+            (
+                "range: string, ifabsent: Stage(planned)",
+                "String",
+                "\"planned\".to_string()",
+            ),
+            ("ifabsent: plain", "String", "\"plain\".to_string()"),
+            (
+                "range: string, ifabsent: see (a)",
+                "String",
+                "\"see (a)\".to_string()",
+            ),
+            ("ifabsent: string()", "String", "\"\".to_string()"),
+            (
+                "ifabsent: 'string(\"plain\")'",
+                "String",
+                "\"plain\".to_string()",
+            ),
+            (
+                "ifabsent: \"string('plain')\"",
+                "String",
+                "\"plain\".to_string()",
+            ),
+            ("ifabsent: '\"plain\"'", "String", "\"plain\".to_string()"),
+            (
+                "range: curie, ifabsent: curie(ex:a)",
+                "String",
+                "\"ex:a\".to_string()",
+            ),
+            ("ifabsent: 'string(\"a)'", "String", "\"\\\"a\".to_string()"),
+            (
+                "ifabsent: 'string(a\"b\\c)'",
+                "String",
+                "\"a\\\"b\\\\c\".to_string()",
+            ),
+            ("ifabsent: string(bnode)", "String", "\"bnode\".to_string()"),
+            (
+                "range: uri, ifabsent: 'uri(https://example.org/a)'",
+                "String",
+                "\"https://example.org/a\".to_string()",
+            ),
+            (
+                "range: jsonpointer, ifabsent: string(/a/b)",
+                "String",
+                "\"/a/b\".to_string()",
+            ),
+            (
+                "range: jsonpath, ifabsent: $.a",
+                "String",
+                "\"$.a\".to_string()",
+            ),
+            (
+                "range: sparqlpath, ifabsent: string(ex:a)",
+                "String",
+                "\"ex:a\".to_string()",
+            ),
+            (
+                "range: date_or_datetime, ifabsent: string(2020-01-02)",
+                "String",
+                "\"2020-01-02\".to_string()",
+            ),
+            ("range: boolean, ifabsent: string(true)", "bool", "true"),
+            ("range: boolean, ifabsent: boolean(False)", "bool", "false"),
+            (
+                "range: Stage, ifabsent: string(planned)",
+                "Stage",
+                "Stage::planned",
+            ),
+            (
+                "range: Stage, ifabsent: in-transit",
+                "Stage",
+                "Stage::in_transit",
+            ),
+            (
+                "range: Stage, ifabsent: Phase(placed)",
+                "Stage",
+                "Stage::placed",
+            ),
+            (
+                "multivalued: true, ifabsent: string(x)",
+                "Vec<String>",
+                "vec![\"x\".to_string()]",
+            ),
+            (
+                "range: float, multivalued: true, required: true, ifabsent: int(3)",
+                "Vec<f64>",
+                "vec![3.0]",
+            ),
+            (
+                "range: Stage, multivalued: true, ifabsent: planned",
+                "Vec<Stage>",
+                "vec![Stage::planned]",
+            ),
+        ] {
+            let out = render_held(slot);
+            assert_eq!(
+                (
+                    ast::field_type(&out, "Config", "held"),
+                    ast::fn_returns(&out, "default_config_held"),
+                ),
+                (
+                    Some(ast::ty(ty)),
+                    Some((ast::ty(ty), ast::block(&format!("{{ {value} }}"))))
+                ),
+                "`{slot}`; got:\n{out}"
+            );
+            assert!(!out.contains("// WARNING"), "`{slot}`; got:\n{out}");
+        }
+    }
+
+    #[test]
+    fn an_ifabsent_its_range_cannot_hold_warns_and_keeps_the_range_type() {
+        let unresolved = "it gives no default the slot's range can hold";
+        let unclear = "its value holds a parenthesis or quote that could end it";
+        for (slot, ty, why) in [
+            (
+                "range: integer, ifabsent: string(big)",
+                "Option<i64>",
+                unresolved,
+            ),
+            (
+                "range: integer, ifabsent: float(2.5)",
+                "Option<i64>",
+                unresolved,
+            ),
+            (
+                "range: integer, ifabsent: float(4503599627370497.4)",
+                "Option<i64>",
+                unresolved,
+            ),
+            (
+                "range: float, ifabsent: float(big)",
+                "Option<f64>",
+                unresolved,
+            ),
+            (
+                "range: float, ifabsent: float(inf)",
+                "Option<f64>",
+                unresolved,
+            ),
+            (
+                "range: boolean, ifabsent: int(1)",
+                "Option<bool>",
+                unresolved,
+            ),
+            (
+                "range: date, ifabsent: string(2020-01-02)",
+                "Option<chrono::NaiveDate>",
+                unresolved,
+            ),
+            (
+                "range: Stage, ifabsent: string(shipped)",
+                "Option<Stage>",
+                unresolved,
+            ),
+            ("ifabsent: class_curie", "Option<String>", unresolved),
+            ("ifabsent: bnode", "Option<String>", unresolved),
+            ("ifabsent: default_range", "Option<String>", unresolved),
+            (
+                "range: integer, required: true, ifabsent: string(big)",
+                "i64",
+                unresolved,
+            ),
+            (
+                "range: integer, multivalued: true, required: true, ifabsent: string(big)",
+                "Vec<i64>",
+                unresolved,
+            ),
+            (
+                "range: integer, multivalued: true, ifabsent: string(big)",
+                "Vec<i64>",
+                unresolved,
+            ),
+            ("ifabsent: f(x) and g(y)", "Option<String>", unclear),
+            ("ifabsent: string(a(b))", "Option<String>", unclear),
+            ("ifabsent: '\"a\" or \"b\"'", "Option<String>", unclear),
+            (
+                "range: Depot, ifabsent: string(d1)",
+                "Option<Box<Depot>>",
+                "a record takes no default",
+            ),
+            (
+                "range: Depot, multivalued: true, ifabsent: string(d1)",
+                "Vec<Depot>",
+                "a record takes no default",
+            ),
+            (
+                "range: string, any_of: [{range: string}, {range: integer}], ifabsent: int(3)",
+                "Option<ConfigHeld>",
+                "a union takes no default",
+            ),
+        ] {
+            let out = render_held(slot);
+            let fallback = match (ty.starts_with("Vec"), slot.contains("required: true")) {
+                (false, true) => "a required `T` with no default",
+                (false, false) => "`Option<T>` with no default",
+                (true, true) => "a required collection with no default",
+                (true, false) => "a collection that is empty when left out",
+            };
+            assert_eq!(
+                (
+                    ast::field_type(&out, "Config", "held"),
+                    ast::fn_returns(&out, "default_config_held"),
+                ),
+                (Some(ast::ty(ty)), None),
+                "`{slot}`; got:\n{out}"
+            );
+            assert!(
+                out.contains("// WARNING: slot `held` declares `ifabsent: ")
+                    && out.contains(&format!("{why}; field falls back to {fallback}.")),
+                "`{slot}` warns that {why}, leaving {fallback}; got:\n{out}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_defaulted_list_reads_null_as_its_default_and_is_written_when_empty() {
+        let optional = render_held("multivalued: true, ifabsent: string(x)");
+        assert!(
+            optional.contains(
+                "#[serde(default = \"default_config_held\", \
+                 deserialize_with = \"null_or_default_config_held\")]"
+            ),
+            "an empty list left out would read back as the default; got:\n{optional}"
+        );
+        let required = render_held("multivalued: true, required: true, ifabsent: string(x)");
+        assert!(
+            required.contains("#[serde(default = \"default_config_held\")]")
+                && !required.contains("fn new("),
+            "a required list with a default refuses null and is no parameter; got:\n{required}"
+        );
+    }
+
+    #[test]
+    fn a_struct_that_needs_no_argument_has_a_default_holding_its_declared_values() {
+        const DERIVED: &str = "Default, serde::Serialize, serde::Deserialize)]\npub struct Config ";
+        const WRITTEN: &str = "impl ::core::default::Default for Config {";
+
+        let undefaulted = render_held("range: integer, ifabsent: string(big)");
+        assert!(
+            undefaulted.contains(DERIVED) && !undefaulted.contains(WRITTEN),
+            "no declared value, so the derived one is right; got:\n{undefaulted}"
+        );
+        let defaulted = render_held("range: integer, ifabsent: int(3)");
+        assert!(
+            !defaulted.contains(DERIVED)
+                && defaulted.contains(WRITTEN)
+                && defaulted.contains("            held: 3,\n"),
+            "a derived `Default` would hold 0; got:\n{defaulted}"
+        );
+        let required = RustWriter::new().render(&schema_from_yaml(
+            "\
+name: s
+classes:
+  Config:
+    attributes:
+      label: {required: true}
+      held: {range: integer, ifabsent: int(3)}
+",
+        ));
+        assert!(
+            required.contains("pub fn new(label: String) -> Self {")
+                && !required.contains(DERIVED)
+                && !required.contains(WRITTEN),
+            "a field with no value to give takes it in `new()`; got:\n{required}"
+        );
+    }
+
+    #[test]
+    fn an_empty_ifabsent_states_no_default() {
+        let out = render_held("ifabsent: ''");
+        assert_eq!(
+            ast::field_type(&out, "Config", "held"),
+            Some(ast::ty("Option<String>"))
+        );
+        assert!(
+            !out.contains("// WARNING"),
+            "nothing was dropped; got:\n{out}"
+        );
+    }
+
+    #[test]
+    fn an_ifabsent_of_several_lines_stays_inside_its_warning_comment() {
+        let out = render_held("range: integer, ifabsent: \"big\\npub injected: i64,\"");
+        assert!(
+            out.contains("declares `ifabsent: big pub injected: i64,`, but"),
+            "got:\n{out}"
+        );
+        assert_eq!(ast::field_type(&out, "Config", "injected"), None);
     }
 
     #[test]
@@ -5549,44 +5857,6 @@ classes:
         }
     }
 
-    #[test]
-    fn a_list_that_declares_ifabsent_warns_that_no_default_is_generated() {
-        let out = RustWriter::new().render(&schema_from_yaml(
-            "\
-name: cellar
-classes:
-  Vault:
-    attributes:
-      id: {identifier: true}
-      codes: {multivalued: true, required: true, ifabsent: string(x)}
-      notes: {multivalued: true, ifabsent: string(y)}
-",
-        ));
-
-        for (slot, expr, fallback) in [
-            (
-                "codes",
-                "string(x)",
-                "back to a required collection with no default",
-            ),
-            (
-                "notes",
-                "string(y)",
-                "back to a collection that is empty when left out",
-            ),
-        ] {
-            let warning = out
-                .split("// WARNING: ")
-                .find(|w| w.starts_with(&format!("slot `{slot}` declares `ifabsent: {expr}`")));
-            assert!(
-                warning.is_some_and(
-                    |w| w.contains("a list or dict takes no default") && w.contains(fallback)
-                ),
-                "`{slot}` warns that a list takes no default and names its fallback; got:\n{out}"
-            );
-        }
-    }
-
     // ----- escape_str --------------------------------------------------
 
     #[test]
@@ -6086,8 +6356,19 @@ classes:
   Wine:
     attributes:
       made_by: {range: Winery, ifabsent: string(acme)}
+  Bin:
+    attributes:
+      code: {key: true, ifabsent: string(x)}
 ",
         ));
+        assert!(
+            ast::field_type(&out, "Bin", "code") == Some(ast::ty("String"))
+                && ast::fn_returns(&out, "default_bin_code").is_none()
+                && out.contains("pub fn new(code: String) -> Self {")
+                && !out.contains("Default for Bin")
+                && out.contains("a key takes no default"),
+            "two records that left the key out would share it; got:\n{out}"
+        );
         assert_eq!(
             ast::field_type(&out, "Winery", "id"),
             Some(ast::ty("WineryId"))

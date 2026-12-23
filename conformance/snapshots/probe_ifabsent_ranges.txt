@@ -1,0 +1,244 @@
+== float, int form: {range: float, ifabsent: int(3)}
+   gen-pydantic: Optional[float] = Field(default=3)
+   pydantic holds: 3.0 (float)
+   dataclass holds: 3.0 (float)
+== float, float form: {range: float, ifabsent: float(2.5)}
+   gen-pydantic: Optional[float] = Field(default=2.5)
+   pydantic holds: 2.5 (float)
+   dataclass holds: 2.5 (float)
+== float, bare: {range: float, ifabsent: '2.5'}
+   gen-pydantic: Optional[float] = Field(default=2.5)
+   pydantic holds: 2.5 (float)
+   dataclass holds: 2.5 (float)
+== float, exponent: {range: float, ifabsent: float(1e3)}
+   gen-pydantic: Optional[float] = Field(default=1e3)
+   pydantic holds: 1000.0 (float)
+   dataclass holds: 1000.0 (float)
+== float, not a number: {range: float, ifabsent: float(big)}
+   gen-pydantic: Optional[float] = Field(default=big)
+   pydantic holds: NameError: name 'big' is not defined
+   dataclass holds: NameError: name 'big' is not defined
+== double, int form: {range: double, ifabsent: int(3)}
+   gen-pydantic: Optional[float] = Field(default=3)
+   pydantic holds: 3.0 (float)
+   dataclass holds: 3.0 (float)
+== integer, int form: {range: integer, ifabsent: int(-7)}
+   gen-pydantic: Optional[int] = Field(default=-7)
+   pydantic holds: -7 (int)
+   dataclass holds: -7 (int)
+== integer, string form: {range: integer, ifabsent: string(7)}
+   gen-pydantic: Optional[int] = Field(default=7)
+   pydantic holds: 7 (int)
+   dataclass holds: 7 (int)
+== integer, bare: {range: integer, ifabsent: '7'}
+   gen-pydantic: Optional[int] = Field(default=7)
+   pydantic holds: 7 (int)
+   dataclass holds: 7 (int)
+== integer, whole float: {range: integer, ifabsent: float(3.0)}
+   gen-pydantic: Optional[int] = Field(default=3.0)
+   pydantic holds: 3 (int)
+   dataclass holds: 3 (int)
+== integer, fraction: {range: integer, ifabsent: float(2.5)}
+   gen-pydantic: Optional[int] = Field(default=2.5)
+   pydantic holds: ValidationError: 1 validation error for Parcel
+   dataclass holds: 2 (int)
+== integer, exponent: {range: integer, ifabsent: float(1e3)}
+   gen-pydantic: Optional[int] = Field(default=1e3)
+   pydantic holds: 1000 (int)
+   dataclass holds: 1000 (int)
+== integer, word: {range: integer, ifabsent: string(big)}
+   gen-pydantic: Optional[int] = Field(default=big)
+   pydantic holds: NameError: name 'big' is not defined
+   dataclass holds: NameError: name 'big' is not defined
+== string, bare true: {range: string, ifabsent: 'true'}
+   gen-pydantic: Optional[str] = Field(default="true")
+   pydantic holds: 'true' (str)
+   dataclass holds: 'true' (str)
+== string, bare word: {range: string, ifabsent: plain}
+   gen-pydantic: Optional[str] = Field(default="plain")
+   pydantic holds: 'plain' (str)
+   dataclass holds: 'plain' (str)
+== string, string form: {range: string, ifabsent: string(plain)}
+   gen-pydantic: Optional[str] = Field(default="plain")
+   pydantic holds: 'plain' (str)
+   dataclass holds: 'plain' (str)
+== string, quoted: {range: string, ifabsent: 'string("plain")'}
+   gen-pydantic: Optional[str] = Field(default="plain")
+   pydantic holds: 'plain' (str)
+   dataclass holds: 'plain' (str)
+== string, single quotes: {range: string, ifabsent: "string('plain')"}
+   gen-pydantic: Optional[str] = Field(default="plain")
+   pydantic holds: 'plain' (str)
+   dataclass holds: 'plain' (str)
+== string, quoted with no form: {range: string, ifabsent: '"plain"'}
+   gen-pydantic: Optional[str] = Field(default="plain")
+   pydantic holds: 'plain' (str)
+   dataclass holds: 'plain' (str)
+== string, one quote: {range: string, ifabsent: 'string("a)'}
+   gen-pydantic: Optional[str] = Field(default="a")
+   pydantic holds: 'a' (str)
+   dataclass holds: 'a' (str)
+== string, quote inside: {range: string, ifabsent: 'string(a"b)'}
+   gen-pydantic: Optional[str] = Field(default="a")
+   pydantic holds: 'a' (str)
+   dataclass holds: 'a' (str)
+== string, parentheses alone: {range: string, ifabsent: (a)}
+   gen-pydantic: Optional[str] = Field(default="")
+   pydantic holds: '' (str)
+   dataclass holds: '' (str)
+== string, parentheses after text: {range: string, ifabsent: see (a)}
+   gen-pydantic: Optional[str] = Field(default="see ")
+   pydantic holds: 'see ' (str)
+   dataclass holds: 'see ' (str)
+== string, two forms: {range: string, ifabsent: f(x) and g(y)}
+   gen-pydantic: Optional[str] = Field(default="x")
+   pydantic holds: 'x' (str)
+   dataclass holds: 'x' (str)
+== string, form in a form: {range: string, ifabsent: string(a(b))}
+   gen-pydantic: Optional[str] = Field(default="a")
+   pydantic holds: 'a' (str)
+   dataclass holds: 'a' (str)
+== string, two quoted: {range: string, ifabsent: '"a" or "b"'}
+   gen-pydantic: Optional[str] = Field(default="a")
+   pydantic holds: 'a' (str)
+   dataclass holds: 'a' (str)
+== string, empty: {range: string, ifabsent: string()}
+   gen-pydantic: Optional[str] = Field(default="")
+   pydantic holds: '' (str)
+   dataclass holds: '' (str)
+== string, int form: {range: string, ifabsent: int(5)}
+   gen-pydantic: Optional[str] = Field(default="5")
+   pydantic holds: '5' (str)
+   dataclass holds: '5' (str)
+== string, no range: {ifabsent: int(5)}
+   gen-pydantic: Optional[str] = Field(default="5")
+   pydantic holds: '5' (str)
+   dataclass holds: '5' (str)
+== string, class_curie: {range: string, ifabsent: class_curie}
+   gen-pydantic: Optional[str] = Field(default="class_curie")
+   pydantic holds: 'class_curie' (str)
+   dataclass holds: 'class_curie' (str)
+== string, default_range: {range: string, ifabsent: default_range}
+   gen-pydantic: Optional[str] = Field(default="string")
+   pydantic holds: 'string' (str)
+   dataclass holds: 'string' (str)
+== string, bnode: {range: string, ifabsent: bnode}
+   gen-pydantic: Optional[str] = Field(default=None)
+   pydantic holds: None (NoneType)
+   dataclass holds: None (NoneType)
+== string, bnode in a form: {range: string, ifabsent: string(bnode)}
+   gen-pydantic: Optional[str] = Field(default=None)
+   pydantic holds: None (NoneType)
+   dataclass holds: None (NoneType)
+== string, empty expression: {range: string, ifabsent: ''}
+   gen-pydantic: Optional[str] = Field(default=None)
+   pydantic holds: None (NoneType)
+   dataclass holds: None (NoneType)
+== boolean, bare: {range: boolean, ifabsent: 'True'}
+   gen-pydantic: Optional[bool] = Field(default=True)
+   pydantic holds: True (bool)
+   dataclass holds: True (bool)
+== boolean, boolean form: {range: boolean, ifabsent: boolean(false)}
+   gen-pydantic: Optional[bool] = Field(default=False)
+   pydantic holds: False (bool)
+   dataclass holds: False (bool)
+== boolean, string form: {range: boolean, ifabsent: string(true)}
+   gen-pydantic: Optional[bool] = Field(default=True)
+   pydantic holds: True (bool)
+   dataclass holds: True (bool)
+== boolean, int form: {range: boolean, ifabsent: int(1)}
+   gen-pydantic: ValueError: The ifabsent value `int(1)` of the `held` slot does not match a valid boolean value
+   pydantic holds: ValueError: The ifabsent value `int(1)` of the `held` slot does not match a valid boolean value
+   dataclass holds: ValueError: The ifabsent value `int(1)` of the `parcel__held` slot does not match a valid boolean value
+== decimal, int form: {range: decimal, ifabsent: int(2)}
+   gen-pydantic: Optional[Decimal] = Field(default=2)
+   pydantic holds: Decimal('2') (Decimal)
+   dataclass holds: Decimal('2') (Decimal)
+== decimal, decimal form: {range: decimal, ifabsent: decimal(1.5)}
+   gen-pydantic: Optional[Decimal] = Field(default=1.5)
+   pydantic holds: Decimal('1.5') (Decimal)
+   dataclass holds: Decimal('1.5') (Decimal)
+== date, date form: {range: date, ifabsent: date(2020-01-02)}
+   gen-pydantic: Optional[date] = Field(default=date(2020, 1, 2))
+   pydantic holds: datetime.date(2020, 1, 2) (date)
+   dataclass holds: '2020-01-02' (str)
+== date, string form: {range: date, ifabsent: string(2020-01-02)}
+   gen-pydantic: Optional[date] = Field(default=date(2020, 1, 2))
+   pydantic holds: datetime.date(2020, 1, 2) (date)
+   dataclass holds: '2020-01-02' (str)
+== datetime, datetime form: {range: datetime, ifabsent: 'datetime(2020-01-02T03:04:05Z)'}
+   gen-pydantic: Optional[datetime ] = Field(default=datetime(2020, 1, 2, 3, 4, 5))
+   pydantic holds: datetime.datetime(2020, 1, 2, 3, 4, 5) (datetime)
+   dataclass holds: '2020-01-02T03:04:05' (str)
+== datetime, offset: {range: datetime, ifabsent: 'datetime(2020-01-02T03:04:05+02:00)'}
+   gen-pydantic: Optional[datetime ] = Field(default=datetime(2020, 1, 2, 3, 4, 5))
+   pydantic holds: datetime.datetime(2020, 1, 2, 3, 4, 5) (datetime)
+   dataclass holds: '2020-01-02T03:04:05' (str)
+== time, time form: {range: time, ifabsent: 'time(03:04:05)'}
+   gen-pydantic: Optional[str] = Field(default=time(3, 4, 5))
+   pydantic holds: ValidationError: 1 validation error for Parcel
+   dataclass holds: '03:04:05' (str)
+== uri, uri form: {range: uri, ifabsent: 'uri(https://example.org/a)'}
+   gen-pydantic: Optional[str] = Field(default="https://example.org/a")
+   pydantic holds: 'https://example.org/a' (str)
+   dataclass holds: 'https://example.org/a' (URI)
+== uri, string form: {range: uri, ifabsent: 'string(https://example.org/a)'}
+   gen-pydantic: Optional[str] = Field(default="https://example.org/a")
+   pydantic holds: 'https://example.org/a' (str)
+   dataclass holds: 'https://example.org/a' (URI)
+== curie, curie form: {range: curie, ifabsent: 'curie(ex:a)'}
+   gen-pydantic: Optional[str] = Field(default=EX["a"])
+   pydantic holds: NameError: name 'EX' is not defined
+   dataclass holds: 'https://example.org/t/a' (Curie)
+== custom type, int form: {range: Score, ifabsent: int(3)}
+   gen-pydantic: Optional[int] = Field(default=3)
+   pydantic holds: 3 (int)
+   dataclass holds: 3 (Score)
+== custom type, string form: {range: Score, ifabsent: string(3)}
+   gen-pydantic: Optional[int] = Field(default=3)
+   pydantic holds: 3 (int)
+   dataclass holds: 3 (Score)
+== enum, enum form: {range: Stage, ifabsent: Stage(planned)}
+   gen-pydantic: Optional[Stage] = Field(default=Stage("planned"))
+   pydantic holds: 'planned' (str)
+   dataclass holds: 'planned' (enum)
+== enum, bare: {range: Stage, ifabsent: planned}
+   gen-pydantic: Optional[Stage] = Field(default=Stage("planned"))
+   pydantic holds: 'planned' (str)
+   dataclass holds: 'planned' (enum)
+== enum, string form: {range: Stage, ifabsent: string(planned)}
+   gen-pydantic: Optional[Stage] = Field(default=Stage("planned"))
+   pydantic holds: 'planned' (str)
+   dataclass holds: 'planned' (enum)
+== enum, another name: {range: Stage, ifabsent: Phase(planned)}
+   gen-pydantic: Optional[Stage] = Field(default=Stage("planned"))
+   pydantic holds: 'planned' (str)
+   dataclass holds: 'planned' (enum)
+== enum, unknown value: {range: Stage, ifabsent: string(shipped)}
+   gen-pydantic: ValueError: The ifabsent value `string(shipped)` of the `held` slot could not be processed
+   pydantic holds: ValueError: The ifabsent value `string(shipped)` of the `held` slot could not be processed
+   dataclass holds: ValueError: The ifabsent value `string(shipped)` of the `parcel__held` slot could not be processed
+== reference: {range: Depot, ifabsent: string(d1)}
+   gen-pydantic: ValueError: The ifabsent value `string(d1)` of the `held` slot could not be processed
+   pydantic holds: ValueError: The ifabsent value `string(d1)` of the `held` slot could not be processed
+   dataclass holds: ValueError: The ifabsent value `string(d1)` of the `parcel__held` slot could not be processed
+== union with a range: {range: string, any_of: [{range: string}, {range: integer}], ifabsent: int(3)}
+   gen-pydantic: Optional[Union[int, str]] = Field(default="3")
+   pydantic holds: '3' (str)
+   dataclass holds: '3' (str)
+== union with no range: {any_of: [{range: float}, {range: integer}], ifabsent: int(3)}
+   gen-pydantic: Optional[Union[float, int]] = Field(default="3")
+   pydantic holds: 3.0 (float)
+   dataclass holds: 3.0 (float)
+== list of strings: {multivalued: true, ifabsent: string(x)}
+   gen-pydantic: Optional[list[str]] = Field(default="x")
+   pydantic holds: ValidationError: 1 validation error for Parcel
+   dataclass holds: ['x'] (list)
+== list of integers: {range: integer, multivalued: true, ifabsent: int(3)}
+   gen-pydantic: Optional[list[int]] = Field(default=3)
+   pydantic holds: ValidationError: 1 validation error for Parcel
+   dataclass holds: [3] (list)
+== list of enums: {range: Stage, multivalued: true, ifabsent: Stage(planned)}
+   gen-pydantic: Optional[list[Stage]] = Field(default=Stage("planned"))
+   pydantic holds: ValidationError: 1 validation error for Parcel
+   dataclass holds: [Stage(text='planned')] (list)
