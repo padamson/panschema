@@ -158,22 +158,8 @@ jobs:
     - name: Build WASM package
       run: wasm-pack build panschema-viz --target web
 
-    - name: Name the runner image
-      id: image
-      uses: ./.github/actions/runner-image
-
-    - name: Cache Cargo
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-      with:
-        path: |
-          ~/.cargo/bin/
-          ~/.cargo/registry/index/
-          ~/.cargo/registry/cache/
-          ~/.cargo/git/db/
-          target/
-        key: ${{ steps.image.outputs.os }}-${{ matrix.target }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: |
-          ${{ steps.image.outputs.os }}-${{ matrix.target }}-cargo-release-
+    # No cache: a job on main could write one this build restores, and the
+    # binaries built here are the ones that ship.
 
     # `ring` and the musl build's allocator compile C for the target, and
     # Ubuntu has no musl C compiler until this installs one.

@@ -60,14 +60,39 @@ updates:
     # keys for github-actions, and one bad entry invalidates this whole file.
     cooldown:
       default-days: 7
-    # One PR for the week's action bumps, same cascade rationale as cargo.
+    # One PR for the week's action bumps, same cascade rationale as cargo,
+    # except create-github-app-token, the one action dependabot-auto-merge.yml
+    # runs. Its bump gets a PR of its own, which that workflow holds for a
+    # hand merge from its first push. Inside the group it would hold every
+    # other bump with it.
+    #
+    # The padamson/rust-ci-workflows pins stay in the group and auto-merge,
+    # though their required checks are the new shared workflows judging
+    # their own bump. Those workflows, the `skill-version` and
+    # `sibling-reqs` steps in test.yml, and the `sibling-reqs` step in
+    # release.yml get no secrets and a read-only token, and the release
+    # build restores no cache that they could write, so a bad release could
+    # weaken a gate but not reach the App's key or, through the cache, a
+    # shipped binary. The review happens once, in rust-ci-workflows, whose
+    # Dependabot PRs merge by hand and whose release tags only an admin can
+    # push.
     groups:
       actions:
         patterns:
           - "*"
+        exclude-patterns:
+          - "actions/create-github-app-token"
 
-  # Only the cargo-lockpatrol hook: auto-merge arms every update type and
-  # CI never runs hooks, so other hook bumps stay manual.
+  # Hook revs in .pre-commit-config.yaml: cargo-lockpatrol's and
+  # rust-ci-workflows'. These auto-merge, and a hook runs on a developer's
+  # machine with their environment, so an auto-merged bump trusts the
+  # publisher further than an actions bump does. Both are repos whose
+  # release tags only an admin can push, so a new rev is a release their
+  # owner cut. The `hooks` group names only those two, so a hook from anyone
+  # else gets a PR of its own, which dependabot-auto-merge.yml holds for a
+  # hand merge. The hold step lists the same two URLs: change both together.
+  # The file checks are prek's `builtin` hooks, which have no rev and which
+  # Dependabot passes over.
   - package-ecosystem: "pre-commit"
     directory: "/"
     schedule:
@@ -78,8 +103,11 @@ updates:
     open-pull-requests-limit: 10
     cooldown:
       default-days: 7
-    allow: # names are repo URLs, hence the wildcards
-      - dependency-name: "*padamson/cargo-lockpatrol*"
+    groups:
+      hooks:
+        patterns:
+          - "https://github.com/padamson/cargo-lockpatrol"
+          - "https://github.com/padamson/rust-ci-workflows"
 
   # The LinkML reference-implementation oracle under conformance/ is a
   # Python project with its own lockfile. Without an entry here it moved
