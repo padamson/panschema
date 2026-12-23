@@ -9,29 +9,30 @@
 #   ./scripts/mutants.sh main                 # diff main..HEAD
 #   ./scripts/mutants.sh 0bb7329              # diff <sha>..HEAD
 #   ./scripts/mutants.sh HEAD~5               # diff last 5 commits
+#   ./scripts/mutants.sh --working            # diff uncommitted edits (working tree vs HEAD)
+#   ./scripts/mutants.sh --working main       # working tree vs main
 #   ./scripts/mutants.sh -- --jobs 4          # default base + extra cargo-mutants args
 #   ./scripts/mutants.sh main --jobs 4        # explicit base + extra args
 #
 # The first non-dash argument is the base ref; anything else (and
 # everything after the first dash-prefixed arg) passes through to
-# cargo-mutants. See https://mutants.rs/ for the full CLI surface.
+# cargo-mutants. `--working` is the one flag this script consumes
+# itself: it diffs the working tree against the base (HEAD by default)
+# instead of a ref range, so a review that pauses before committing can
+# still gate its edits.
+# `git diff HEAD` sees tracked files only; `git add -N <file>` first if
+# the change adds a new file. See https://mutants.rs/ for the full CLI
+# surface.
 #
-# Two pre-setup steps the CI workflow also does:
-# 1. panschema/src/html_writer.rs uses include_str!/include_bytes! for
-#    wasm-pack artifacts. cargo-mutants copies the source tree to a
-#    tempdir; the real pkg/ outputs don't follow. Empty placeholders
-#    satisfy the includes (mutation testing doesn't exercise the wasm
-#    bytes at runtime).
-# 2. The .cargo/mutants.toml `examine_globs` covers the `panschema` and
-#    `panschema-model` crates and the host-testable `panschema-viz` files it
-#    lists (about 3,300 mutants). `--in-diff` narrows that
-#    to just the lines you touched in your active diff.
-# 3. A model-crate mutant is killed by panschema's writer and integration
-#    tests as often as by the model crate's own, so a diff that touches
-#    `panschema-model/` runs the whole workspace's tests against every
-#    mutant. Other diffs keep cargo-mutants' per-package default: a viz
-#    mutant gains nothing from panschema's suite, and the baseline skips
-#    viz's host test build.
+# Why `--in-diff`: an unscoped `cargo mutants` run grows linearly with
+# codebase size and routinely runs many hours. `--in-diff` narrows
+# mutation to just the lines in the supplied diff — typically seconds
+# to minutes for a normal commit.
+#
+# Don't run two of these at once: every cargo-mutants process writes
+# `mutants.out/`, so a second run overwrites the first one's counts. The
+# binary is `cargo-mutants` (hyphen), so a stray run is stopped with
+# `pkill -f cargo-mutants`.
 #
 # Prerequisites: `cargo install cargo-mutants` (once per machine).
 #
@@ -40,17 +41,83 @@ set -euo pipefail
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
-# Pre-setup: wasm artifact placeholders.
+# --- Project-specific pre-setup ----------------------------------------
+# cargo-mutants copies the source tree to a tempdir, and the gitignored
+# wasm-pack output html_writer.rs embeds does not follow. Mutation testing
+# never runs those bytes, so empty placeholders are enough. CI does not run
+# this script, so the same lines are in `security.yml`'s `setup` input.
 mkdir -p panschema-viz/pkg
 touch panschema-viz/pkg/panschema_viz.js panschema-viz/pkg/panschema_viz_bg.wasm
 
-# Resolve the base ref: first non-dash positional arg, defaulting to
-# HEAD~1. Anything starting with `-` is treated as a cargo-mutants arg.
+# A `--lib` test build still runs playwright-rs's build script, which
+# downloads the browser driver (~128 MB) into every fresh target dir.
+# Nothing here launches a browser.
+export PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1
+
+# Four mutants at once; `--jobs N` on the command line wins.
+export CARGO_MUTANTS_JOBS="${CARGO_MUTANTS_JOBS:-4}"
+
+# `--working` diffs tracked files only, so a new source file beside an edited
+# one would go unmutated without a word.
+if [[ " $* " == *" --working "* ]]; then
+  UNTRACKED="$(git ls-files --others --exclude-standard -- '*.rs')"
+  if [[ -n "$UNTRACKED" ]]; then
+    echo "error: --working does not see untracked files; run 'git add -N' on these first:" >&2
+    echo "$UNTRACKED" >&2
+    exit 1
+  fi
+fi
+# -----------------------------------------------------------------------
+
+# Pull `--working` out of the args wherever it sits; everything else is
+# left in place for the base-ref / passthrough handling below.
+WORKING=0
+REST=()
+for arg in "$@"; do
+  if [[ "$arg" == "--working" ]]; then
+    WORKING=1
+  else
+    REST+=("$arg")
+  fi
+done
+set -- ${REST[@]+"${REST[@]}"}
+
+# git's empty tree: diffing a root commit against it yields the whole
+# initial scaffold, so the first push of a new repo is mutation-tested
+# instead of skipped (`HEAD~1` has no parent there and `git diff` would
+# exit 128).
+EMPTY_TREE="$(git hash-object -t tree /dev/null)"
+
+# Resolve the base ref: first non-dash positional arg. Anything starting
+# with `-` is treated as a cargo-mutants arg. A ref the user supplied
+# must resolve; a silent skip here would let a required CI check pass
+# without mutating anything (typo, force-pushed-away `before` SHA,
+# shallow clone).
 if [[ $# -gt 0 && "$1" != -* && "$1" != "--" ]]; then
   BASE="$1"
   shift
+  if ! git rev-parse --verify --quiet "${BASE}^{commit}" >/dev/null; then
+    echo "error: base ref '${BASE}' does not resolve." >&2
+    exit 1
+  fi
+elif [[ "$WORKING" -eq 1 ]]; then
+  # Working tree vs HEAD; vs the empty tree before the first commit.
+  if git rev-parse --verify --quiet HEAD >/dev/null; then
+    BASE="HEAD"
+  else
+    BASE="$EMPTY_TREE"
+  fi
 else
-  BASE="HEAD~1"
+  # HEAD~1, or the empty tree when HEAD is the root commit.
+  if ! git rev-parse --verify --quiet HEAD >/dev/null; then
+    echo "nothing committed yet — nothing to mutate (use --working to gate uncommitted edits)."
+    exit 0
+  fi
+  if git rev-parse --verify --quiet 'HEAD^1' >/dev/null; then
+    BASE="HEAD~1"
+  else
+    BASE="$EMPTY_TREE"
+  fi
 fi
 
 # `--` separator is allowed for clarity; consume it so it doesn't pass
@@ -59,67 +126,42 @@ if [[ $# -gt 0 && "$1" == "--" ]]; then
   shift
 fi
 
-# An explicit directory, not `mktemp -t`: on macOS `-t` hardcodes the
-# per-user /var/folders temp dir and ignores $TMPDIR, which a sandboxed
-# environment may deny while pointing $TMPDIR somewhere writable.
-DIFF="$(mktemp "${TMPDIR:-/tmp}/panschema-mutants.diff.XXXXXX")"
+LABEL="$BASE"
+if [[ "$BASE" == "$EMPTY_TREE" ]]; then
+  LABEL="empty tree (root commit)"
+fi
+
+# A full template under $TMPDIR, not `mktemp -t`: on macOS `-t` ignores
+# $TMPDIR and writes to the per-user /var/folders dir, which a sandboxed
+# session cannot write. The X's come last: BSD mktemp randomizes only a
+# trailing run of them, so `mutants.XXXXXX.diff` would be one fixed path
+# that a concurrent run, or a stale file from a killed run, collides with.
+DIFF="$(mktemp "${TMPDIR:-/tmp}/mutants.XXXXXX")"
 trap 'rm -f "$DIFF"' EXIT
 
-git diff "${BASE}..HEAD" > "$DIFF"
+# One `git diff` for both modes: `<base> HEAD` for a ref range, `<base>`
+# alone for the working tree. `--no-renames` because git renders a pure
+# `git mv` as a rename with zero content lines, which `--in-diff` reads
+# as "nothing changed" and passes green without mutating the moved code.
+DIFF_ARGS=(--no-renames "$BASE")
+RANGE="working tree vs ${LABEL}"
+if [[ "$WORKING" -eq 0 ]]; then
+  DIFF_ARGS+=(HEAD)
+  RANGE="${LABEL}..HEAD"
+fi
+git diff "${DIFF_ARGS[@]}" > "$DIFF"
 
 if [[ ! -s "$DIFF" ]]; then
-  echo "no diff between ${BASE} and HEAD — nothing to mutate."
-  echo "tip: commit your changes locally first, then re-run."
+  echo "no diff for ${RANGE} — nothing to mutate."
+  if [[ "$WORKING" -eq 1 ]]; then
+    echo "tip: new files are invisible to 'git diff' until 'git add -N <file>'."
+  else
+    echo "tip: commit your changes locally first, then re-run (or use --working)."
+  fi
   exit 0
 fi
 
-echo "mutating changes in ${BASE}..HEAD ($(wc -l < "$DIFF") diff lines)"
-# Exclude rationale. The same globs live in `.cargo/mutants.toml`'s
-# `exclude_globs`; they're repeated at the CLI so a `--in-diff` run
-# never depends on config discovery (the config was silently ignored
-# for months when it lived at the repo root instead of `.cargo/`).
-# Keep this list in sync with `.cargo/mutants.toml`:
-# - `panschema-viz/src/{lib,canvas2d,camera,interaction,labels,graph_types}.rs`:
-#   wasm-only or otherwise need a browser context to test; mutation
-#   testing on the native target can't catch their mutants.
-# - `panschema-viz/src/{simulation,sim_common,legend,layout}.rs`,
-#   `layout/rng.rs` and `layout/algo/*.rs` are intentionally *included* —
-#   they're pure-Rust with real native unit tests.
-# - `panschema/src/components.rs`: dev-only renderer scaffolding for the
-#   styleguide command. Production `panschema generate --format html` uses
-#   Askama's `{% include %}` directly, not these helper functions; the
-#   tests for them are gated to `cargo test` (not `--lib`), so cargo-mutants
-#   with `--lib` would always miss mutants here.
-# - `panschema/src/main.rs` and `panschema/src/bin/mdbook_panschema.rs`: CLI
-#   entry layers (arg parsing + dispatch); their behavior is covered by
-#   the integration suite, which `--lib` mutant runs don't execute, so
-#   every mutant there would trivially survive.
-#
-# `--jobs 4` parallelises mutant runs; on a 10-core laptop the per-push
-# diff job goes from minutes-serial to single-digit wall time. Users can
-# override by passing `--jobs N` as a trailing arg (later wins).
-TEST_SCOPE=""
-if grep -q '^diff --git a/panschema-model/' "$DIFF"; then
-  TEST_SCOPE="--test-workspace=true"
-fi
-
-# playwright-rs is a dev-dependency, so a `--lib` test build still runs its
-# build script, which assembles the browser driver from two downloads
-# (~128 MB) into every fresh target dir — and cargo-mutants builds in one
-# fresh copy per job. Nothing here launches a browser, so skip it: the crate
-# documents this variable for exactly that, and the gate stops depending
-# on the network.
-export PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1
-
-exec cargo mutants --in-diff "$DIFF" --jobs 4 $TEST_SCOPE \
-  --exclude 'panschema/src/components.rs' \
-  --exclude 'panschema/src/bin/mdbook_panschema.rs' \
-  --exclude 'panschema/src/main.rs' \
-  --exclude 'panschema/src/server.rs' \
-  --exclude 'panschema-viz/src/lib.rs' \
-  --exclude 'panschema-viz/src/canvas2d.rs' \
-  --exclude 'panschema-viz/src/camera.rs' \
-  --exclude 'panschema-viz/src/interaction.rs' \
-  --exclude 'panschema-viz/src/labels.rs' \
-  --exclude 'panschema-viz/src/graph_types.rs' \
-  "$@"
+echo "mutating changes in ${RANGE} ($(wc -l < "$DIFF") diff lines)"
+# Not `exec`: that would replace the shell and skip the EXIT trap, leaking
+# the diff file on every run. The exit status propagates via `set -e`.
+cargo mutants --in-diff "$DIFF" "$@"

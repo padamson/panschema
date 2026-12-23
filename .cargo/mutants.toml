@@ -24,6 +24,11 @@ test_tool = "nextest"
 # rejects.)
 additional_cargo_args = ["--lib"]
 
+# A model-crate mutant is killed by panschema's writer tests as often as by
+# the model crate's own, so every mutant runs the whole workspace's tests,
+# as security.yml's `mutants-args` has CI do.
+test_workspace = true
+
 # The auto-set test timeout scales with the unmutated baseline, which is
 # about a second when the diff touches only `panschema-model`; its 20 s
 # floor is then shorter than a mutant's test run on a 4-core CI runner
@@ -48,9 +53,7 @@ minimum_test_timeout = 90
 # component-level mutations have no production-observable effect.
 #
 # `--in-diff` honors these globs: a diff that touches only files outside
-# them yields no mutants (checked 2026-10-03, cargo-mutants 27.1). The
-# exclude_globs are also mirrored in scripts/mutants.sh as `--exclude`
-# CLI flags, so the per-push run never depends on config discovery.
+# them yields no mutants (checked 2026-10-03, cargo-mutants 27.1).
 examine_globs = [
     "panschema/src/**/*.rs",
     "panschema-model/src/**/*.rs",
