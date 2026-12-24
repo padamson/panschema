@@ -2,8 +2,8 @@
 
 **Feature:** Two new commands. `panschema diff` reports what changed
 between two versions of a schema, as a semantic, format-agnostic delta with
-a compatibility verdict. `panschema migrate` renders that same delta as a
-versioned Postgres migration file a migration runner can apply.
+a compatibility verdict. `panschema migrate` writes what changed in the
+database as a versioned Postgres migration a migration runner can apply.
 
 **User Story:** As an author whose LinkML schema is the source of truth for
 generated Rust types and generated SQL DDL, I want editing the schema to
@@ -12,9 +12,11 @@ evolving the model does not require me to hand-author DDL I don't know how
 to write, and so a reviewer can see the change in schema terms before
 seeing it in SQL.
 
-**Related ADR:** to be written as ADR 010 in Slice 1 — the declarative
-source / versioned artifact hybrid, and the append-only immutability rule
-that follows from a checksumming runner (see *Constraints* below).
+**Related ADRs:** [ADR-010](../adr/010-migrations-as-versioned-artifacts.md)
+(the declarative source / versioned artifact hybrid, and the append-only
+rule that follows from a checksumming runner; see *Constraints* below) and
+[ADR-016](../adr/016-generating-a-data-store-and-a-service.md), decision 9
+(what a migration is compared against).
 
 **Approach:** Vertical Slicing with Outside-In TDD.
 
@@ -22,8 +24,9 @@ that follows from a checksumming runner (see *Constraints* below).
 connects to a database to apply them, and never gains an apply/rollback
 command — applying is the migration runner's job, and keeping that boundary
 means there is no destructive command here to confuse with the generator.
-Data migrations (backfills, value transformations) are out of scope in all
-slices: only structural DDL is derivable from a schema delta.
+A migration moves existing data where the schema says how, as a declared
+rename or default does. Where it does not, panschema writes the rest of the
+migration and marks the part a person has to fill in (Slice 6).
 
 ---
 
@@ -68,6 +71,31 @@ So the delta layer is greenfield as well as the projection layer. LinkML's
 contribution is a stable metamodel to diff over, and existing deprecation
 metaslots that can carry rename intent (see Slice 5).
 
+**The workflow to match: Django and Alembic.** In both, the author edits the
+model and a command writes the migration. They differ in what they compare
+against:
+
+| | Compares the models with | Then |
+|---|---|---|
+| [Django](https://docs.djangoproject.com/en/stable/topics/migrations/) | Its own migration files | `migrate` applies them |
+| [Alembic](https://alembic.sqlalchemy.org/en/latest/autogenerate.html) | A live database | `upgrade` applies them |
+| panschema | A state file beside the migrations | `refinery` applies them |
+
+panschema follows Django, since ADR-010 rules out a database connection. The
+commands line up like this:
+
+| Django | panschema |
+|---|---|
+| `makemigrations` | `panschema migrate` |
+| `makemigrations --check` | `panschema migrate --check` |
+| `makemigrations --empty` | `panschema migrate --empty <name>` |
+| `migrate` | the migration runner |
+| `migrate <earlier>` (reversing) | none: `refinery` has no undo, so a fix is a new migration |
+
+Alembic reports a renamed table or column as a drop and an add, and says a
+person must always review what it writes. Slice 5 improves on the first, and
+the second holds here too.
+
 **Universal posture worth adopting:** every tool in this space positions a
 generated migration as a reviewable draft, never an authoritative artifact.
 This feature should say the same thing in its own docs rather than implying
@@ -104,6 +132,11 @@ generator may only ever append the next version, and must never renumber.
 A non-contiguous prefix exists for out-of-order insertion if that is ever
 needed.
 
+**A new enum value cannot be used in the transaction that adds it**
+([`ALTER TYPE`](https://www.postgresql.org/docs/current/sql-altertype.html)).
+A change that adds a value and also writes it to rows takes two migrations,
+and a runner set to group all its migrations into one transaction still fails.
+
 **No non-transactional statements.** Every migration is wrapped in a
 transaction and there is no opt-out, so `CREATE INDEX CONCURRENTLY` and
 similar cannot appear in generated output. A request for per-migration
@@ -112,12 +145,11 @@ zero-downtime index builds and should be stated, not worked around.
 
 ---
 
-## Design: two commands over one delta
+## Design: two commands, two comparisons
 
-`diff` is about the *schema*; `migrate` is about the *database*. They share
-one delta engine, and each renders it differently — the same
-`Reader → IR → Writer` shape the project already uses, with the delta as an
-IR-level value and the two commands as writers over it.
+`diff` is about the *schema*; `migrate` is about the *database*. Each
+compares two values and renders the difference, the same
+`Reader → IR → Writer` shape the project already uses.
 
 The split follows prior art (Atlas separates `schema diff` from
 `migrate diff`), but it earns its place for two better reasons. First,
@@ -129,6 +161,45 @@ has nothing behind it. Second, it quarantines the hardest problem:
 ambiguity is a correct answer for a report. Only `migrate` must commit to an
 interpretation, so only `migrate` needs the hint mechanism — which lets the
 diff side ship complete while that design is still being argued.
+
+---
+
+### What each command compares
+
+`diff` compares two schemas. `migrate` compares two sets of tables, because
+the tables can change when the schema does not: a panschema release that
+stores an `integer` slot as `bigint`, scopes a unique key to its holder, or
+starts writing row-level security policies changes every consumer's database.
+Comparing schemas would report no change.
+
+The tables are the relational mapping of ADR-016, decision 4: tables,
+columns, keys, constraints, enum types, and policies, as one value. `migrate`
+saves it as `panschema-state.json` in the migrations directory, and the next
+run compares the schema's tables with that file. It also records:
+
+- **The last migration's file name and a hash of it, on one line.** Two
+  branches that each add a migration then always conflict when they merge,
+  even when they changed different tables.
+- **The renames already applied**, so a declaration left in the schema after
+  its migration is not mistaken for a misspelled one.
+
+`migrate` still reads the schema for what tables cannot say: which name
+replaced which, and which default an existing row should take.
+
+### Who writes what
+
+| Change | Migration |
+|---|---|
+| New class, optional slot, or enum value; a loosened constraint | Generated |
+| A change in the tables from a panschema upgrade | Generated |
+| New or changed row-level security policy | Generated |
+| Declared rename | Generated, keeping the data |
+| New required slot with an `ifabsent` default | Generated; existing rows take the default |
+| New `server_assigned` slot | Generated; existing rows take revision 1, or the time of the migration |
+| One value becoming a list; a conversion that loses nothing, such as an integer to a string | Generated, moving the data |
+| Removed class, slot, or enum value | Generated only when data loss is allowed |
+| Tightened constraint | Generated; it fails to apply, changing nothing, if a row breaks it |
+| New required slot with no default; a lossy conversion; a split or merged slot; a part moved to another holder | Generated around a gap that a person fills |
 
 ---
 
@@ -270,46 +341,94 @@ existing data, or breaking?
 
 ---
 
-### Slice 4: `migrate` emits an incremental migration
+### Slice 4a: `migrate` saves the tables
 
 **Status:** Not started
 
 **Priority:** Must Have
 
-**User Value:** Editing the schema produces the next migration — the
-`ALTER` statements that move a database matching the previous version to
-one matching the new one — instead of requiring the author to write them.
+**User Value:** A database created today can be migrated later, because the
+tables it was created with are on record.
 
 **Acceptance Criteria:**
-- [ ] `panschema migrate` against a schema whose previous version is
-  identifiable emits exactly one new migration file, versioned one above
-  the highest already present, containing only the delta's DDL.
-- [ ] Added classes, added slots, added enum values, and relaxed
-  constraints project to the corresponding statements; a change the
-  projection cannot express is reported as an unsupported change rather
-  than silently dropped, naming the element and what could not be
-  expressed.
-- [ ] Data-destroying statements are withheld unless explicitly allowed,
-  and the refusal names what would be lost.
-- [ ] Existing migration files are never modified or renumbered; a run
-  that would need to insert below the highest version refuses and explains
-  why.
-- [ ] An unchanged schema emits no new migration and says so.
-- [ ] Applying the emitted migration sequence in order against a real
-  Postgres database produces the same catalog state as applying the head
-  schema's full DDL to an empty database — verified against a real
-  database, not by comparing DDL text.
-- [ ] Generated output contains no statement that cannot run inside a
-  transaction.
+- [ ] `panschema migrate` writes the state file beside the first migration.
+- [ ] A directory whose one migration came from Slice 1 and has no state file
+  gains one when the schema still produces that migration, byte for byte.
+  Otherwise the command refuses and says why, naming the last panschema
+  release that can write the file.
+- [ ] The state file is byte-identical across runs and machines.
+- [ ] Two branches that each add a migration conflict in the state file when
+  merged.
 
 **Notes:**
-- The equivalence check compares introspected catalog state, not DDL text,
-  so it is immune to formatting churn. Prior art (Atlas, and one Rust tool)
-  implements exactly this by replaying onto a throwaway database; this
-  reuses the project's existing real-Postgres apply harness.
-- The previous version comes from the migrations directory plus the schema
-  snapshot the previous migration was generated from; how that snapshot is
-  stored is an implementation decision recorded in ADR 010.
+- This ships in a release before any change to the generated tables
+  (`bigint`, unique keys scoped to their holder, policies). After such a
+  change the first migration no longer comes out the same, and a consumer
+  with a database would have no way to record what it holds.
+- Needs the relational mapping of ADR-016, decision 4. That refactor can land
+  before the data store, since the DDL has to come out unchanged.
+
+---
+
+### Slice 4b: `migrate` emits an incremental migration
+
+**Status:** Not started
+
+**Priority:** Must Have
+
+**User Value:** Editing the schema, or upgrading panschema, produces the next
+migration: the statements that move an existing database to the new tables,
+instead of requiring the author to write them.
+
+**Acceptance Criteria:**
+
+*Finding the change*
+- [ ] `panschema migrate` writes one new migration, versioned one above the
+  highest in the directory, holding only what changed since the last one, and
+  updates the state file. Where Postgres needs a commit in between, it writes
+  as many as it takes, in order.
+- [ ] Tables that change because panschema changed, with the schema
+  untouched, produce a migration.
+- [ ] An unchanged schema emits no migration and says so.
+- [ ] `migrate --check` writes nothing, and exits non-zero when a migration
+  is missing or two share a version, so CI catches a schema change committed
+  without one and a bad merge.
+
+*Writing it*
+- [ ] Every change in the table under *Who writes what* that is marked
+  generated, renames aside, projects to its statements.
+- [ ] A run that includes a change it cannot write, or one that destroys data
+  without being allowed to, is refused whole. It names each such change,
+  writes no migration, and leaves the state file as it was, so the next run
+  reports the same changes.
+- [ ] A policy that changed is replaced in the same migration as the tables
+  it depends on.
+- [ ] The report names a migration that the previous version of a generated
+  service could not run against (a removed column, say), so it can be applied
+  after that version is gone.
+- [ ] Existing migration files are never modified or renumbered.
+- [ ] No statement needs to run outside a transaction.
+
+*Proving it, against a real Postgres*
+- [ ] Applying every migration in order gives the same catalog, policies
+  included and column order aside, as applying the head schema's full DDL to
+  an empty database.
+- [ ] Each kind of change is also applied to a database that already holds
+  rows. The rows survive with their values, or the migration fails and changes
+  nothing.
+
+**Notes:**
+- The equivalence check compares introspected catalog state, not DDL text, so
+  it is immune to formatting churn. Prior art (Atlas, and one Rust tool) does
+  this by replaying onto a throwaway database; this reuses the project's
+  existing real-Postgres apply harness. It cannot see a migration that fails
+  or loses data on real rows, which is why the seeded check stands beside it.
+- An `ifabsent` default is what LinkML says an absent value means, so giving
+  it to rows that predate the slot follows the schema.
+- A column the server assigns becomes `NOT NULL` (feature 64). Rows that
+  predate it get revision 1 and the time of the migration.
+- An index built inside a transaction blocks writes to its table until it is
+  done. That matters on a large table, and the guide has to say so.
 
 ---
 
@@ -317,26 +436,27 @@ one matching the new one — instead of requiring the author to write them.
 
 **Status:** Not started
 
-**Priority:** Should Have
+**Priority:** Must Have
 
 **User Value:** Renaming a slot or class preserves its data instead of
 dropping and recreating it, because the author declares the rename in the
-schema and the generator honours it.
+schema and the generator honors it.
 
 **Acceptance Criteria:**
-- [ ] A rename declared in the schema projects to a rename statement, and
-  the data in the affected column or table survives the migration.
-- [ ] Without a declaration, a removed element plus an added element
-  remains a drop and an add — the generator never infers a rename from
-  name or shape similarity.
-- [ ] `diff` surfaces the possible-rename case (Slice 2) with the
-  declaration that would resolve it, so the report tells the author how to
-  fix it.
+- [ ] A rename declared in the schema projects to a rename statement, for a
+  class, a slot, and an enum value, and the data survives the migration.
+- [ ] Everything named after the old name follows: holder columns, linking
+  tables, constraints, and policies.
+- [ ] Without a declaration, a removed element plus an added element remains
+  a drop and an add, so it is withheld as data loss (Slice 4b). The message
+  shows the declaration that would make it a rename.
+- [ ] `diff` surfaces the possible-rename case (Slice 2) with the same
+  declaration.
 - [ ] A declaration that names an element which does not exist on the
-  relevant side is reported as an error rather than ignored.
+  relevant side is reported as an error rather than ignored, unless the state
+  file records that rename as applied.
 - [ ] Data preservation is verified by seeding rows into the replayed
-  database and confirming they survive with their values intact — not by
-  catalog comparison alone.
+  database and confirming they survive with their values intact.
 
 **Notes:**
 - Hint annotations are chosen over interactive prompts: prompts cannot work
@@ -349,12 +469,47 @@ schema and the generator honours it.
   `uriorcurie` range and has no inverse, so whether to use it directly or
   carry the hint in `annotations` is an *Open Question* to settle before
   this slice.
-- **This slice exists because the standard verification cannot catch this
-  bug.** Catalog-state equivalence (Slice 4) passes identically for a
-  data-preserving rename and a data-destroying drop-plus-add — both reach
-  the same final schema. That is why the oracle here is seeded data, and
-  why this is the one place the feature must go beyond what prior art
-  verifies.
+- Catalog equivalence passes identically for a rename that keeps the data and
+  a drop and add that destroys it, since both reach the same tables. Only the
+  seeded rows tell them apart.
+
+---
+
+### Slice 6: the changes a schema cannot explain
+
+**Status:** Not started
+
+**Priority:** Must Have
+
+**User Value:** When only a person knows what should happen to existing rows,
+they write that part alone, and nothing can be deployed until they have.
+
+**Acceptance Criteria:**
+- [ ] A change in the last row of *Who writes what* produces a migration with
+  the generated statements in order and a marked gap that says what is needed
+  ("give every `shipment` row a `weight`").
+- [ ] A migration whose gap is unfilled fails to apply and changes nothing,
+  on an empty database too.
+- [ ] `migrate --check` fails while a gap is unfilled, naming the file.
+- [ ] Filling the gap is not reported as drift, and the next run numbers its
+  migration after it.
+- [ ] `migrate --empty <name>` writes an empty migration with the next
+  version, for a data fix that goes with no schema change.
+- [ ] A hand-written migration in the directory, with or without `--empty`,
+  is left alone, and the next generated one is numbered after it.
+
+**Notes:**
+- A new required slot with no default becomes: add the column as nullable,
+  the gap, then set it `NOT NULL`. The gap raises an error until it is
+  replaced.
+- Hand-written migrations are for data, and for tables the schema does not
+  own. One that alters a generated table makes the state file wrong, and
+  panschema cannot see that without a database. The guide gives a CI check for
+  it: apply the migrations to one database and the full DDL to another, and
+  compare them.
+- Where the tables use `FORCE ROW LEVEL SECURITY`, a data fix run by the
+  tables' owner sees only the rows the policies allow, and can update nothing
+  without failing. The migration role needs `BYPASSRLS`.
 
 ---
 
@@ -362,11 +517,16 @@ schema and the generator honours it.
 
 | Slice | Priority | Depends On | Status |
 |-------|----------|------------|--------|
-| Slice 1: initial migration | Must Have | — | Not started |
+| Slice 1: initial migration | Must Have | — | Complete |
 | Slice 2: semantic schema delta | Must Have | — (independent of 1) | Not started |
 | Slice 3: compatibility classification | Should Have | Slice 2 | Not started |
-| Slice 4: incremental migration | Must Have | Slices 1–2 | Not started |
-| Slice 5: declared renames | Should Have | Slice 4 | Not started |
+| Slice 4a: saved tables | Must Have | Slice 1, the relational mapping (ADR-016) | Not started |
+| Slice 4b: incremental migration | Must Have | Slice 4a | Not started |
+| Slice 5: declared renames | Must Have | Slice 4b | Not started |
+| Slice 6: changes a schema cannot explain | Must Have | Slice 4b | Not started |
+
+A database that holds real data needs Slices 4a to 6. Before that, the first
+migration can be regenerated and the database rebuilt.
 
 ---
 
@@ -396,11 +556,6 @@ schema and the generator honours it.
   metaslot, or an annotation? The existing metaslot is semantically apt but
   single-valued and `uriorcurie`-ranged, pointing at a URI rather than a
   slot name, with no inverse.
-- **How is the previous schema version identified** — a snapshot committed
-  beside the migrations, a version-control reference recorded per
-  migration, or introspection of a live database? A snapshot keeps the
-  whole feature database-free, which is the differentiator worth
-  protecting.
 - **Adopting an existing database.** A consumer whose tables were created
   by another tool needs a baseline migration that records "the schema is
   already at version N" without re-applying it. Prior art calls this a

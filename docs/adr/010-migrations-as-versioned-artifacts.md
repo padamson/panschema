@@ -1,7 +1,9 @@
 # ADR-010: Migrations as Versioned Artifacts Beside a Declarative Source
 
 ## Status
-Proposed
+Proposed. Decisions 1 and 6 are amended by
+[ADR-016](016-generating-a-data-store-and-a-service.md), decision 9: a delta is
+taken between tables rather than schemas, and a migration may move data.
 
 ## Context
 
