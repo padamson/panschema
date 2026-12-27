@@ -1232,7 +1232,7 @@ enum BuildSource<'a> {
         label: &'a str,
         commit: &'a str,
     },
-    WorkingTree,
+    WorkingTree(&'a Path),
 }
 
 /// Orchestrate the multi-version doc build described by
@@ -1376,33 +1376,14 @@ fn publish_resolved(
     output_dir: &Path,
     edge_from_worktree: bool,
 ) -> Result<usize, PublishError> {
-    let (versions, _) = publishing.releases()?;
-    // `publish_cfg` need not have come through the publish spec's own
-    // parse, and a release list left to the tags was not known to it:
-    // the checks that read the list run here against the settled one.
-    publish_cfg.validate_pages(publishing)?;
-    let editions = match &publish_cfg.editions {
-        Some(editions) => {
-            let refs: Vec<&str> = versions
-                .iter()
-                .chain(publishing.edge.iter())
-                .map(String::as_str)
-                .collect();
-            Some(EditionLayout::new(
-                &repo_root.join(&editions.output_dir),
-                output_dir,
-                &crate::editions::plan(editions, publishing)?,
-                &refs,
-            )?)
-        }
-        None => None,
-    };
+    let editions = edition_layout(repo_root, publish_cfg, publishing, output_dir)?;
 
     // Fail fast on any unresolvable ref. Combined error names every bad
     // ref at once so the user fixes all of them in one editor pass.
     // Skip the edge ref's resolution when `edge_from_worktree` is set:
     // the working-tree path is the source of truth in that mode and
     // the ref name is only used as a subdir label.
+    let (versions, _) = publishing.releases()?;
     let mut all_refs: Vec<&str> = versions.iter().map(String::as_str).collect();
     if let Some(edge) = &publishing.edge
         && !edge_from_worktree
@@ -1411,36 +1392,83 @@ fn publish_resolved(
     }
     let commits = resolve_refs(repo_root, &all_refs)?;
 
-    // The build order for every page: edge first (it heads the version
-    // dropdown), then released versions in manifest order.
-    let mut refs: Vec<(String, BuildSource)> = Vec::new();
-    if let Some(edge) = &publishing.edge {
-        let source = if edge_from_worktree {
-            BuildSource::WorkingTree
-        } else {
-            BuildSource::GitRef {
-                label: edge,
-                commit: &commits[edge.as_str()],
+    build_pages(
+        repo_root,
+        publish_cfg,
+        publishing,
+        output_dir,
+        editions.as_ref(),
+        |label| {
+            // An edge named like a version builds once, from the edge's
+            // source.
+            if edge_from_worktree && publishing.edge.as_deref() == Some(label) {
+                BuildSource::WorkingTree(repo_root)
+            } else {
+                BuildSource::GitRef {
+                    label,
+                    commit: &commits[label],
+                }
             }
-        };
-        refs.push((edge.clone(), source));
-    }
-    // A version label equal to the edge label is one build, not two:
-    // the edge's source wins, so `--edge-from-worktree` keeps meaning
-    // the worktree, and the label appears once in every dropdown.
-    refs.extend(
-        versions
-            .iter()
-            .filter(|v| Some(v.as_str()) != publishing.edge.as_deref())
-            .map(|v| {
-                let source = BuildSource::GitRef {
-                    label: v,
-                    commit: &commits[v.as_str()],
-                };
-                (v.clone(), source)
-            }),
-    );
+        },
+    )
+}
 
+/// Check `publish_cfg` against the settled release list, and lay out the
+/// editions its pages link to.
+fn edition_layout(
+    repo_root: &Path,
+    publish_cfg: &PublishConfig,
+    publishing: &PublishingConfig,
+    output_dir: &Path,
+) -> Result<Option<EditionLayout>, PublishError> {
+    // `publish_cfg` need not have come through the publish spec's own
+    // parse, and a release list left to the tags was not known to it:
+    // the checks that read the list run here against the settled one.
+    publish_cfg.validate_pages(publishing)?;
+    let Some(editions) = &publish_cfg.editions else {
+        return Ok(None);
+    };
+    EditionLayout::new(
+        &repo_root.join(&editions.output_dir),
+        output_dir,
+        &crate::editions::plan(editions, publishing)?,
+        &build_order(publishing)?,
+    )
+    .map(Some)
+}
+
+/// The labels every page builds, in order: edge first (it heads the
+/// version dropdown), then released versions in manifest order. A version
+/// label equal to the edge label is one build, not two.
+fn build_order(publishing: &PublishingConfig) -> Result<Vec<&str>, PublishError> {
+    let (versions, _) = publishing.releases()?;
+    let edge = publishing.edge.as_deref();
+    Ok(edge
+        .into_iter()
+        .chain(
+            versions
+                .iter()
+                .map(String::as_str)
+                .filter(|v| Some(*v) != edge),
+        )
+        .collect())
+}
+
+/// Build every page at each label of [`build_order`] and write it under
+/// `output_dir`; `source_of` says where a label's files are read from.
+/// Returns the number of labels.
+fn build_pages<'a>(
+    repo_root: &Path,
+    publish_cfg: &PublishConfig,
+    publishing: &'a PublishingConfig,
+    output_dir: &Path,
+    editions: Option<&EditionLayout>,
+    source_of: impl Fn(&'a str) -> BuildSource<'a>,
+) -> Result<usize, PublishError> {
+    let refs: Vec<(&str, BuildSource)> = build_order(publishing)?
+        .into_iter()
+        .map(|label| (label, source_of(label)))
+        .collect();
     let pages = plan_pages(repo_root, publish_cfg, publishing, output_dir)?;
     let planned: Vec<PagePlan> = pages
         .iter()
@@ -1451,16 +1479,8 @@ fn publish_resolved(
             continue;
         }
         let links = links_for(&planned, i, publish_cfg, publishing);
-        render_page(
-            repo_root,
-            plan,
-            links,
-            publish_cfg,
-            publishing,
-            editions.as_ref(),
-        )?;
+        render_page(repo_root, plan, links, publish_cfg, publishing, editions)?;
     }
-
     Ok(refs.len())
 }
 
@@ -1628,7 +1648,7 @@ impl PagePlan<'_> {
 fn plan_page<'a>(
     repo_root: &Path,
     page: &'a PageSpec<'a>,
-    refs: &'a [(String, BuildSource<'a>)],
+    refs: &[(&'a str, BuildSource<'a>)],
 ) -> PagePlan<'a> {
     let mut plans: Vec<RefPlan<'a>> = Vec::new();
     for (label, source) in refs {
@@ -1662,14 +1682,14 @@ fn plan_page<'a>(
                     BuildSource::GitRef { commit, .. } => {
                         exists_at_ref(repo_root, commit, &entry.data)
                     }
-                    BuildSource::WorkingTree => repo_root.join(&entry.data).is_file(),
+                    BuildSource::WorkingTree(dir) => dir.join(&entry.data).is_file(),
                 };
                 if present {
                     return true;
                 }
                 let place = match source {
                     BuildSource::GitRef { label, .. } => format!("at `{label}`"),
-                    BuildSource::WorkingTree => "in the working tree".to_string(),
+                    BuildSource::WorkingTree(_) => "in the working tree".to_string(),
                 };
                 eprintln!(
                     "note: {label}: instance data `{}` not present {place}; \
@@ -1792,8 +1812,8 @@ fn render_page(
                 // The manifest's `files.main` is documented as relative
                 // to the publish-spec's location; in the supported v1
                 // layout that's the repo root. Resolve there.
-                BuildSource::WorkingTree => {
-                    Materialized::OnDisk(repo_root.join(&publish_cfg.files.main))
+                BuildSource::WorkingTree(dir) => {
+                    Materialized::OnDisk(dir.join(&publish_cfg.files.main))
                 }
             },
         };
@@ -1807,8 +1827,8 @@ fn render_page(
                             .ok()
                             .map(Materialized::Extracted)
                     }
-                    BuildSource::WorkingTree => {
-                        let path = repo_root.join(&entry.data);
+                    BuildSource::WorkingTree(dir) => {
+                        let path = dir.join(&entry.data);
                         path.is_file().then(|| Materialized::OnDisk(path))
                     }
                 };
@@ -1980,8 +2000,8 @@ fn content_at(repo_root: &Path, source: BuildSource<'_>, rel: &Path) -> ContentA
                 Err(e) => ContentAt::Unreadable(e.to_string()),
             }
         }
-        BuildSource::WorkingTree => {
-            let path = repo_root.join(rel);
+        BuildSource::WorkingTree(dir) => {
+            let path = dir.join(rel);
             if !path.is_file() {
                 return ContentAt::Absent;
             }
@@ -4070,22 +4090,6 @@ current = "v0.1.0"
     }
 
     #[test]
-    fn resolve_refs_surfaces_combined_error_for_unresolved() {
-        let repo = make_versioned_fixture_repo();
-        // Mix one good, one bad, one good. The error must list the
-        // bad one but the good ones must NOT short-circuit the loop
-        // (the AC: surface combined error for any failures).
-        let err = resolve_refs(repo.path(), &["v0.1.0", "v9.9.9", "main"]).expect_err("bad ref");
-        match err {
-            PublishError::RefsUnresolvable { ref refs, .. } => {
-                assert_eq!(refs.len(), 1);
-                assert_eq!(refs[0], "v9.9.9");
-            }
-            other => panic!("expected RefsUnresolvable, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn resolve_refs_combines_multiple_failures_in_one_error() {
         let repo = make_versioned_fixture_repo();
         let err = resolve_refs(repo.path(), &["nope1", "v0.1.0", "nope2"]).expect_err("bad refs");
@@ -4146,40 +4150,113 @@ current = "v0.1.0"
 
     // ----- publish_versioned -----
 
-    /// Build a versioned fixture repo whose `schema.yaml` is a real
-    /// (minimal) LinkML schema at each tag — enough that the HTML
-    /// writer can run end-to-end against the extracted content.
-    fn make_versioned_linkml_repo() -> tempfile::TempDir {
+    /// A versioned fixture's files: each entry is a version's label,
+    /// `None` for `main`, and the files it adds or rewrites.
+    type History = Vec<(Option<&'static str>, Vec<(&'static str, String)>)>;
+
+    pub(crate) fn write_files(dir: &Path, files: &[(&str, impl AsRef<str>)]) {
+        for (path, contents) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents.as_ref()).unwrap();
+        }
+    }
+
+    /// `history` as a repo: a commit for each entry, tagged when it has a
+    /// label.
+    fn repo_of(history: &History) -> tempfile::TempDir {
         let tmp = init_repo();
         let path = tmp.path();
-        for (tag, version_marker) in [("v0.1.0", "0.1.0"), ("v0.2.0", "0.2.0")] {
+        for (tag, files) in history {
+            write_files(path, files);
+            run(path, &["add", "-A"]);
+            run(path, &["commit", "-m", "release", "--quiet"]);
+            if let Some(tag) = tag {
+                run(path, &["tag", tag]);
+            }
+        }
+        tmp
+    }
+
+    /// `history` as plain folders: `main` at the root, and each released
+    /// version in its own [`version_folder`].
+    fn folders_of(history: &History) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        for (i, (label, files)) in history.iter().enumerate() {
+            write_files(tmp.path(), files);
+            if let Some(label) = label {
+                for (_, files) in &history[..=i] {
+                    write_files(&version_folder(tmp.path(), label), files);
+                }
+            }
+        }
+        tmp
+    }
+
+    fn version_folder(root: &Path, label: &str) -> PathBuf {
+        root.join(".versions").join(label)
+    }
+
+    /// [`publish_versioned`] with the folders of [`folders_of`] standing in
+    /// for the refs, so a rule about the pages needs no repository.
+    fn publish_folders(
+        root: &Path,
+        cfg: &PublishConfig,
+        output_dir: &Path,
+    ) -> Result<usize, PublishError> {
+        let publishing = cfg.publishing.as_ref().unwrap();
+        let editions = edition_layout(root, cfg, publishing, output_dir)?;
+        let folders: std::collections::BTreeMap<&str, PathBuf> = build_order(publishing)?
+            .into_iter()
+            .map(|label| {
+                let folder = if publishing.edge.as_deref() == Some(label) {
+                    root.to_path_buf()
+                } else {
+                    version_folder(root, label)
+                };
+                (label, folder)
+            })
+            .collect();
+        build_pages(
+            root,
+            cfg,
+            publishing,
+            output_dir,
+            editions.as_ref(),
+            |label| BuildSource::WorkingTree(&folders[label]),
+        )
+    }
+
+    /// A `schema.yaml` that is a real (minimal) LinkML schema at each tag —
+    /// enough that the HTML writer can run end-to-end against it — with
+    /// `main` beyond `v0.2.0` so the edge build differs.
+    fn linkml_history() -> History {
+        let release = |tag: &str, version: &str| {
             let schema = format!(
                 "id: https://example.org/{tag}\n\
-                 name: fixture_{version_marker}\n\
-                 version: {version_marker}\n\
+                 name: fixture_{version}\n\
+                 version: {version}\n\
                  prefixes:\n  schema: https://example.org/\n\
                  default_prefix: schema\n\
                  classes:\n  Thing:\n    description: a thing\n"
             );
-            std::fs::write(path.join("schema.yaml"), schema).unwrap();
-            run(path, &["add", "schema.yaml"]);
-            run(
-                path,
-                &["commit", "-m", &format!("release {tag}"), "--quiet"],
-            );
-            run(path, &["tag", tag]);
-        }
-        // Move main beyond v0.2.0 so the edge build differs.
-        let edge_schema = "id: https://example.org/main\n\
+            vec![("schema.yaml", schema)]
+        };
+        let edge = "id: https://example.org/main\n\
              name: fixture_edge\n\
              version: 0.3.0-dev\n\
              prefixes:\n  schema: https://example.org/\n\
              default_prefix: schema\n\
              classes:\n  Thing:\n    description: a thing\n  EdgeOnly:\n    description: only on edge\n";
-        std::fs::write(path.join("schema.yaml"), edge_schema).unwrap();
-        run(path, &["add", "schema.yaml"]);
-        run(path, &["commit", "-m", "WIP", "--quiet"]);
-        tmp
+        vec![
+            (Some("v0.1.0"), release("v0.1.0", "0.1.0")),
+            (Some("v0.2.0"), release("v0.2.0", "0.2.0")),
+            (None, vec![("schema.yaml", edge.to_string())]),
+        ]
+    }
+
+    fn make_versioned_linkml_repo() -> tempfile::TempDir {
+        repo_of(&linkml_history())
     }
 
     fn make_publish_cfg_with_versions(
@@ -4216,26 +4293,17 @@ current = "v0.1.0"
         }
     }
 
-    /// A repo whose `v0.1.0` tag shares an `identifier` slot and narrows one
-    /// class to a `key` through `slot_usage`, the form a load now refuses,
-    /// and whose `main` holds `main_schema`.
-    fn make_repo_released_before_the_identifier_key_refusal(
-        main_schema: &str,
-    ) -> tempfile::TempDir {
-        let tmp = init_repo();
-        let path = tmp.path();
-        for (schema, tag) in [(OLD_FORM_SCHEMA, Some("v0.1.0")), (main_schema, None)] {
-            std::fs::write(path.join("schema.yaml"), schema).unwrap();
-            run(path, &["add", "schema.yaml"]);
-            run(
-                path,
-                &["commit", "-m", "schema", "--quiet", "--allow-empty"],
-            );
-            if let Some(tag) = tag {
-                run(path, &["tag", tag]);
-            }
-        }
-        tmp
+    /// `v0.1.0` shares an `identifier` slot and narrows one class to a `key`
+    /// through `slot_usage`, the form a load now refuses, and `main` holds
+    /// `main_schema`.
+    fn released_before_the_identifier_key_refusal(main_schema: &str) -> History {
+        vec![
+            (
+                Some("v0.1.0"),
+                vec![("schema.yaml", OLD_FORM_SCHEMA.to_string())],
+            ),
+            (None, vec![("schema.yaml", main_schema.to_string())]),
+        ]
     }
 
     const OLD_FORM_SCHEMA: &str = "id: https://example.org/s\nname: s\ndefault_range: string\n\
@@ -4249,10 +4317,10 @@ current = "v0.1.0"
              slots:\n  id:\n    required: true\n\
              classes:\n  Shared:\n    slots: [id]\n    slot_usage:\n      id:\n        identifier: true\n  \
              Scoped:\n    slots: [id]\n    slot_usage:\n      id:\n        key: true\n";
-        let repo = make_repo_released_before_the_identifier_key_refusal(settled);
+        let folder = folders_of(&released_before_the_identifier_key_refusal(settled));
         let cfg = make_publish_cfg_with_versions(vec!["v0.1.0"], Some("main"), "v0.1.0");
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false)
+        publish_folders(folder.path(), &cfg, out.path())
             .expect("a released version renders under the rule it was released with");
         assert!(out.path().join("v0.1.0/index.html").exists());
         assert!(out.path().join("main/index.html").exists());
@@ -4260,10 +4328,10 @@ current = "v0.1.0"
 
     #[test]
     fn an_edge_build_the_identifier_key_refusal_rejects_fails_the_publish() {
-        let repo = make_repo_released_before_the_identifier_key_refusal(OLD_FORM_SCHEMA);
+        let folder = folders_of(&released_before_the_identifier_key_refusal(OLD_FORM_SCHEMA));
         let cfg = make_publish_cfg_with_versions(vec!["v0.1.0"], Some("main"), "v0.1.0");
         let out = tempfile::tempdir().unwrap();
-        let err = publish_versioned(repo.path(), &cfg, out.path(), false)
+        let err = publish_folders(folder.path(), &cfg, out.path())
             .expect_err("the edge is held to the current rule");
         let msg = err.to_string();
         assert!(
@@ -4279,11 +4347,11 @@ current = "v0.1.0"
         // not silently fall back to the new parent-relative default.
         // Consumers with non-standard hosting may need an absolute
         // pattern; this test pins that escape hatch.
-        let repo = make_versioned_linkml_repo();
+        let folder = folders_of(&linkml_history());
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], None, "v0.2.0");
         cfg.publishing.as_mut().unwrap().url_pattern = "/custom/path/{version}/".into();
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
 
         let stale = std::fs::read_to_string(out.path().join("v0.1.0/index.html")).unwrap();
         assert!(
@@ -4300,7 +4368,7 @@ current = "v0.1.0"
 
     #[test]
     fn publish_versioned_errors_when_publishing_section_absent() {
-        let repo = make_versioned_linkml_repo();
+        let dir = tempfile::tempdir().unwrap();
         let cfg = PublishConfig {
             instances: Vec::new(),
             editions: None,
@@ -4318,7 +4386,7 @@ current = "v0.1.0"
         };
         let out = tempfile::tempdir().unwrap();
         let err =
-            publish_versioned(repo.path(), &cfg, out.path(), false).expect_err("no publishing");
+            publish_versioned(dir.path(), &cfg, out.path(), false).expect_err("no publishing");
         assert!(matches!(err, PublishError::MissingPublishingSection));
     }
 
@@ -4404,11 +4472,9 @@ default = true
         );
     }
 
-    /// A repo whose schema has a `tree_root` container: v0.1.0 predates the
-    /// data file, v0.2.0 (and the worktree) carry it.
-    fn make_repo_with_instance_data() -> tempfile::TempDir {
-        let tmp = init_repo();
-        let path = tmp.path();
+    /// A schema with a `tree_root` container: v0.1.0 predates the data
+    /// file, v0.2.0 (and `main`) carry it.
+    fn instance_history() -> History {
         let schema = concat!(
             "id: https://example.org/wine\n",
             "name: fixture_wine\n",
@@ -4431,104 +4497,102 @@ default = true
             "      name:\n",
             "        range: string\n",
         );
-        std::fs::write(path.join("schema.yaml"), schema).unwrap();
-        run(path, &["add", "schema.yaml"]);
-        run(path, &["commit", "-m", "release v0.1.0", "--quiet"]);
-        run(path, &["tag", "v0.1.0"]);
-        std::fs::create_dir_all(path.join("data")).unwrap();
-        std::fs::write(
-            path.join("data/instances.yaml"),
-            "wines:\n  - id: morgon\n    name: Morgon\n",
-        )
-        .unwrap();
-        std::fs::write(
-            path.join("data/preview.yaml"),
-            "wines:\n  - id: previewWine\n    name: Preview Pinot\n",
-        )
-        .unwrap();
-        run(path, &["add", "data/instances.yaml", "data/preview.yaml"]);
-        run(path, &["commit", "-m", "release v0.2.0", "--quiet"]);
-        run(path, &["tag", "v0.2.0"]);
-        tmp
+        vec![
+            (Some("v0.1.0"), vec![("schema.yaml", schema.to_string())]),
+            (
+                Some("v0.2.0"),
+                vec![
+                    (
+                        "data/instances.yaml",
+                        "wines:\n  - id: morgon\n    name: Morgon\n".to_string(),
+                    ),
+                    (
+                        "data/preview.yaml",
+                        "wines:\n  - id: previewWine\n    name: Preview Pinot\n".to_string(),
+                    ),
+                ],
+            ),
+        ]
     }
 
-    /// A repo that consumes a dependency schema (`path:` package in-tree)
+    fn make_repo_with_instance_data() -> tempfile::TempDir {
+        repo_of(&instance_history())
+    }
+
+    /// A project that consumes a dependency schema (`path:` package in-tree)
     /// and curates instance data for it: v0.1.0 predates the dependency,
-    /// the manifest, and the data; v0.2.0 (and the worktree) carry all
+    /// the manifest, and the data; v0.2.0 (and `main`) carry all
     /// three. The dep data's `related` reference points outside the
     /// dataset, so the page draws it as an external node.
+    fn dependency_history() -> History {
+        let mut history = instance_history();
+        let (_, v0_2_0) = history.last_mut().unwrap();
+        v0_2_0.extend([
+            (
+                "dep-pkg/panschema-publish.toml",
+                concat!(
+                    "[schema]\n",
+                    "name = \"cqa\"\n",
+                    "version = \"0.1.0\"\n",
+                    "linkml = \"1.7.0\"\n",
+                    "\n",
+                    "[files]\n",
+                    "main = \"cqa.yaml\"\n",
+                )
+                .to_string(),
+            ),
+            (
+                "dep-pkg/cqa.yaml",
+                concat!(
+                    "id: https://example.org/cqa\n",
+                    "name: fixture_cqa\n",
+                    "version: 0.1.0\n",
+                    "prefixes:\n",
+                    "  cqa: https://example.org/cqa/\n",
+                    "default_prefix: cqa\n",
+                    "default_range: string\n",
+                    "classes:\n",
+                    "  Ledger:\n",
+                    "    tree_root: true\n",
+                    "    attributes:\n",
+                    "      assessments:\n",
+                    "        range: Assessment\n",
+                    "        multivalued: true\n",
+                    "  Assessment:\n",
+                    "    attributes:\n",
+                    "      id:\n",
+                    "        identifier: true\n",
+                    "      verdict:\n",
+                    "        range: string\n",
+                    "      related:\n",
+                    "        range: Assessment\n",
+                )
+                .to_string(),
+            ),
+            (
+                "panschema.toml",
+                "[schemas.cqa]\npath = \"./dep-pkg\"\n".to_string(),
+            ),
+            (
+                "data/assessments.yaml",
+                concat!(
+                    "assessments:\n",
+                    "  - id: a1\n",
+                    "    verdict: pass\n",
+                    "    related: https://example.org/wine/offsite\n",
+                )
+                .to_string(),
+            ),
+            (
+                "data/extra-assessments.yaml",
+                "assessments:\n  - id: x1\n    verdict: fail\n".to_string(),
+            ),
+        ]);
+        history
+    }
+
     fn make_repo_with_dependency_data() -> tempfile::TempDir {
-        let tmp = make_repo_with_instance_data();
-        let path = tmp.path();
-        std::fs::create_dir_all(path.join("dep-pkg")).unwrap();
-        std::fs::write(
-            path.join("dep-pkg/panschema-publish.toml"),
-            concat!(
-                "[schema]\n",
-                "name = \"cqa\"\n",
-                "version = \"0.1.0\"\n",
-                "linkml = \"1.7.0\"\n",
-                "\n",
-                "[files]\n",
-                "main = \"cqa.yaml\"\n",
-            ),
-        )
-        .unwrap();
-        std::fs::write(
-            path.join("dep-pkg/cqa.yaml"),
-            concat!(
-                "id: https://example.org/cqa\n",
-                "name: fixture_cqa\n",
-                "version: 0.1.0\n",
-                "prefixes:\n",
-                "  cqa: https://example.org/cqa/\n",
-                "default_prefix: cqa\n",
-                "default_range: string\n",
-                "classes:\n",
-                "  Ledger:\n",
-                "    tree_root: true\n",
-                "    attributes:\n",
-                "      assessments:\n",
-                "        range: Assessment\n",
-                "        multivalued: true\n",
-                "  Assessment:\n",
-                "    attributes:\n",
-                "      id:\n",
-                "        identifier: true\n",
-                "      verdict:\n",
-                "        range: string\n",
-                "      related:\n",
-                "        range: Assessment\n",
-            ),
-        )
-        .unwrap();
-        std::fs::write(
-            path.join("panschema.toml"),
-            "[schemas.cqa]\npath = \"./dep-pkg\"\n",
-        )
-        .unwrap();
-        std::fs::write(
-            path.join("data/assessments.yaml"),
-            concat!(
-                "assessments:\n",
-                "  - id: a1\n",
-                "    verdict: pass\n",
-                "    related: https://example.org/wine/offsite\n",
-            ),
-        )
-        .unwrap();
-        std::fs::write(
-            path.join("data/extra-assessments.yaml"),
-            "assessments:\n  - id: x1\n    verdict: fail\n",
-        )
-        .unwrap();
-        run(path, &["add", "."]);
-        run(
-            path,
-            &["commit", "-m", "add cqa dependency and data", "--quiet"],
-        );
-        run(path, &["tag", "-f", "v0.2.0"]);
-        tmp
+        repo_of(&dependency_history())
     }
 
     fn dep_entry() -> InstanceEntry {
@@ -4622,11 +4686,11 @@ default = true
 
     #[test]
     fn an_edge_built_from_a_ref_refuses_a_dataset_path_that_climbs_out() {
-        let repo = make_repo_with_instance_data();
+        let dir = tempfile::tempdir().unwrap();
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], Some("main"), "v0.2.0");
         cfg.instances.push(own_entry("leak", "../outside.yaml"));
         let out = tempfile::tempdir().unwrap();
-        let result = publish_versioned(repo.path(), &cfg, out.path(), false);
+        let result = publish_versioned(dir.path(), &cfg, out.path(), false);
         assert!(
             matches!(result, Err(PublishError::DatasetOutsidePackage { .. })),
             "got: {result:?}"
@@ -4650,11 +4714,11 @@ default = true
 
     #[test]
     fn publishing_the_working_tree_refuses_a_dataset_outside_the_package_before_writing() {
-        let repo = make_repo_with_instance_data();
+        let dir = tempfile::tempdir().unwrap();
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], Some("main"), "v0.2.0");
         cfg.instances.push(own_entry("leak", "../outside.yaml"));
         let out = tempfile::tempdir().unwrap();
-        let result = publish_versioned(repo.path(), &cfg, out.path(), true);
+        let result = publish_versioned(dir.path(), &cfg, out.path(), true);
         assert!(
             matches!(result, Err(PublishError::DatasetOutsidePackage { .. })),
             "got: {result:?}"
@@ -4723,6 +4787,10 @@ default = true
             "the own page keeps its own datasets"
         );
         assert!(
+            own.contains("instances.yaml"),
+            "provenance names the declared file, not the one it was extracted to"
+        );
+        assert!(
             !own.contains("ind-a1"),
             "a dataset published to a dependency page leaves the own page"
         );
@@ -4734,7 +4802,7 @@ default = true
 
     #[test]
     fn dependency_page_composes_independently_of_the_own_page() {
-        let repo = make_repo_with_dependency_data();
+        let folder = folders_of(&dependency_history());
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], None, "v0.2.0");
         cfg.instances.push(dep_entry());
         cfg.publishing.as_mut().unwrap().pages.insert(
@@ -4746,7 +4814,7 @@ default = true
             },
         );
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
 
         let own = std::fs::read_to_string(out.path().join("v0.2.0/index.html")).unwrap();
         assert!(
@@ -4771,7 +4839,7 @@ default = true
             },
         );
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
         assert!(
             !out.path().join("cqa").exists(),
             "a configured dir replaces the dependency-name default"
@@ -4792,11 +4860,11 @@ default = true
 
     #[test]
     fn a_dependency_page_absent_at_current_skips_its_alias() {
-        let repo = make_repo_with_dependency_data();
+        let folder = folders_of(&dependency_history());
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], None, "v0.1.0");
         cfg.instances.push(dep_entry());
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
 
         assert!(
             out.path().join("current/index.html").exists(),
@@ -4811,13 +4879,13 @@ default = true
 
     #[test]
     fn publishing_to_an_undeclared_dependency_is_a_config_error() {
-        let repo = make_repo_with_dependency_data();
+        let folder = folders_of(&dependency_history());
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], None, "v0.2.0");
         let mut entry = dep_entry();
         entry.schema = Some("nimbly".into());
         cfg.instances.push(entry);
         let out = tempfile::tempdir().unwrap();
-        let err = publish_versioned(repo.path(), &cfg, out.path(), false)
+        let err = publish_folders(folder.path(), &cfg, out.path())
             .expect_err("an undeclared dependency must fail the publish");
         let msg = err.to_string();
         assert!(
@@ -4850,9 +4918,9 @@ default = true
         // Conformance violations are a note, not an abort: aborting would make
         // an already-tagged version unpublishable because of data committed at
         // that ref. The page still builds, carrying the data as authored.
-        let repo = make_repo_with_instance_data();
+        let folder = folders_of(&instance_history());
         std::fs::write(
-            repo.path().join("data/instances.yaml"),
+            folder.path().join("data/instances.yaml"),
             "wines:\n  - id: morgon\n    name: Morgon\n  - id: morgon\n    name: Morgon Again\n",
         )
         .unwrap();
@@ -4864,7 +4932,7 @@ default = true
             schema: None,
         });
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), true)
+        publish_folders(folder.path(), &cfg, out.path())
             .expect("a violation must not fail the publish");
         let edge = std::fs::read_to_string(out.path().join("main/index.html")).unwrap();
         assert!(
@@ -4877,7 +4945,7 @@ default = true
     fn publish_embeds_every_declared_instance_graph_with_the_default_open() {
         // Two curated datasets declared, the second marked default: both
         // must reach the published page, with the default the one that opens.
-        let repo = make_repo_with_instance_data();
+        let folder = folders_of(&instance_history());
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], None, "v0.2.0");
         cfg.instances.push(InstanceEntry {
             name: "preview".into(),
@@ -4892,7 +4960,7 @@ default = true
             schema: None,
         });
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
         let html = std::fs::read_to_string(out.path().join("v0.2.0/index.html")).unwrap();
 
         assert!(
@@ -4946,11 +5014,11 @@ default = true
 
     #[test]
     fn worktree_build_without_the_data_file_publishes_without_that_dataset() {
-        // The data file is committed for the tags but deleted from the
-        // working tree: the edge/worktree build must note-and-skip, not
-        // fail trying to read a missing file.
-        let repo = make_repo_with_instance_data();
-        std::fs::remove_file(repo.path().join("data/instances.yaml")).unwrap();
+        // The release has the data file and the working tree does not: the
+        // edge/worktree build must note-and-skip, not fail trying to read a
+        // missing file.
+        let folder = folders_of(&instance_history());
+        std::fs::remove_file(folder.path().join("data/instances.yaml")).unwrap();
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], Some("main"), "v0.2.0");
         cfg.instances.push(InstanceEntry {
             name: "catalog".into(),
@@ -4959,7 +5027,7 @@ default = true
             schema: None,
         });
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), true).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
         let edge = std::fs::read_to_string(out.path().join("main/index.html")).unwrap();
         assert!(
             !edge.contains("ind-morgon"),
@@ -4969,7 +5037,7 @@ default = true
 
     #[test]
     fn publish_carries_the_default_dataset_per_version() {
-        let repo = make_repo_with_instance_data();
+        let folder = folders_of(&instance_history());
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], None, "v0.2.0");
         cfg.instances.push(InstanceEntry {
             name: "catalog".into(),
@@ -4978,17 +5046,16 @@ default = true
             schema: None,
         });
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
 
         // v0.2.0's ref carries the data file → the page embeds the dataset
-        // (sidebar entry + individual card) with its provenance.
+        // (sidebar entry + individual card).
         let v02 = std::fs::read_to_string(out.path().join("v0.2.0/index.html")).unwrap();
         assert!(
             v02.contains(r##"href="#instance-graph""##),
             "the sidebar's Instances group is present"
         );
         assert!(v02.contains("ind-morgon"), "individual card present");
-        assert!(v02.contains("instances.yaml"), "provenance names the file");
 
         // v0.1.0 predates the data file → published without an instance
         // graph, not failed.
@@ -5144,19 +5211,6 @@ default = true
     }
 
     #[test]
-    fn publish_versioned_writes_per_version_subdirs() {
-        let repo = make_versioned_linkml_repo();
-        let cfg = make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], None, "v0.2.0");
-        let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
-        assert!(out.path().join("v0.1.0").is_dir());
-        assert!(out.path().join("v0.2.0").is_dir());
-        // HtmlWriter produces an index.html per version.
-        assert!(out.path().join("v0.1.0/index.html").is_file());
-        assert!(out.path().join("v0.2.0/index.html").is_file());
-    }
-
-    #[test]
     fn publish_versioned_builds_edge_when_configured() {
         let repo = make_versioned_linkml_repo();
         let cfg = make_publish_cfg_with_versions(vec!["v0.1.0"], Some("main"), "v0.1.0");
@@ -5173,11 +5227,11 @@ default = true
     }
 
     #[test]
-    fn publish_versioned_current_is_byte_copy_of_configured_version() {
-        let repo = make_versioned_linkml_repo();
+    fn current_is_byte_copy_of_configured_version() {
+        let folder = folders_of(&linkml_history());
         let cfg = make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], None, "v0.2.0");
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
         // current/ exists, contains an index.html byte-equal to v0.2.0's.
         let current_html = std::fs::read(out.path().join("current/index.html")).unwrap();
         let v02_html = std::fs::read(out.path().join("v0.2.0/index.html")).unwrap();
@@ -5185,14 +5239,14 @@ default = true
     }
 
     #[test]
-    fn publish_versioned_current_can_alias_edge() {
+    fn current_can_alias_edge() {
         // Edge case: `current` points at `edge` instead of a released
         // version. Validated at parse time; orchestration must build
         // edge's output and copy it into current/.
-        let repo = make_versioned_linkml_repo();
+        let folder = folders_of(&linkml_history());
         let cfg = make_publish_cfg_with_versions(vec!["v0.1.0"], Some("main"), "main");
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
         let current = std::fs::read(out.path().join("current/index.html")).unwrap();
         let edge = std::fs::read(out.path().join("main/index.html")).unwrap();
         assert_eq!(current, edge);
@@ -5261,15 +5315,15 @@ default = true
     }
 
     #[test]
-    fn publish_versioned_injects_version_dropdown_into_each_page() {
+    fn injects_version_dropdown_into_each_page() {
         // Every per-version page must carry the dropdown listing all
         // versions in the cohort (edge first, then released versions
         // in manifest order). The dropdown's selected option matches
         // the page's own version.
-        let repo = make_versioned_linkml_repo();
+        let folder = folders_of(&linkml_history());
         let cfg = make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], Some("main"), "v0.2.0");
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
 
         for page in ["v0.1.0", "v0.2.0", "main"] {
             let html = std::fs::read_to_string(out.path().join(page).join("index.html")).unwrap();
@@ -5294,17 +5348,17 @@ default = true
     }
 
     #[test]
-    fn publish_versioned_header_brand_link_defaults_to_parent_current() {
+    fn header_brand_link_defaults_to_parent_current() {
         // The manifest's `site_root_url` defaults to `../current/` —
         // parent-relative within the publish output, symmetric with
         // `url_pattern`'s `../{version}/` default. It points each
         // per-version page's brand link at the canonical current
         // version's docs without making any assumption about a
         // containing parent site.
-        let repo = make_versioned_linkml_repo();
+        let folder = folders_of(&linkml_history());
         let cfg = make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], Some("main"), "v0.2.0");
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
 
         for page in ["v0.1.0", "v0.2.0", "main"] {
             let html = std::fs::read_to_string(out.path().join(page).join("index.html")).unwrap();
@@ -5320,17 +5374,17 @@ default = true
     }
 
     #[test]
-    fn publish_versioned_user_supplied_site_root_url_survives_to_rendered_html() {
+    fn user_supplied_site_root_url_survives_to_rendered_html() {
         // Consumers whose publish output is nested under a parent site
         // (e.g. scimantic-schema lays the publish dir under a book at
         // `<book>/schema/<version>/`) override `site_root_url` in the
         // manifest. The value is emitted verbatim as the brand link.
-        let repo = make_versioned_linkml_repo();
+        let folder = folders_of(&linkml_history());
         let mut cfg =
             make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], Some("main"), "v0.2.0");
         cfg.publishing.as_mut().unwrap().site_root_url = "../../".into();
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
 
         for page in ["v0.1.0", "v0.2.0", "main"] {
             let html = std::fs::read_to_string(out.path().join(page).join("index.html")).unwrap();
@@ -5351,12 +5405,12 @@ default = true
     /// brand falls back to its own schema title, as before.
     #[test]
     fn site_title_brands_every_page_with_the_site_identity() {
-        let repo = make_repo_with_dependency_data();
+        let folder = folders_of(&dependency_history());
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], None, "v0.2.0");
         cfg.instances.push(dep_entry());
         cfg.publishing.as_mut().unwrap().site_title = Some("Building Wine".into());
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
 
         for page in ["v0.2.0/index.html", "cqa/v0.2.0/index.html"] {
             let html = std::fs::read_to_string(out.path().join(page)).unwrap();
@@ -5376,7 +5430,7 @@ default = true
     /// URL buried in a query never makes a relative value absolute.
     #[test]
     fn a_dependency_pages_brand_link_escapes_its_extra_depth() {
-        let repo = make_repo_with_dependency_data();
+        let folder = folders_of(&dependency_history());
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], None, "v0.2.0");
         cfg.instances.push(dep_entry());
         for (configured, own_expected, dep_expected) in [
@@ -5395,7 +5449,7 @@ default = true
         ] {
             cfg.publishing.as_mut().unwrap().site_root_url = configured.into();
             let out = tempfile::tempdir().unwrap();
-            publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+            publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
             let own = std::fs::read_to_string(out.path().join("v0.2.0/index.html")).unwrap();
             assert!(
                 own.contains(&format!(r#"<a href="{own_expected}" class="site-title""#)),
@@ -5435,7 +5489,7 @@ default = true
     /// version's link.
     #[test]
     fn with_editions_each_version_page_brands_its_own_edition() {
-        let repo = make_versioned_linkml_repo();
+        let folder = folders_of(&linkml_history());
         let mut cfg =
             make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], Some("main"), "v0.2.0");
         cfg.editions = Some(EditionsConfig {
@@ -5446,8 +5500,8 @@ default = true
             ],
             ..editions_cfg()
         });
-        let out = repo.path().join("site/schema");
-        publish_versioned(repo.path(), &cfg, &out, false).expect("publish succeeds");
+        let out = folder.path().join("site/schema");
+        publish_folders(folder.path(), &cfg, &out).expect("publish succeeds");
 
         for (page, brand) in [
             ("v0.1.0", "../../book/1/"),
@@ -5466,12 +5520,12 @@ default = true
 
     #[test]
     fn a_dependency_page_brands_the_same_edition_one_level_deeper() {
-        let repo = make_repo_with_dependency_data();
+        let folder = folders_of(&dependency_history());
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], Some("main"), "v0.2.0");
         cfg.instances.push(dep_entry());
         cfg.editions = Some(editions_cfg());
-        let out = repo.path().join("site/schema");
-        publish_versioned(repo.path(), &cfg, &out, false).expect("publish succeeds");
+        let out = folder.path().join("site/schema");
+        publish_folders(folder.path(), &cfg, &out).expect("publish succeeds");
 
         let own = std::fs::read_to_string(out.join("v0.2.0/index.html")).unwrap();
         assert!(
@@ -5491,14 +5545,14 @@ default = true
     /// so the two directions name the same directory.
     #[test]
     fn the_brand_spells_the_edition_the_way_its_canonical_does() {
-        let repo = make_versioned_linkml_repo();
+        let folder = folders_of(&linkml_history());
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], Some("main"), "v0.2.0");
         cfg.editions = Some(EditionsConfig {
             editions: vec![declared("rc#2", "v0.1.0")],
             ..editions_cfg()
         });
-        let out = repo.path().join("site/schema");
-        publish_versioned(repo.path(), &cfg, &out, false).expect("publish succeeds");
+        let out = folder.path().join("site/schema");
+        publish_folders(folder.path(), &cfg, &out).expect("publish succeeds");
 
         let html = std::fs::read_to_string(out.join("v0.2.0/index.html")).unwrap();
         assert!(
@@ -5513,15 +5567,15 @@ default = true
     /// writes anything.
     #[test]
     fn publish_refuses_editions_the_spec_parse_would_have_refused() {
-        let repo = make_versioned_linkml_repo();
+        let dir = tempfile::tempdir().unwrap();
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], Some("main"), "v0.2.0");
         cfg.editions = Some(EditionsConfig {
             output_dir: PathBuf::from("elsewhere"),
             ..editions_cfg()
         });
-        let out = repo.path().join("elsewhere/schema");
+        let out = dir.path().join("elsewhere/schema");
 
-        let err = publish_versioned(repo.path(), &cfg, &out, false).unwrap_err();
+        let err = publish_versioned(dir.path(), &cfg, &out, false).unwrap_err();
 
         assert!(
             matches!(err, PublishError::SchemaOutsideSite { .. }),
@@ -5535,11 +5589,11 @@ default = true
     /// deeper directory under the site climbs further.
     #[test]
     fn the_brand_follows_the_actual_output_directory() {
-        let repo = make_versioned_linkml_repo();
+        let folder = folders_of(&linkml_history());
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], Some("main"), "v0.2.0");
         cfg.editions = Some(editions_cfg());
-        let out = repo.path().join("site/docs/schema");
-        publish_versioned(repo.path(), &cfg, &out, false).expect("publish succeeds");
+        let out = folder.path().join("site/docs/schema");
+        publish_folders(folder.path(), &cfg, &out).expect("publish succeeds");
 
         let html = std::fs::read_to_string(out.join("v0.2.0/index.html")).unwrap();
         assert!(
@@ -5554,21 +5608,21 @@ default = true
     /// writes.
     #[test]
     fn an_output_directory_outside_the_site_is_refused_with_editions() {
-        let repo = make_versioned_linkml_repo();
+        let dir = tempfile::tempdir().unwrap();
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], Some("main"), "v0.2.0");
         cfg.editions = Some(editions_cfg());
         let elsewhere = tempfile::tempdir().unwrap();
         for out in [
             elsewhere.path().join("preview"),
-            repo.path().join("site"),
-            repo.path().join("site/book/schema"),
+            dir.path().join("site"),
+            dir.path().join("site/book/schema"),
         ] {
-            let err = publish_versioned(repo.path(), &cfg, &out, false).unwrap_err();
+            let err = publish_versioned(dir.path(), &cfg, &out, false).unwrap_err();
 
             match err {
                 PublishError::OutputOutsideSite { output, site } => {
                     assert_eq!(output, out);
-                    assert_eq!(site, repo.path().join("site"));
+                    assert_eq!(site, dir.path().join("site"));
                 }
                 other => panic!(
                     "{}: expected OutputOutsideSite, got {other:?}",
@@ -5644,12 +5698,12 @@ site_root_url = "VALUE"
     /// the schema title rather than rendering a nameless link.
     #[test]
     fn a_blank_site_title_falls_back_to_the_schema_title() {
-        let repo = make_repo_with_dependency_data();
+        let folder = folders_of(&dependency_history());
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], None, "v0.2.0");
         cfg.instances.push(dep_entry());
         cfg.publishing.as_mut().unwrap().site_title = Some("   ".into());
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
         let own = std::fs::read_to_string(out.path().join("v0.2.0/index.html")).unwrap();
         let brand_at = own.find(r#"class="site-title">"#).expect("brand anchor");
         let text = &own[brand_at + r#"class="site-title">"#.len()..];
@@ -5661,7 +5715,7 @@ site_root_url = "VALUE"
     }
 
     #[test]
-    fn publish_versioned_renders_stale_banner_on_non_current_page() {
+    fn renders_stale_banner_on_non_current_page() {
         // A page rendered for a version other than `current` must
         // surface the "you're viewing X; current is Y" banner with a
         // working link to current/. The current page itself does NOT
@@ -5671,10 +5725,10 @@ site_root_url = "VALUE"
         // rather than the bare class name — the CSS rules in the same
         // template carry the class string regardless of whether the
         // banner is actually rendered.
-        let repo = make_versioned_linkml_repo();
+        let folder = folders_of(&linkml_history());
         let cfg = make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], None, "v0.2.0");
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
 
         let stale = std::fs::read_to_string(out.path().join("v0.1.0/index.html")).unwrap();
         assert!(
@@ -5698,13 +5752,13 @@ site_root_url = "VALUE"
     }
 
     #[test]
-    fn publish_versioned_renders_edge_banner_on_edge_page() {
+    fn renders_edge_banner_on_edge_page() {
         // Page rendered for the edge ref gets a distinct "edge build
         // from HEAD" banner, not the stale banner.
-        let repo = make_versioned_linkml_repo();
+        let folder = folders_of(&linkml_history());
         let cfg = make_publish_cfg_with_versions(vec!["v0.1.0"], Some("main"), "v0.1.0");
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
 
         let edge_html = std::fs::read_to_string(out.path().join("main/index.html")).unwrap();
         assert!(edge_html.contains(r#"<div class="version-banner version-banner-edge""#));
@@ -5935,8 +5989,8 @@ current = "v0.1.0"
 
     #[test]
     fn a_publish_without_dependency_entries_ignores_a_broken_manifest() {
-        let repo = make_repo_with_instance_data();
-        std::fs::write(repo.path().join("panschema.toml"), "not = valid = toml").unwrap();
+        let folder = folders_of(&instance_history());
+        std::fs::write(folder.path().join("panschema.toml"), "not = valid = toml").unwrap();
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], None, "v0.2.0");
         cfg.instances.push(InstanceEntry {
             name: "catalog".into(),
@@ -5945,18 +5999,18 @@ current = "v0.1.0"
             schema: None,
         });
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false)
+        publish_folders(folder.path(), &cfg, out.path())
             .expect("no entry names a dependency, so the manifest is never consulted");
     }
 
     #[test]
     fn a_broken_manifest_error_names_the_manifest_not_a_version() {
-        let repo = make_repo_with_dependency_data();
-        std::fs::write(repo.path().join("panschema.toml"), "not = valid = toml").unwrap();
+        let folder = folders_of(&dependency_history());
+        std::fs::write(folder.path().join("panschema.toml"), "not = valid = toml").unwrap();
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], None, "v0.2.0");
         cfg.instances.push(dep_entry());
         let out = tempfile::tempdir().unwrap();
-        let err = publish_versioned(repo.path(), &cfg, out.path(), false)
+        let err = publish_folders(folder.path(), &cfg, out.path())
             .expect_err("a dependency entry needs the manifest, and this one is broken");
         let msg = err.to_string();
         assert!(
@@ -5968,17 +6022,17 @@ current = "v0.1.0"
 
     #[test]
     fn a_stale_alias_from_a_previous_run_is_removed_when_current_leaves_the_page() {
-        let repo = make_repo_with_dependency_data();
+        let folder = folders_of(&dependency_history());
         let out = tempfile::tempdir().unwrap();
 
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], None, "v0.2.0");
         cfg.instances.push(dep_entry());
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("first publish");
+        publish_folders(folder.path(), &cfg, out.path()).expect("first publish");
         assert!(out.path().join("cqa/current/index.html").exists());
 
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], None, "v0.1.0");
         cfg.instances.push(dep_entry());
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("second publish");
+        publish_folders(folder.path(), &cfg, out.path()).expect("second publish");
         assert!(
             !out.path().join("cqa/current").exists(),
             "a persistent output tree must not keep serving the previous run's alias \
@@ -6017,12 +6071,12 @@ current = "v0.1.0"
 
     #[test]
     fn a_page_absent_at_current_treats_its_newest_release_as_current() {
-        let repo = make_repo_with_dependency_data();
+        let folder = folders_of(&dependency_history());
         let mut cfg =
             make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], Some("main"), "v0.1.0");
         cfg.instances.push(dep_entry());
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
 
         let released = std::fs::read_to_string(out.path().join("cqa/v0.2.0/index.html")).unwrap();
         assert!(
@@ -6072,7 +6126,7 @@ current = "v0.1.0"
 
     #[test]
     fn published_pages_link_to_each_other_by_name() {
-        let repo = make_repo_with_dependency_data();
+        let folder = folders_of(&dependency_history());
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], None, "v0.2.0");
         cfg.instances.push(InstanceEntry {
             name: "catalog".into(),
@@ -6082,7 +6136,7 @@ current = "v0.1.0"
         });
         cfg.instances.push(dep_entry());
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
 
         let own = std::fs::read_to_string(out.path().join("v0.2.0/index.html")).unwrap();
         assert!(
@@ -6102,11 +6156,11 @@ current = "v0.1.0"
 
     #[test]
     fn a_sibling_without_an_alias_is_linked_at_its_page_current() {
-        let repo = make_repo_with_dependency_data();
+        let folder = folders_of(&dependency_history());
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], None, "v0.1.0");
         cfg.instances.push(dep_entry());
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
         let own = std::fs::read_to_string(out.path().join("v0.1.0/index.html")).unwrap();
         assert!(
             own.contains(r#"href="../cqa/v0.2.0/""#),
@@ -6120,7 +6174,7 @@ current = "v0.1.0"
 
     #[test]
     fn a_single_page_site_renders_no_page_nav() {
-        let repo = make_repo_with_instance_data();
+        let folder = folders_of(&instance_history());
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], None, "v0.2.0");
         cfg.instances.push(InstanceEntry {
             name: "catalog".into(),
@@ -6129,7 +6183,7 @@ current = "v0.1.0"
             schema: None,
         });
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
         let own = std::fs::read_to_string(out.path().join("v0.2.0/index.html")).unwrap();
         assert!(
             !own.contains("page-links"),
@@ -6142,9 +6196,9 @@ current = "v0.1.0"
         // The manifest's parsed source decides whether a pin exists to
         // honor; a leftover `github:` lock entry from before the dep
         // switched to `path:` must not checksum the working tree.
-        let repo = make_repo_with_dependency_data();
+        let folder = folders_of(&dependency_history());
         std::fs::write(
-            repo.path().join("panschema.lock"),
+            folder.path().join("panschema.lock"),
             concat!(
                 "[[schema]]\n",
                 "name = \"cqa\"\n",
@@ -6157,7 +6211,7 @@ current = "v0.1.0"
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], Some("main"), "v0.2.0");
         cfg.instances.push(dep_entry());
         let out = tempfile::tempdir().unwrap();
-        publish_versioned(repo.path(), &cfg, out.path(), true).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
         assert!(
             out.path().join("cqa/main/index.html").exists(),
             "a path dependency carries no pin, so a stale lock entry cannot gate it"
@@ -6282,12 +6336,12 @@ current = "v0.1.0"
 
     #[test]
     fn publishing_layout_composes_the_page() {
-        let repo = make_versioned_linkml_repo();
+        let folder = folders_of(&linkml_history());
         let out = tempfile::tempdir().unwrap();
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], None, "v0.2.0");
         cfg.publishing.as_mut().unwrap().layout = crate::html_writer::PageLayout::InstancesFirst;
         cfg.publishing.as_mut().unwrap().schema_sections = false;
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
         let html = std::fs::read_to_string(out.path().join("v0.2.0/index.html")).unwrap();
         assert!(
             !html.contains(r#"<section id="classes""#),
@@ -6302,7 +6356,7 @@ current = "v0.1.0"
         let out = tempfile::tempdir().unwrap();
         let mut cfg = make_publish_cfg_with_versions(vec!["v0.2.0"], None, "v0.2.0");
         cfg.publishing.as_mut().unwrap().layout = crate::html_writer::PageLayout::InstancesFirst;
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("publish succeeds");
+        publish_folders(folder.path(), &cfg, out.path()).expect("publish succeeds");
         let html = std::fs::read_to_string(out.path().join("v0.2.0/index.html")).unwrap();
         let individuals = html
             .find(r#"<section id="individuals""#)
@@ -6317,23 +6371,23 @@ current = "v0.1.0"
     }
 
     #[test]
-    fn publish_versioned_overwrites_existing_current_directory() {
+    fn overwrites_existing_current_directory() {
         // Running publish twice in a row should produce the same
         // result — the second run's current/ overwrite must not leak
         // files from an earlier different `current` target.
-        let repo = make_versioned_linkml_repo();
+        let folder = folders_of(&linkml_history());
         let out = tempfile::tempdir().unwrap();
 
         // First run: current = v0.1.0
         let cfg = make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], None, "v0.1.0");
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("first publish");
+        publish_folders(folder.path(), &cfg, out.path()).expect("first publish");
         let after_first = std::fs::read(out.path().join("current/index.html")).unwrap();
         let v01 = std::fs::read(out.path().join("v0.1.0/index.html")).unwrap();
         assert_eq!(after_first, v01);
 
         // Second run with the same dir but current = v0.2.0
         let cfg = make_publish_cfg_with_versions(vec!["v0.1.0", "v0.2.0"], None, "v0.2.0");
-        publish_versioned(repo.path(), &cfg, out.path(), false).expect("second publish");
+        publish_folders(folder.path(), &cfg, out.path()).expect("second publish");
         let after_second = std::fs::read(out.path().join("current/index.html")).unwrap();
         let v02 = std::fs::read(out.path().join("v0.2.0/index.html")).unwrap();
         assert_eq!(after_second, v02);

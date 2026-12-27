@@ -1776,7 +1776,9 @@ mod tests {
 #[cfg(test)]
 mod build_tests {
     use super::*;
-    use crate::publish::tests::{edition_toml as edition, init_repo, run as git, spec_declaring};
+    use crate::publish::tests::{
+        edition_toml as edition, init_repo, run as git, spec_declaring, write_files,
+    };
     use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::fs;
@@ -1933,14 +1935,6 @@ mod build_tests {
             .find("</body>")
             .expect("a rendered page closes its body");
         text[start..end].to_string()
-    }
-
-    fn write_files(dir: &Path, files: &[(&str, &str)]) {
-        for (path, contents) in files {
-            let path = dir.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, contents).unwrap();
-        }
     }
 
     /// Write `files` into `repo`, commit them, and tag the commit.
