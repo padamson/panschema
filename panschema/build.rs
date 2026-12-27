@@ -6,7 +6,7 @@
 //!
 //! 1. `viz-bundle/` inside the crate — present only in a published
 //!    package, staged there by the release workflow's publish job.
-//! 2. `../panschema-viz/pkg/` — the workspace bundle (CI's cached
+//! 2. `../panschema-viz/pkg/` — the workspace bundle (CI's explicit
 //!    wasm-pack step, or a previous bootstrap).
 //! 3. Neither present: bootstrap by running `wasm-pack` (workspace
 //!    checkouts only; a packaged crate never reaches this arm).
@@ -18,10 +18,10 @@
 //! then `cargo install`s) for the dogfood loop, or `wasm-pack build`
 //! by hand. Auto-detecting staleness here is deliberately avoided:
 //! the bundle is produced by two paths (this script for fresh
-//! checkouts, CI's explicit cached `wasm-pack` step), and any
-//! freshness signal they'd have to share (mtime, hash) is fragile
-//! across the CI cache boundary — an mtime check let a redundant
-//! rebuild through on a cache-restored bundle and broke Windows CI.
+//! checkouts, CI's explicit `wasm-pack` step), and any freshness
+//! signal they'd have to share (mtime, hash) is fragile — an mtime
+//! check let a redundant rebuild through on a bundle restored from a
+//! cache and broke Windows CI.
 //! CI's lint job stubs the pkg/ files with empty placeholders, which
 //! satisfy `include_bytes!` for type-checking without needing
 //! wasm-pack on the lint runner.

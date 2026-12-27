@@ -187,15 +187,11 @@ jobs:
         restore-keys: |
           ${{ steps.image.outputs.os }}-cargo-
 
-    - name: Cache WASM build
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-      id: wasm-cache
-      with:
-        path: panschema-viz/pkg/
-        key: wasm-${{ runner.os }}-${{ hashFiles('panschema-viz/src/**', 'panschema-viz/Cargo.toml') }}
-
+    # Built on every run, never restored from a cache: a new Rust or
+    # wasm-pack release can break this build with no change in the repo, and
+    # a restored bundle would hide that until a release or a consumer's
+    # install fails.
     - name: Build WASM package
-      if: steps.wasm-cache.outputs.cache-hit != 'true'
       run: wasm-pack build panschema-viz --target web
 
     - name: Install cargo-nextest

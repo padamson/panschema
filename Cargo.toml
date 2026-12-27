@@ -39,3 +39,7 @@ strip = true
 # For panschema-viz, wasm-pack uses --release which picks this up
 [profile.release.package.panschema-viz]
 opt-level = "s"  # Optimize for size
+# `strip = true` also removes the section that names the wasm features the
+# code uses, and without it wasm-opt refuses the bundle. wasm-opt drops the
+# symbol names itself.
+strip = "debuginfo"

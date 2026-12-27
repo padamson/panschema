@@ -680,7 +680,7 @@ the record of what was planned.
 **Acceptance Criteria:**
 - [x] `scripts/dev-install.sh` rebuilds the `panschema-viz` bundle (`wasm-pack build … --features webgpu`) and then `cargo install`s the CLI, matching the bundle profile to the install profile (`--dev` bundle for the default `--debug` install, `--release` for an optimized install).
 - [x] `build.rs` stays a simple bootstrap: build the bundle if `pkg/` is missing and `wasm-pack` is available, early-return if it exists, and use the stubbed bundle (no rebuild) when `wasm-pack` is absent (the CI lint path).
-- [x] `build.rs` does **not** try to auto-detect staleness — the dogfood loop owns freshness explicitly via the script, and CI owns it via its cached `wasm-pack` build step.
+- [x] `build.rs` does **not** try to auto-detect staleness — the dogfood loop owns freshness explicitly via the script, and CI owns it by running `wasm-pack` in every test job.
 
 **Notes:**
 - Source: surfaced by dogfooding slice 14 — the `KindMetadata` change shipped a structured-slot wire format, but `cargo install --debug` re-embedded the old bundle, breaking the rendered graph until a manual `wasm-pack build`.
