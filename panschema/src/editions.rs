@@ -464,7 +464,38 @@ fn build(
     toolchain: &dyn Toolchain,
     edge_from_worktree: bool,
 ) -> Result<EditionsReport, EditionsError> {
-    let editions_cfg = cfg
+    let settled = settle(spec_dir, cfg)?;
+    let checkout = check_out(spec_dir, &settled, edge_from_worktree)?;
+    build_site(spec_dir, cfg, settled, &checkout, toolchain)
+}
+
+/// A publish spec's editions with the release list settled and the plan
+/// made.
+struct Settled<'a> {
+    editions: &'a EditionsConfig,
+    publishing: PublishingConfig,
+    plan: EditionPlan,
+}
+
+/// The files the editions build from, in a scratch directory that also
+/// takes the builds.
+struct Checkout {
+    scratch: tempfile::TempDir,
+    /// Each planned edition's book, in plan order, by its path in
+    /// [`Checkout::tree`].
+    books: Vec<PathBuf>,
+}
+
+impl Checkout {
+    fn tree(&self) -> PathBuf {
+        self.scratch.path().join("tree")
+    }
+}
+
+/// Settle what `cfg` declares. Git is asked only for a release list left
+/// to the tags.
+fn settle<'a>(spec_dir: &Path, cfg: &'a PublishConfig) -> Result<Settled<'a>, EditionsError> {
+    let editions = cfg
         .editions
         .as_ref()
         .ok_or(EditionsError::MissingEditions)?;
@@ -472,13 +503,27 @@ fn build(
         .publishing
         .as_ref()
         .ok_or(PublishError::EditionsWithoutPublishing)?;
-    let publishing = &listed.resolve_releases(spec_dir)?;
+    let publishing = listed.resolve_releases(spec_dir)?;
     // Planning checks the config again: `cfg` need not have come through
     // the publish spec's own parse, and a release list left to the tags
     // was not known to it.
-    let plan = plan(editions_cfg, publishing)
-        .map_err(|err| crate::publish::hint_if_derived(err, listed, publishing))?;
+    let plan = plan(editions, &publishing)
+        .map_err(|err| crate::publish::hint_if_derived(err, listed, &publishing))?;
+    Ok(Settled {
+        editions,
+        publishing,
+        plan,
+    })
+}
 
+/// Check out the edge's tree, or with `edge_from_worktree` the working
+/// tree, and place every planned book in it.
+fn check_out(
+    spec_dir: &Path,
+    settled: &Settled,
+    edge_from_worktree: bool,
+) -> Result<Checkout, EditionsError> {
+    let plan = &settled.plan;
     // Check out from the repo's top level so a book can include files
     // from outside its own directory; the spec's paths then start from
     // its directory inside the checkout.
@@ -510,24 +555,46 @@ fn build(
             Ok(in_repo)
         })
         .collect::<Result<_, _>>()?;
-    let scratch = tempfile::tempdir().map_err(EditionsError::Scratch)?;
-    let tree = scratch.path().join("tree");
+    let checkout = Checkout {
+        scratch: tempfile::tempdir().map_err(EditionsError::Scratch)?,
+        books,
+    };
+    let (scratch, tree) = (checkout.scratch.path(), checkout.tree());
     if edge_from_worktree {
         // The site is the build's own output: staging it would hash the
         // last run's into the checkout every later run builds from.
-        let site = site_in_repo(&prefix, &editions_cfg.output_dir);
-        extract_working_tree(&top, site.as_deref(), scratch.path(), &tree)
+        let site = site_in_repo(&prefix, &settled.editions.output_dir);
+        extract_working_tree(&top, site.as_deref(), scratch, &tree)
             .map_err(EditionsError::WorkingTree)?;
     } else {
         let commits = crate::publish::resolve_refs(spec_dir, &[plan.edge.as_str()])?;
-        extract_tree(&top, &commits[&plan.edge], scratch.path(), &tree).map_err(|message| {
+        extract_tree(&top, &commits[&plan.edge], scratch, &tree).map_err(|message| {
             EditionsError::Extract {
                 reference: plan.edge.clone(),
                 message,
             }
         })?;
     }
-    for (edition, book) in plan.editions.iter().zip(&books) {
+    Ok(checkout)
+}
+
+/// Build every planned edition from `checkout` and write the site. Git is
+/// not asked for anything.
+fn build_site(
+    spec_dir: &Path,
+    cfg: &PublishConfig,
+    settled: Settled,
+    checkout: &Checkout,
+    toolchain: &dyn Toolchain,
+) -> Result<EditionsReport, EditionsError> {
+    let Settled {
+        editions: editions_cfg,
+        publishing,
+        plan,
+    } = settled;
+    let Checkout { scratch, books } = checkout;
+    let tree = checkout.tree();
+    for (edition, book) in plan.editions.iter().zip(books) {
         if !tree.join(book).join("book.toml").is_file() {
             return Err(EditionsError::NoBook {
                 edition: edition.id.clone(),
@@ -544,7 +611,7 @@ fn build(
         }
     }
     let mut built: Vec<(String, PathBuf)> = Vec::new();
-    for (edition, book) in plan.editions.iter().zip(&books) {
+    for (edition, book) in plan.editions.iter().zip(books) {
         let html = build_one(
             edition,
             &plan,
@@ -558,7 +625,7 @@ fn build(
     }
 
     let site = spec_dir.join(&editions_cfg.output_dir);
-    let schema_dir = schema_dir(publishing, editions_cfg);
+    let schema_dir = schema_dir(&publishing, editions_cfg);
     let current = &built
         .iter()
         .find(|(id, _)| *id == plan.current)
@@ -1868,19 +1935,33 @@ mod build_tests {
         text[start..end].to_string()
     }
 
-    /// Write `files` into `repo`, commit them, and tag the commit.
-    fn commit(repo: &Path, files: &[(&str, &str)], tag: Option<&str>) {
+    fn write_files(dir: &Path, files: &[(&str, &str)]) {
         for (path, contents) in files {
-            let path = repo.join(path);
+            let path = dir.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, contents).unwrap();
         }
+    }
+
+    /// Write `files` into `repo`, commit them, and tag the commit.
+    fn commit(repo: &Path, files: &[(&str, &str)], tag: Option<&str>) {
+        write_files(repo, files);
         git(repo, &["add", "-A"]);
         git(repo, &["commit", "-m", tag.unwrap_or("wip"), "--quiet"]);
         if let Some(tag) = tag {
             git(repo, &["tag", tag]);
         }
     }
+
+    /// The two edition books as they stand at the edge.
+    const EDGE_BOOKS: &[(&str, &str)] = &[
+        ("book/1/book.toml", "[book]\ntitle = \"First\"\n"),
+        ("book/1/src/chapter.md", "first"),
+        ("book/2/book.toml", "[book]\ntitle = \"Second\"\n"),
+        ("book/2/src/chapter.md", "second"),
+        ("book/2/src/extra.md", "only in the second"),
+        ("book/2/src/part/page.md", "only in the second"),
+    ];
 
     /// A repo with two edition books on `main`: `book/1/`, whose chapter
     /// reads `first`, and `book/2/`, whose chapter reads `second` beside an
@@ -1915,15 +1996,38 @@ mod build_tests {
             ],
             Some("v0.2.0"),
         );
-        commit(
-            p,
-            &[
-                ("book/1/src/chapter.md", "first"),
-                ("book/2/src/chapter.md", "second"),
-            ],
-            None,
-        );
+        commit(p, EDGE_BOOKS, None);
         repo
+    }
+
+    /// A plain folder holding [`EDGE_BOOKS`].
+    fn book_folder() -> tempfile::TempDir {
+        let folder = tempfile::tempdir().unwrap();
+        write_files(folder.path(), EDGE_BOOKS);
+        folder
+    }
+
+    /// [`build_editions`] with the `book/` directory of `spec_dir` standing
+    /// in for the edge's checkout, so a rule about the site needs no
+    /// repository.
+    fn build_from_folder(
+        spec_dir: &Path,
+        cfg: &PublishConfig,
+        toolchain: &dyn Toolchain,
+    ) -> Result<EditionsReport, EditionsError> {
+        let settled = settle(spec_dir, cfg)?;
+        let checkout = Checkout {
+            scratch: tempfile::tempdir().unwrap(),
+            books: settled
+                .plan
+                .editions
+                .iter()
+                .map(|edition| edition.book.clone())
+                .collect(),
+        };
+        crate::publish::copy_dir_recursive(&spec_dir.join("book"), &checkout.tree().join("book"))
+            .unwrap();
+        build_site(spec_dir, cfg, settled, &checkout, toolchain)
     }
 
     /// The fixture's two editions: `1` from `v0.1.0` and `2` from `v0.2.0`.
@@ -2218,23 +2322,23 @@ mod build_tests {
 
     #[test]
     fn the_editions_land_under_the_configured_site_root() {
-        let repo = book_repo();
+        let folder = book_folder();
         let cfg = spec_with(
             "versions = [\"v0.1.0\", \"v0.1.1\", \"v0.2.0\"]\nedge = \"main\"\n\
              current = \"v0.2.0\"\noutput_dir = \"public/schema\"",
             &format!("output_dir = \"public\"\n{EDITIONS}"),
         );
 
-        let report = build_editions(repo.path(), &cfg, &FakeToolchain::default()).unwrap();
+        let report = build_from_folder(folder.path(), &cfg, &FakeToolchain::default()).unwrap();
 
-        assert_eq!(report.site, repo.path().join("public"));
+        assert_eq!(report.site, folder.path().join("public"));
         assert_eq!(
-            body(repo.path().join("public/book/1/chapter.html")),
+            body(folder.path().join("public/book/1/chapter.html")),
             "first"
         );
-        assert_eq!(body(repo.path().join("public/chapter.html")), "second");
+        assert_eq!(body(folder.path().join("public/chapter.html")), "second");
         assert!(
-            !repo.path().join("site").exists(),
+            !folder.path().join("site").exists(),
             "nothing lands in the default"
         );
     }
@@ -2269,68 +2373,80 @@ mod build_tests {
 
     #[test]
     fn an_unreleased_last_edition_builds_and_is_current_for_the_edge() {
-        let repo = book_repo();
-        commit(
-            repo.path(),
+        let folder = book_folder();
+        write_files(
+            folder.path(),
             &[
                 ("book/3/book.toml", "[book]\n"),
                 ("book/3/src/chapter.md", "third"),
             ],
-            None,
         );
         let cfg = spec_with(
             "versions = [\"v0.1.0\", \"v0.1.1\", \"v0.2.0\"]\nedge = \"main\"\ncurrent = \"main\"",
             &(EDITIONS.to_string() + &edition("3", "book/3", "v0.3.0")),
         );
 
-        let report = build_editions(repo.path(), &cfg, &FakeToolchain::default()).unwrap();
+        let report = build_from_folder(folder.path(), &cfg, &FakeToolchain::default()).unwrap();
 
         assert_eq!(report.plan.current, "3");
-        assert_eq!(body(repo.path().join("site/book/3/chapter.html")), "third");
-        assert_eq!(body(repo.path().join("site/chapter.html")), "third");
+        assert_eq!(
+            body(folder.path().join("site/book/3/chapter.html")),
+            "third"
+        );
+        assert_eq!(body(folder.path().join("site/chapter.html")), "third");
     }
 
     #[test]
     fn the_site_root_serves_a_copy_of_the_current_edition() {
-        let repo = book_repo();
-        build_editions(repo.path(), &spec("v0.1.0", ""), &FakeToolchain::default()).unwrap();
+        let folder = book_folder();
+        build_from_folder(
+            folder.path(),
+            &spec("v0.1.0", ""),
+            &FakeToolchain::default(),
+        )
+        .unwrap();
 
-        assert_eq!(body(repo.path().join("site/chapter.html")), "first");
+        assert_eq!(body(folder.path().join("site/chapter.html")), "first");
     }
 
     #[test]
     fn the_schema_docs_already_in_the_site_survive() {
-        let repo = book_repo();
-        let schema_page = repo.path().join("site/schema/v0.1.0/index.html");
+        let folder = book_folder();
+        let schema_page = folder.path().join("site/schema/v0.1.0/index.html");
         fs::create_dir_all(schema_page.parent().unwrap()).unwrap();
         fs::write(&schema_page, "schema docs").unwrap();
 
-        build_editions(repo.path(), &spec("v0.2.0", ""), &FakeToolchain::default()).unwrap();
+        build_from_folder(
+            folder.path(),
+            &spec("v0.2.0", ""),
+            &FakeToolchain::default(),
+        )
+        .unwrap();
 
         assert_eq!(read(&schema_page), "schema docs");
     }
 
     #[test]
     fn a_new_current_edition_leaves_nothing_of_the_old_one_at_the_root() {
-        let repo = book_repo();
+        let folder = book_folder();
         let toolchain = FakeToolchain::default();
-        build_editions(repo.path(), &spec("v0.2.0", ""), &toolchain).unwrap();
+        build_from_folder(folder.path(), &spec("v0.2.0", ""), &toolchain).unwrap();
         assert!(
-            repo.path().join("site/extra.html").is_file(),
+            folder.path().join("site/extra.html").is_file(),
             "the second edition's extra chapter should be at the root while it is current"
         );
 
-        build_editions(repo.path(), &spec("v0.1.0", ""), &toolchain).unwrap();
+        build_from_folder(folder.path(), &spec("v0.1.0", ""), &toolchain).unwrap();
 
         assert!(
-            !repo.path().join("site/extra.html").exists(),
+            !folder.path().join("site/extra.html").exists(),
             "the second edition's extra chapter must leave the root when the first becomes current"
         );
         assert!(
-            !repo.path().join("site/part").exists(),
+            !folder.path().join("site/part").exists(),
             "the second edition's directory must leave the root when the first becomes current"
         );
-        assert_eq!(body(repo.path().join("site/chapter.html")), "first");
+        assert_eq!(body(folder.path().join("site/chapter.html")), "first");
     }
 
     #[test]
@@ -2344,11 +2460,12 @@ mod build_tests {
                 ".panschema-editions-root",
             ),
         ] {
-            let repo = book_repo();
-            commit(repo.path(), &[(page, "collides")], None);
+            let folder = book_folder();
+            write_files(folder.path(), &[(page, "collides")]);
 
-            let err = build_editions(repo.path(), &spec("main", ""), &FakeToolchain::default())
-                .unwrap_err();
+            let err =
+                build_from_folder(folder.path(), &spec("main", ""), &FakeToolchain::default())
+                    .unwrap_err();
 
             match err {
                 EditionsError::RootCollision {
@@ -2365,7 +2482,7 @@ mod build_tests {
                 other => panic!("case {page}: expected RootCollision, got {other:?}"),
             }
             assert!(
-                !repo.path().join("site").exists(),
+                !folder.path().join("site").exists(),
                 "case {page}: nothing may be written before the refusal"
             );
         }
@@ -2393,7 +2510,7 @@ mod build_tests {
 
     #[test]
     fn the_toolchains_plugins_install_into_every_edition_before_its_build() {
-        let repo = book_repo();
+        let folder = book_folder();
         let toolchain = FakeToolchain::default();
         let cfg = spec(
             "v0.2.0",
@@ -2401,10 +2518,10 @@ mod build_tests {
              [[editions.toolchain.plugin]]\nname = \"mdbook-fake\"\nversion = \"1.0.0\"\ninstall = [\"install\", \".\"]\n",
         );
 
-        build_editions(repo.path(), &cfg, &toolchain).unwrap();
+        build_from_folder(folder.path(), &cfg, &toolchain).unwrap();
 
         for id in ["1", "2"] {
-            let assets = read(repo.path().join(format!("site/book/{id}/assets.txt")));
+            let assets = read(folder.path().join(format!("site/book/{id}/assets.txt")));
             assert!(
                 assets.lines().any(|l| l == "mdbook-fake.css"),
                 "edition {id} should have mdbook-fake's assets; got {assets}"
@@ -2419,11 +2536,11 @@ mod build_tests {
 
     #[test]
     fn every_edition_builds_with_the_one_toolchain() {
-        let repo = book_repo();
+        let folder = book_folder();
         let toolchain = FakeToolchain::default();
 
-        build_editions(
-            repo.path(),
+        build_from_folder(
+            folder.path(),
             &spec("v0.2.0", "[editions.toolchain]\nmdbook = \"0.5.3\"\n"),
             &toolchain,
         )
@@ -2440,10 +2557,10 @@ mod build_tests {
 
     #[test]
     fn without_a_toolchain_every_edition_builds_with_the_tools_on_path() {
-        let repo = book_repo();
+        let folder = book_folder();
         let toolchain = FakeToolchain::default();
 
-        build_editions(repo.path(), &spec("v0.2.0", ""), &toolchain).unwrap();
+        build_from_folder(folder.path(), &spec("v0.2.0", ""), &toolchain).unwrap();
 
         assert_eq!(
             *toolchain.builds.borrow(),
@@ -2456,11 +2573,20 @@ mod build_tests {
     /// in the checkout.
     #[test]
     fn the_toolbar_asset_installs_into_every_edition() {
-        let repo = book_repo();
-        build_editions(repo.path(), &spec("v0.2.0", ""), &FakeToolchain::default()).unwrap();
+        let folder = book_folder();
+        build_from_folder(
+            folder.path(),
+            &spec("v0.2.0", ""),
+            &FakeToolchain::default(),
+        )
+        .unwrap();
 
         for edition in ["1", "2"] {
-            let assets = read(repo.path().join(format!("site/book/{edition}/assets.txt")));
+            let assets = read(
+                folder
+                    .path()
+                    .join(format!("site/book/{edition}/assets.txt")),
+            );
             assert!(
                 assets.lines().any(|l| l == "schema-link.js"),
                 "edition {edition} should have the toolbar asset; got {assets}"
@@ -2470,11 +2596,15 @@ mod build_tests {
 
     #[test]
     fn a_failed_build_names_the_edition_and_carries_the_output() {
-        let repo = book_repo();
-        commit(repo.path(), &[("book/1/src/chapter.md", "BROKEN")], None);
+        let folder = book_folder();
+        write_files(folder.path(), &[("book/1/src/chapter.md", "BROKEN")]);
 
-        let err = build_editions(repo.path(), &spec("v0.2.0", ""), &FakeToolchain::default())
-            .unwrap_err();
+        let err = build_from_folder(
+            folder.path(),
+            &spec("v0.2.0", ""),
+            &FakeToolchain::default(),
+        )
+        .unwrap_err();
 
         match err {
             EditionsError::Build { edition, output } => {
@@ -2484,20 +2614,20 @@ mod build_tests {
             other => panic!("expected Build, got {other:?}"),
         }
         assert!(
-            !repo.path().join("site").exists(),
+            !folder.path().join("site").exists(),
             "a failed edition must leave the site unwritten"
         );
     }
 
     #[test]
     fn a_failed_install_names_the_edition_and_command_and_carries_the_output() {
-        let repo = book_repo();
+        let folder = book_folder();
         let cfg = spec(
             "v0.2.0",
             "[[editions.toolchain.plugin]]\nname = \"broken-plugin\"\ninstall = [\"install\"]\n",
         );
 
-        let err = build_editions(repo.path(), &cfg, &FakeToolchain::default()).unwrap_err();
+        let err = build_from_folder(folder.path(), &cfg, &FakeToolchain::default()).unwrap_err();
 
         match err {
             EditionsError::Install {
@@ -2517,13 +2647,13 @@ mod build_tests {
 
     #[test]
     fn a_tool_that_cannot_be_installed_names_the_edition_tool_and_pin() {
-        let repo = book_repo();
+        let folder = book_folder();
         let cfg = spec(
             "v0.2.0",
             "[[editions.toolchain.plugin]]\nname = \"uninstallable\"\nversion = \"9.9.9\"\ninstall = [\"install\"]\n",
         );
 
-        let err = build_editions(repo.path(), &cfg, &FakeToolchain::default()).unwrap_err();
+        let err = build_from_folder(folder.path(), &cfg, &FakeToolchain::default()).unwrap_err();
 
         match err {
             EditionsError::ToolchainInstall {
@@ -2572,15 +2702,14 @@ mod build_tests {
     /// The file is the older edition's, which builds last.
     #[test]
     fn a_toolchain_file_beside_a_book_is_refused_before_anything_builds() {
-        let repo = book_repo();
-        commit(
-            repo.path(),
+        let folder = book_folder();
+        write_files(
+            folder.path(),
             &[("book/1/toolchain.toml", "mdbook = \"0.5.2\"\n")],
-            None,
         );
         let toolchain = FakeToolchain::default();
 
-        let err = build_editions(repo.path(), &spec("v0.2.0", ""), &toolchain).unwrap_err();
+        let err = build_from_folder(folder.path(), &spec("v0.2.0", ""), &toolchain).unwrap_err();
 
         match &err {
             EditionsError::ToolchainFileNotRead { edition, file } => assert_eq!(
@@ -2617,14 +2746,14 @@ mod build_tests {
     /// The missing book is the older edition's, which builds last.
     #[test]
     fn an_edition_without_a_book_is_refused_before_anything_builds() {
-        let repo = book_repo();
+        let folder = book_folder();
         let toolchain = FakeToolchain::default();
         let cfg = spec_with(
             "versions = [\"v0.1.0\", \"v0.2.0\"]\nedge = \"main\"\ncurrent = \"v0.2.0\"",
             &(edition("1", "docs", "v0.1.0") + &edition("2", "book/2", "v0.2.0")),
         );
 
-        let err = build_editions(repo.path(), &cfg, &toolchain).unwrap_err();
+        let err = build_from_folder(folder.path(), &cfg, &toolchain).unwrap_err();
 
         match err {
             EditionsError::NoBook { edition, book } => {
@@ -2699,24 +2828,24 @@ mod build_tests {
 
     #[test]
     fn two_runs_write_byte_identical_sites() {
-        let repo = book_repo();
+        let folder = book_folder();
         let toolchain = FakeToolchain::default();
-        build_editions(
-            repo.path(),
+        build_from_folder(
+            folder.path(),
             &spec("v0.2.0", "[book_link]\nenabled = true\n"),
             &toolchain,
         )
         .unwrap();
-        let first = snapshot(&repo.path().join("site"));
+        let first = snapshot(&folder.path().join("site"));
 
-        build_editions(
-            repo.path(),
+        build_from_folder(
+            folder.path(),
             &spec("v0.2.0", "[book_link]\nenabled = true\n"),
             &toolchain,
         )
         .unwrap();
 
-        assert_eq!(snapshot(&repo.path().join("site")), first);
+        assert_eq!(snapshot(&folder.path().join("site")), first);
     }
 
     #[test]
@@ -2849,17 +2978,21 @@ mod build_tests {
             ("Book", "book/"),
             (".panschema-editions-root", "ledger"),
         ] {
-            let repo = book_repo();
-            let site = repo.path().join("site");
+            let folder = book_folder();
+            let site = folder.path().join("site");
             let schema_page = site.join("schema/v0.1.0/index.html");
             fs::create_dir_all(schema_page.parent().unwrap()).unwrap();
             fs::write(&schema_page, "schema docs").unwrap();
-            let sibling = repo.path().join("keep.txt");
+            let sibling = folder.path().join("keep.txt");
             fs::write(&sibling, "outside the site").unwrap();
             fs::write(site.join(ROOT_LEDGER_FILENAME), format!("{line}\n")).unwrap();
 
-            let err = build_editions(repo.path(), &spec("v0.2.0", ""), &FakeToolchain::default())
-                .unwrap_err();
+            let err = build_from_folder(
+                folder.path(),
+                &spec("v0.2.0", ""),
+                &FakeToolchain::default(),
+            )
+            .unwrap_err();
 
             match err {
                 EditionsError::RootLedger { entry, problem } => {
@@ -2894,9 +3027,9 @@ mod build_tests {
     #[test]
     fn an_interrupted_root_copy_is_still_recorded_for_the_next_run() {
         use std::os::unix::fs::PermissionsExt;
-        let repo = book_repo();
+        let folder = book_folder();
         let toolchain = FakeToolchain::default();
-        let site = repo.path().join("site");
+        let site = folder.path().join("site");
         // The second edition's root entries copy in name order:
         // chapter.html, extra.html, then part, which cannot be replaced.
         let blocker = site.join("part");
@@ -2904,7 +3037,7 @@ mod build_tests {
         fs::write(blocker.join("x"), "").unwrap();
         fs::set_permissions(&blocker, fs::Permissions::from_mode(0o000)).unwrap();
 
-        let result = build_editions(repo.path(), &spec("v0.2.0", ""), &toolchain);
+        let result = build_from_folder(folder.path(), &spec("v0.2.0", ""), &toolchain);
         fs::set_permissions(&blocker, fs::Permissions::from_mode(0o755)).unwrap();
 
         assert!(
@@ -2915,7 +3048,7 @@ mod build_tests {
             site.join("extra.html").is_file(),
             "the entries before the failure were already written"
         );
-        build_editions(repo.path(), &spec("v0.1.0", ""), &toolchain).unwrap();
+        build_from_folder(folder.path(), &spec("v0.1.0", ""), &toolchain).unwrap();
         assert!(
             !site.join("extra.html").exists(),
             "the interrupted copy's entries must leave the root with the next run"
@@ -2947,7 +3080,7 @@ mod build_tests {
     /// before any edition builds.
     #[test]
     fn an_unvalidated_config_is_checked_before_anything_builds() {
-        let repo = book_repo();
+        let dir = tempfile::tempdir().unwrap();
         let cfg: PublishConfig = toml::from_str(&format!(
             "[schema]\nname = \"x\"\nversion = \"0.2.0\"\nlinkml = \"1.7.0\"\n\
              [files]\nmain = \"schema.yaml\"\n\
@@ -2957,7 +3090,7 @@ mod build_tests {
         .unwrap();
         let toolchain = FakeToolchain::default();
 
-        let err = build_editions(repo.path(), &cfg, &toolchain).unwrap_err();
+        let err = build_editions(dir.path(), &cfg, &toolchain).unwrap_err();
 
         assert!(
             matches!(
@@ -2978,18 +3111,18 @@ mod build_tests {
     #[test]
     fn a_root_entry_whose_name_is_not_utf8_is_refused() {
         use std::os::unix::ffi::OsStrExt;
-        let repo = book_repo();
+        let folder = book_folder();
         fs::write(
-            repo.path()
+            folder
+                .path()
                 .join("book/2/src")
                 .join(std::ffi::OsStr::from_bytes(b"caf\xe9.png")),
             "",
         )
         .unwrap();
-        commit(repo.path(), &[], None);
 
-        let err =
-            build_editions(repo.path(), &spec("main", ""), &FakeToolchain::default()).unwrap_err();
+        let err = build_from_folder(folder.path(), &spec("main", ""), &FakeToolchain::default())
+            .unwrap_err();
 
         match err {
             EditionsError::RootEntryNotUtf8 { edition, entry } => {
@@ -3002,13 +3135,21 @@ mod build_tests {
 
     #[test]
     fn a_stray_file_named_book_at_the_site_root_is_replaced() {
-        let repo = book_repo();
-        fs::create_dir_all(repo.path().join("site")).unwrap();
-        fs::write(repo.path().join("site/book"), "not a directory").unwrap();
+        let folder = book_folder();
+        fs::create_dir_all(folder.path().join("site")).unwrap();
+        fs::write(folder.path().join("site/book"), "not a directory").unwrap();
 
-        build_editions(repo.path(), &spec("v0.2.0", ""), &FakeToolchain::default()).unwrap();
+        build_from_folder(
+            folder.path(),
+            &spec("v0.2.0", ""),
+            &FakeToolchain::default(),
+        )
+        .unwrap();
 
-        assert_eq!(body(repo.path().join("site/book/2/chapter.html")), "second");
+        assert_eq!(
+            body(folder.path().join("site/book/2/chapter.html")),
+            "second"
+        );
     }
 
     #[test]
@@ -3026,11 +3167,15 @@ mod build_tests {
 
     #[test]
     fn a_ledger_that_cannot_be_read_is_refused_not_ignored() {
-        let repo = book_repo();
-        fs::create_dir_all(repo.path().join("site").join(ROOT_LEDGER_FILENAME)).unwrap();
+        let folder = book_folder();
+        fs::create_dir_all(folder.path().join("site").join(ROOT_LEDGER_FILENAME)).unwrap();
 
-        let err = build_editions(repo.path(), &spec("v0.2.0", ""), &FakeToolchain::default())
-            .unwrap_err();
+        let err = build_from_folder(
+            folder.path(),
+            &spec("v0.2.0", ""),
+            &FakeToolchain::default(),
+        )
+        .unwrap_err();
 
         assert!(
             matches!(err, EditionsError::LedgerUnreadable(_)),
@@ -3050,10 +3195,15 @@ mod build_tests {
 
     #[test]
     fn every_page_carries_a_canonical_to_its_stable_path() {
-        let repo = book_repo();
-        build_editions(repo.path(), &spec("v0.2.0", ""), &FakeToolchain::default()).unwrap();
+        let folder = book_folder();
+        build_from_folder(
+            folder.path(),
+            &spec("v0.2.0", ""),
+            &FakeToolchain::default(),
+        )
+        .unwrap();
 
-        let book = repo.path().join("site/book");
+        let book = folder.path().join("site/book");
         assert_eq!(
             canonical(book.join("1/chapter.html")),
             "../../book/1/chapter.html"
@@ -3068,10 +3218,15 @@ mod build_tests {
     /// the one place its bytes differ from the stable copy's.
     #[test]
     fn the_root_copys_canonicals_point_at_the_stable_path() {
-        let repo = book_repo();
-        build_editions(repo.path(), &spec("v0.2.0", ""), &FakeToolchain::default()).unwrap();
+        let folder = book_folder();
+        build_from_folder(
+            folder.path(),
+            &spec("v0.2.0", ""),
+            &FakeToolchain::default(),
+        )
+        .unwrap();
 
-        let site = repo.path().join("site");
+        let site = folder.path().join("site");
         assert_eq!(canonical(site.join("chapter.html")), "book/2/chapter.html");
         assert_eq!(
             canonical(site.join("part/page.html")),
@@ -3081,21 +3236,20 @@ mod build_tests {
 
     #[test]
     fn a_page_without_a_head_is_copied_as_it_is() {
-        let repo = book_repo();
-        commit(
-            repo.path(),
+        let folder = book_folder();
+        write_files(
+            folder.path(),
             &[("book/2/src/raw.html", "<p>no head here</p>")],
-            None,
         );
 
-        build_editions(repo.path(), &spec("main", ""), &FakeToolchain::default()).unwrap();
+        build_from_folder(folder.path(), &spec("main", ""), &FakeToolchain::default()).unwrap();
 
         assert_eq!(
-            read(repo.path().join("site/book/2/raw.html")),
+            read(folder.path().join("site/book/2/raw.html")),
             "<p>no head here</p>"
         );
         assert_eq!(
-            read(repo.path().join("site/raw.html")),
+            read(folder.path().join("site/raw.html")),
             "<p>no head here</p>"
         );
     }
@@ -3104,21 +3258,21 @@ mod build_tests {
     /// release it covers, not whatever `current/` aliases today.
     #[test]
     fn the_schema_link_points_at_the_newest_release_the_edition_covers() {
-        let repo = book_repo();
+        let folder = book_folder();
         let links = "[[book_link]]\nschema_path = \"schema/current/\"\nlabel = \"Schema\"\n\
                      [[book_link]]\nschema_path = \"schema/cqa/current/\"\nlabel = \"CQ&A\"\n\
                      [[book_link]]\nschema_path = \"current/\"\nlabel = \"At the root\"\n\
                      [[book_link]]\nschema_path = \"docs/model/\"\nlabel = \"Model\"\n\
                      [[book_link]]\nschema_path = \"docs/concurrent/\"\nlabel = \"Not an alias\"\n";
-        build_editions(
-            repo.path(),
+        build_from_folder(
+            folder.path(),
             &spec("v0.2.0", links),
             &FakeToolchain::default(),
         )
         .unwrap();
 
         let baked_links = |edition: &str| {
-            let asset = repo.path().join("site/book").join(edition);
+            let asset = folder.path().join("site/book").join(edition);
             crate::mdbook::baked_json(&read(asset.join("schema-link.js")), "links")
         };
         assert_eq!(
@@ -3138,14 +3292,13 @@ mod build_tests {
 
     #[test]
     fn an_unreleased_edition_links_the_edge_build() {
-        let repo = book_repo();
-        commit(
-            repo.path(),
+        let folder = book_folder();
+        write_files(
+            folder.path(),
             &[
                 ("book/3/book.toml", "[book]\n"),
                 ("book/3/src/chapter.md", "third"),
             ],
-            None,
         );
         let editions = EDITIONS.to_string()
             + &edition("3", "book/3", "v0.3.0")
@@ -3155,15 +3308,15 @@ mod build_tests {
             &editions,
         );
 
-        build_editions(repo.path(), &cfg, &FakeToolchain::default()).unwrap();
+        build_from_folder(folder.path(), &cfg, &FakeToolchain::default()).unwrap();
 
-        let third = read(repo.path().join("site/book/3/schema-link.js"));
+        let third = read(folder.path().join("site/book/3/schema-link.js"));
         assert!(
             third.contains(r#""schemaPath":"schema/main/""#),
             "got:\n{third}"
         );
         assert_eq!(
-            baked(repo.path().join("site/book/3/schema-link.js"))["editions"][0],
+            baked(folder.path().join("site/book/3/schema-link.js"))["editions"][0],
             serde_json::json!({
                 "id": "3",
                 "name": "3",
@@ -3181,11 +3334,16 @@ mod build_tests {
 
     #[test]
     fn the_baked_editions_name_the_pages_own_edition_and_the_current_one() {
-        let repo = book_repo();
-        build_editions(repo.path(), &spec("v0.2.0", ""), &FakeToolchain::default()).unwrap();
+        let folder = book_folder();
+        build_from_folder(
+            folder.path(),
+            &spec("v0.2.0", ""),
+            &FakeToolchain::default(),
+        )
+        .unwrap();
 
         assert_eq!(
-            baked(repo.path().join("site/book/1/schema-link.js")),
+            baked(folder.path().join("site/book/1/schema-link.js")),
             serde_json::json!({
                 "editions": [
                     {
@@ -3213,17 +3371,17 @@ mod build_tests {
     /// case.
     #[test]
     fn a_canonical_percent_encodes_the_page_and_the_edition() {
-        let repo = book_repo();
-        commit(repo.path(), &[("book/1/src/faq & tips.md", "spaced")], None);
+        let folder = book_folder();
+        write_files(folder.path(), &[("book/1/src/faq & tips.md", "spaced")]);
         let cfg = spec_with(
             "versions = [\"v0.1.0\"]\nedge = \"main\"\ncurrent = \"v0.1.0\"",
             &edition("rc#2", "book/1", "v0.1.0"),
         );
 
-        build_editions(repo.path(), &cfg, &FakeToolchain::default()).unwrap();
+        build_from_folder(folder.path(), &cfg, &FakeToolchain::default()).unwrap();
 
         assert_eq!(
-            canonical(repo.path().join("site/book/rc#2/faq & tips.html")),
+            canonical(folder.path().join("site/book/rc#2/faq & tips.html")),
             "../../book/rc%232/faq%20%26%20tips.html"
         );
     }
@@ -3233,20 +3391,20 @@ mod build_tests {
     /// different on every miss.
     #[test]
     fn the_404_page_gets_no_canonical() {
-        let repo = book_repo();
-        commit(repo.path(), &[("book/2/src/404.md", "missing")], None);
+        let folder = book_folder();
+        write_files(folder.path(), &[("book/2/src/404.md", "missing")]);
 
-        build_editions(repo.path(), &spec("main", ""), &FakeToolchain::default()).unwrap();
+        build_from_folder(folder.path(), &spec("main", ""), &FakeToolchain::default()).unwrap();
 
         for page in ["site/book/2/404.html", "site/404.html"] {
-            let text = read(repo.path().join(page));
+            let text = read(folder.path().join(page));
             assert!(
                 !text.contains("canonical"),
                 "{page} must carry no canonical; got:\n{text}"
             );
         }
         assert_eq!(
-            canonical(repo.path().join("site/chapter.html")),
+            canonical(folder.path().join("site/chapter.html")),
             "book/2/chapter.html",
             "the other pages still get theirs"
         );
@@ -3254,7 +3412,7 @@ mod build_tests {
 
     #[test]
     fn a_spec_without_editions_is_refused() {
-        let repo = book_repo();
+        let dir = tempfile::tempdir().unwrap();
         let cfg: PublishConfig =
             "[schema]\nname = \"x\"\nversion = \"0.1.0\"\nlinkml = \"1.7.0\"\n\
                                   [files]\nmain = \"schema.yaml\"\n\
@@ -3262,7 +3420,7 @@ mod build_tests {
                 .parse()
                 .unwrap();
 
-        let err = build_editions(repo.path(), &cfg, &FakeToolchain::default()).unwrap_err();
+        let err = build_editions(dir.path(), &cfg, &FakeToolchain::default()).unwrap_err();
 
         assert!(
             matches!(err, EditionsError::MissingEditions),
