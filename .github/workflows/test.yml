@@ -259,24 +259,21 @@ jobs:
           echo "driver present in drivers/"
         fi
 
+    # Built with the test run's features, so the two share one build of the
+    # `panschema` library.
     - name: Install Playwright browsers
       if: runner.os != 'Linux'
-      run: cargo run --example install-browsers
+      run: cargo run --example install-browsers --features panschema/dev
 
     # Linux browsers also need system libraries a plain install leaves out.
     - name: Install Playwright browsers and system dependencies
       if: runner.os == 'Linux'
-      run: cargo run --example install-browsers -- --with-deps
+      run: cargo run --example install-browsers --features panschema/dev -- --with-deps
 
-    - name: Run tests (release)
-      run: cargo nextest run --workspace
-      env:
-        BROWSER: all
-
-    - name: Run tests (with dev feature)
-      # The built editions site is the same with the dev feature, and
-      # building it twice per runner buys nothing.
-      run: cargo nextest run --workspace --features panschema/dev -E 'package(panschema) and not test(e2e_a_built_editions_site)'
+    # `dev` only adds code and tests, so one run with it on holds every test
+    # the default build has. A test that needs `dev` off would never run here.
+    - name: Run tests
+      run: cargo nextest run --workspace --features panschema/dev
       env:
         BROWSER: all
 
