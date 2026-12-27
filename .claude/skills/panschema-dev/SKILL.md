@@ -209,6 +209,9 @@ Traps in an agent sandbox:
 ## Releases
 
 A release is a version bump on `main` followed by a tag push.
+The first breaking change after a release bumps the version on `main`
+right away, or the semver check fails on every push until the release.
+The release commit then skips the parts of step 1 already done.
 
 1. Bump `[workspace.package].version` in `Cargo.toml` and the
    `panschema-model` dependency's `version` in `panschema/Cargo.toml`,
