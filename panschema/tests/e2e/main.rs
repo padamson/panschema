@@ -16,6 +16,9 @@
 //! - Default (chromium): `cargo nextest run e2e`
 //! - Specific browser: `BROWSER=firefox cargo nextest run e2e`
 //! - All browsers (CI): `BROWSER=all cargo nextest run e2e`
+//!
+//! `BROWSER` applies to the `in_every_browser` tests only. The rest always
+//! run in Chromium.
 
 mod mdbook;
 
@@ -233,8 +236,9 @@ where
     });
 }
 
-/// The reference site in every browser `BROWSER` names: for claims about
-/// what the generated page renders, which every engine must agree on.
+/// The reference site in every browser `BROWSER` names: for claims that rest
+/// on what each engine implements for itself, such as layout, scrolling, and
+/// starting the wasm module.
 fn in_every_browser<F>(body: F)
 where
     F: for<'a> Fn(&'a str, &'a Page) -> Pin<Box<dyn Future<Output = ()> + 'a>>,
@@ -243,8 +247,9 @@ where
     on_site(site.path(), &get_browsers_to_test(), body);
 }
 
-/// `site` in Chromium only: for claims about one graph's behavior, where a
-/// second engine would repeat the same wasm run.
+/// `site` in Chromium only, whatever `BROWSER` names: for claims about the
+/// generated content or the page's own logic, which a second engine would
+/// only repeat.
 fn in_chromium<F>(site: tempfile::TempDir, body: F)
 where
     F: for<'a> Fn(&'a Page) -> Pin<Box<dyn Future<Output = ()> + 'a>>,
@@ -281,13 +286,12 @@ async fn click_schema_node(page: &Page, index: usize) {
 
 #[test]
 fn e2e_reference_page_shows_title_sidebar_and_metadata() {
-    in_every_browser(|browser_name, page| {
+    in_chromium(generate_docs(), |page| {
         Box::pin(async move {
             let title = page.title().await.expect("Failed to get page title");
             assert!(
                 title.contains("panschema Reference Ontology"),
-                "[{}] Page title should contain ontology name, got: {}",
-                browser_name,
+                "Page title should contain ontology name, got: {}",
                 title
             );
 
@@ -296,22 +300,16 @@ fn e2e_reference_page_shows_title_sidebar_and_metadata() {
                 .count()
                 .await
                 .expect("Failed to count sidebars");
-            assert!(
-                sidebar_count > 0,
-                "[{}] Sidebar should be present",
-                browser_name
-            );
+            assert!(sidebar_count > 0, "Sidebar should be present");
 
             let page_content = page.content().await.expect("Failed to get page content");
             assert!(
                 page_content.contains("http://example.org/panschema/reference"),
-                "[{}] Page should display ontology IRI",
-                browser_name
+                "Page should display ontology IRI"
             );
             assert!(
                 page_content.contains("0.2.0"),
-                "[{}] Page should display version",
-                browser_name
+                "Page should display version"
             );
         })
     });
@@ -319,7 +317,7 @@ fn e2e_reference_page_shows_title_sidebar_and_metadata() {
 
 #[test]
 fn e2e_class_cards_show_content_and_hierarchy() {
-    in_every_browser(|browser_name, page| {
+    in_chromium(generate_docs(), |page| {
         Box::pin(async move {
             // The section header counts the six classes: Animal, Cat, Dog,
             // Mammal, Person, Pet.
@@ -330,8 +328,7 @@ fn e2e_class_cards_show_content_and_hierarchy() {
                 .expect("Failed to get classes section");
             assert!(
                 class_section_html.contains(">6<"),
-                "[{}] Classes section should show count of 6, got: {}",
-                browser_name,
+                "Classes section should show count of 6, got: {}",
                 class_section_html
             );
             let class_link_count = page
@@ -339,31 +336,21 @@ fn e2e_class_cards_show_content_and_hierarchy() {
                 .count()
                 .await
                 .expect("Failed to count class links");
-            assert_eq!(
-                class_link_count, 6,
-                "[{}] Should have 6 class links",
-                browser_name
-            );
+            assert_eq!(class_link_count, 6, "Should have 6 class links");
             assert!(
                 class_section_html.contains("Animal"),
-                "[{}] Classes section should contain 'Animal'",
-                browser_name
+                "Classes section should contain 'Animal'"
             );
             assert!(
                 class_section_html.contains("Dog"),
-                "[{}] Classes section should contain 'Dog'",
-                browser_name
+                "Classes section should contain 'Dog'"
             );
             let class_card_count = page
                 .locator(".class-card")
                 .count()
                 .await
                 .expect("Failed to count class cards");
-            assert_eq!(
-                class_card_count, 6,
-                "[{}] Should have 6 class cards",
-                browser_name
-            );
+            assert_eq!(class_card_count, 6, "Should have 6 class cards");
 
             let dog_card_html = page
                 .locator("#class-Dog")
@@ -372,24 +359,20 @@ fn e2e_class_cards_show_content_and_hierarchy() {
                 .expect("Failed to get Dog card");
             assert!(
                 dog_card_html.contains("A domesticated carnivorous mammal"),
-                "[{}] Dog card should show description, got: {}",
-                browser_name,
+                "Dog card should show description, got: {}",
                 dog_card_html
             );
             assert!(
                 dog_card_html.contains("http://example.org/panschema/reference#Dog"),
-                "[{}] Dog card should show IRI",
-                browser_name
+                "Dog card should show IRI"
             );
             assert!(
                 dog_card_html.contains("Subclass of"),
-                "[{}] Dog card should show 'Subclass of'",
-                browser_name
+                "Dog card should show 'Subclass of'"
             );
             assert!(
                 dog_card_html.contains("href=\"#class-Mammal\""),
-                "[{}] Dog card should link to Mammal as superclass",
-                browser_name
+                "Dog card should link to Mammal as superclass"
             );
 
             let mammal_card_html = page
@@ -399,13 +382,11 @@ fn e2e_class_cards_show_content_and_hierarchy() {
                 .expect("Failed to get Mammal card");
             assert!(
                 mammal_card_html.contains("Superclass of"),
-                "[{}] Mammal card should show 'Superclass of'",
-                browser_name
+                "Mammal card should show 'Superclass of'"
             );
             assert!(
                 mammal_card_html.contains("href=\"#class-Dog\""),
-                "[{}] Mammal card should link to Dog as subclass",
-                browser_name
+                "Mammal card should link to Dog as subclass"
             );
 
             let animal_card_html = page
@@ -415,8 +396,7 @@ fn e2e_class_cards_show_content_and_hierarchy() {
                 .expect("Failed to get Animal card");
             assert!(
                 animal_card_html.contains("Superclass of"),
-                "[{}] Animal card should show 'Superclass of'",
-                browser_name
+                "Animal card should show 'Superclass of'"
             );
 
             let person_card_html = page
@@ -426,8 +406,7 @@ fn e2e_class_cards_show_content_and_hierarchy() {
                 .expect("Failed to get Person card");
             assert!(
                 !person_card_html.contains("Subclass of"),
-                "[{}] Person card should not show 'Subclass of' (it's a root class)",
-                browser_name
+                "Person card should not show 'Subclass of' (it's a root class)"
             );
         })
     });
@@ -438,7 +417,7 @@ fn e2e_class_cards_show_content_and_hierarchy() {
 /// SKOS mapping.
 #[test]
 fn e2e_class_cards_show_deprecation_aliases_and_mappings() {
-    in_every_browser(|browser_name, page| {
+    in_chromium(generate_docs(), |page| {
         Box::pin(async move {
             let pet_html = page
                 .locator("#class-Pet")
@@ -447,14 +426,12 @@ fn e2e_class_cards_show_deprecation_aliases_and_mappings() {
                 .expect("Failed to get Pet card");
             assert!(
                 pet_html.contains(r#"class="deprecated-badge""#),
-                "[{}] Pet card should show the Deprecated badge; got: {}",
-                browser_name,
+                "Pet card should show the Deprecated badge; got: {}",
                 pet_html
             );
             assert!(
                 pet_html.contains(r#"class="deprecated-note""#),
-                "[{}] Pet card should show the deprecation note; got: {}",
-                browser_name,
+                "Pet card should show the deprecation note; got: {}",
                 pet_html
             );
 
@@ -467,22 +444,19 @@ fn e2e_class_cards_show_deprecation_aliases_and_mappings() {
                 person_card_html.contains("<dt>Aliases</dt>")
                     && person_card_html.contains("Human")
                     && person_card_html.contains("Individual"),
-                "[{}] Person card should show an Aliases row listing Human and Individual; got: {}",
-                browser_name,
+                "Person card should show an Aliases row listing Human and Individual; got: {}",
                 person_card_html
             );
             assert!(
                 person_card_html.contains("<dt>See also</dt>")
                     && person_card_html.contains("xmlns.com/foaf/0.1/Person"),
-                "[{}] Person card should show a See also row linking to foaf:Person; got: {}",
-                browser_name,
+                "Person card should show a See also row linking to foaf:Person; got: {}",
                 person_card_html
             );
             assert!(
                 person_card_html.contains("<dt>Mappings</dt>")
                     && person_card_html.contains("schema.org/Person"),
-                "[{}] Person card should show a Mappings row linking to schema.org/Person; got: {}",
-                browser_name,
+                "Person card should show a Mappings row linking to schema.org/Person; got: {}",
                 person_card_html
             );
         })
@@ -491,7 +465,7 @@ fn e2e_class_cards_show_deprecation_aliases_and_mappings() {
 
 #[test]
 fn e2e_slot_cards_show_domain_range_and_characteristics() {
-    in_every_browser(|browser_name, page| {
+    in_chromium(generate_docs(), |page| {
         Box::pin(async move {
             let slot_section_html = page
                 .locator("#slots")
@@ -500,8 +474,7 @@ fn e2e_slot_cards_show_domain_range_and_characteristics() {
                 .expect("Failed to get slots section");
             assert!(
                 slot_section_html.contains(">5<"),
-                "[{}] Slots section should show count of 5, got: {}",
-                browser_name,
+                "Slots section should show count of 5, got: {}",
                 slot_section_html
             );
             let slot_link_count = page
@@ -509,21 +482,13 @@ fn e2e_slot_cards_show_domain_range_and_characteristics() {
                 .count()
                 .await
                 .expect("Failed to count slot links");
-            assert_eq!(
-                slot_link_count, 5,
-                "[{}] Should have 5 slot links",
-                browser_name
-            );
+            assert_eq!(slot_link_count, 5, "Should have 5 slot links");
             let slot_card_count = page
                 .locator(".slot-card")
                 .count()
                 .await
                 .expect("Failed to count slot cards");
-            assert_eq!(
-                slot_card_count, 5,
-                "[{}] Should have 5 slot cards",
-                browser_name
-            );
+            assert_eq!(slot_card_count, 5, "Should have 5 slot cards");
 
             // Object-ranged: hasOwner links both ends.
             let has_owner_html = page
@@ -533,33 +498,27 @@ fn e2e_slot_cards_show_domain_range_and_characteristics() {
                 .expect("Failed to get hasOwner card");
             assert!(
                 has_owner_html.contains("Slot"),
-                "[{}] hasOwner should show Slot badge",
-                browser_name
+                "hasOwner should show Slot badge"
             );
             assert!(
                 has_owner_html.contains("Relates an animal to its owner"),
-                "[{}] hasOwner should show description",
-                browser_name
+                "hasOwner should show description"
             );
             assert!(
                 has_owner_html.contains("Domain"),
-                "[{}] hasOwner should show Domain",
-                browser_name
+                "hasOwner should show Domain"
             );
             assert!(
                 has_owner_html.contains("href=\"#class-Animal\""),
-                "[{}] hasOwner domain should link to Animal",
-                browser_name
+                "hasOwner domain should link to Animal"
             );
             assert!(
                 has_owner_html.contains("Range"),
-                "[{}] hasOwner should show Range",
-                browser_name
+                "hasOwner should show Range"
             );
             assert!(
                 has_owner_html.contains("href=\"#class-Person\""),
-                "[{}] hasOwner range should link to Person",
-                browser_name
+                "hasOwner range should link to Person"
             );
 
             // Datatype-ranged: hasAge names its datatype.
@@ -570,13 +529,11 @@ fn e2e_slot_cards_show_domain_range_and_characteristics() {
                 .expect("Failed to get hasAge card");
             assert!(
                 has_age_html.contains("Slot"),
-                "[{}] hasAge should show Slot badge",
-                browser_name
+                "hasAge should show Slot badge"
             );
             assert!(
                 has_age_html.contains("integer"),
-                "[{}] hasAge range should show integer datatype",
-                browser_name
+                "hasAge range should show integer datatype"
             );
 
             let owns_html = page
@@ -586,8 +543,7 @@ fn e2e_slot_cards_show_domain_range_and_characteristics() {
                 .expect("Failed to get owns card");
             assert!(
                 owns_html.contains("Inverse of: has owner"),
-                "[{}] owns should show inverse of characteristic",
-                browser_name
+                "owns should show inverse of characteristic"
             );
 
             // relatedTo is symmetric and transitive: both badges show.
@@ -600,8 +556,7 @@ fn e2e_slot_cards_show_domain_range_and_characteristics() {
                 related_html.contains(r#"class="characteristic-badge""#)
                     && related_html.contains("Symmetric")
                     && related_html.contains("Transitive"),
-                "[{}] relatedTo card should show Symmetric and Transitive characteristic badges; got: {}",
-                browser_name,
+                "relatedTo card should show Symmetric and Transitive characteristic badges; got: {}",
                 related_html
             );
         })
@@ -613,7 +568,7 @@ fn e2e_slot_cards_show_domain_range_and_characteristics() {
 /// badge rather than a bare instance count.
 #[test]
 fn e2e_individuals_section_counts_the_graph_and_renders_the_card() {
-    in_every_browser(|browser_name, page| {
+    in_chromium(generate_docs(), |page| {
         Box::pin(async move {
             let ind_count = page
                 .locator("#instance-graph-count")
@@ -623,8 +578,7 @@ fn e2e_individuals_section_counts_the_graph_and_renders_the_card() {
             assert_eq!(
                 ind_count.trim(),
                 "1 / 0",
-                "[{}] the instance heading should count nodes and edges, got: {}",
-                browser_name,
+                "the instance heading should count nodes and edges, got: {}",
                 ind_count
             );
             let ind_section_html = page
@@ -634,8 +588,7 @@ fn e2e_individuals_section_counts_the_graph_and_renders_the_card() {
                 .expect("Failed to get individuals section");
             assert!(
                 ind_section_html.contains("ind-fido"),
-                "[{}] Instances block should render the instance's card, got: {}",
-                browser_name,
+                "Instances block should render the instance's card, got: {}",
                 ind_section_html
             );
             let ind_link_count = page
@@ -643,21 +596,13 @@ fn e2e_individuals_section_counts_the_graph_and_renders_the_card() {
                 .count()
                 .await
                 .expect("Failed to count individual links");
-            assert_eq!(
-                ind_link_count, 1,
-                "[{}] Should have 1 individual link",
-                browser_name
-            );
+            assert_eq!(ind_link_count, 1, "Should have 1 individual link");
             let ind_card_count = page
                 .locator(".individual-card")
                 .count()
                 .await
                 .expect("Failed to count individual cards");
-            assert_eq!(
-                ind_card_count, 1,
-                "[{}] Should have 1 individual card",
-                browser_name
-            );
+            assert_eq!(ind_card_count, 1, "Should have 1 individual card");
 
             let fido_card_html = page
                 .locator("#ind-fido")
@@ -666,28 +611,23 @@ fn e2e_individuals_section_counts_the_graph_and_renders_the_card() {
                 .expect("Failed to get fido card");
             assert!(
                 fido_card_html.contains(r#"individual-badge">Instance</div>"#),
-                "[{}] Fido card should show the Instance badge",
-                browser_name
+                "Fido card should show the Instance badge"
             );
             assert!(
                 fido_card_html.contains("Fido"),
-                "[{}] Fido card should show label 'Fido'",
-                browser_name
+                "Fido card should show label 'Fido'"
             );
             assert!(
                 fido_card_html.contains("href=\"#class-Dog\""),
-                "[{}] Fido card should link to Dog class as type",
-                browser_name
+                "Fido card should link to Dog class as type"
             );
             assert!(
                 fido_card_html.contains("has name"),
-                "[{}] Fido card should show 'has name' property",
-                browser_name
+                "Fido card should show 'has name' property"
             );
             assert!(
                 fido_card_html.contains("has age"),
-                "[{}] Fido card should show 'has age' property",
-                browser_name
+                "Fido card should show 'has age' property"
             );
 
             let ind_sidebar_count = page
@@ -697,8 +637,7 @@ fn e2e_individuals_section_counts_the_graph_and_renders_the_card() {
                 .expect("Failed to count individuals sidebar link");
             assert!(
                 ind_sidebar_count > 0,
-                "[{}] All instances link should exist in the sidebar's Instances group",
-                browser_name
+                "All instances link should exist in the sidebar's Instances group"
             );
         })
     });
@@ -942,7 +881,7 @@ fn e2e_mobile_viewport_stacks_cards_and_menu_opens_sidebar() {
 
 #[test]
 fn e2e_graph_section_ships_the_hover_card() {
-    in_every_browser(|browser_name, page| {
+    in_chromium(generate_docs(), |page| {
         Box::pin(async move {
             let graph_section_count = page
                 .locator("#graph-visualization")
@@ -951,8 +890,7 @@ fn e2e_graph_section_ships_the_hover_card() {
                 .expect("Failed to count graph section");
             assert!(
                 graph_section_count > 0,
-                "[{}] Graph visualization section should exist",
-                browser_name
+                "Graph visualization section should exist"
             );
             let hover_card = page.locator("#graph-hover-card");
             assert_eq!(
@@ -961,8 +899,7 @@ fn e2e_graph_section_ships_the_hover_card() {
                     .await
                     .expect("Failed to count hover card"),
                 1,
-                "[{}] Hover card element (#graph-hover-card) should be rendered exactly once",
-                browser_name
+                "Hover card element (#graph-hover-card) should be rendered exactly once"
             );
             let hover_card_classes = hover_card
                 .get_attribute("class")
@@ -971,8 +908,7 @@ fn e2e_graph_section_ships_the_hover_card() {
                 .unwrap_or_default();
             assert!(
                 hover_card_classes.contains("graph-hover-card"),
-                "[{}] Hover card should carry the graph-hover-card class for CSS targeting; got: {}",
-                browser_name,
+                "Hover card should carry the graph-hover-card class for CSS targeting; got: {}",
                 hover_card_classes
             );
         })
@@ -985,17 +921,16 @@ fn e2e_graph_section_ships_the_hover_card() {
 /// so pointer actionability is flaky in headless.
 #[test]
 fn e2e_arrows_toggle_flips_the_viz_and_persists() {
-    in_every_browser(|browser_name, page| {
+    in_chromium(generate_docs(), |page| {
         Box::pin(async move {
-            wait_for_graph_viz_ready(page).await.unwrap_or_else(|e| {
-                panic!("[{browser_name}] schema graph viz never became ready: {e}")
-            });
+            wait_for_graph_viz_ready(page)
+                .await
+                .unwrap_or_else(|e| panic!("schema graph viz never became ready: {e}"));
             let arrows_btn = page.locator("#graph-arrows");
             assert_eq!(
                 arrows_btn.count().await.expect("count arrows toggle"),
                 1,
-                "[{}] Arrows toggle (#graph-arrows) should render exactly once",
-                browser_name
+                "Arrows toggle (#graph-arrows) should render exactly once"
             );
             let arrows_default_active = arrows_btn
                 .get_attribute("class")
@@ -1005,8 +940,7 @@ fn e2e_arrows_toggle_flips_the_viz_and_persists() {
                 .contains("active");
             assert!(
                 arrows_default_active,
-                "[{}] Arrows toggle should default to active (arrowheads on)",
-                browser_name
+                "Arrows toggle should default to active (arrowheads on)"
             );
 
             let toggled = page
@@ -1024,8 +958,7 @@ fn e2e_arrows_toggle_flips_the_viz_and_persists() {
                 .unwrap_or_default();
             assert!(
                 toggled.contains("true:true -> false:false"),
-                "[{}] the label and arrow toggles should flip viz state; got: {}",
-                browser_name,
+                "the label and arrow toggles should flip viz state; got: {}",
                 toggled
             );
             let arrows_after = arrows_btn
@@ -1035,8 +968,7 @@ fn e2e_arrows_toggle_flips_the_viz_and_persists() {
                 .unwrap_or_default();
             assert!(
                 !arrows_after.contains("active"),
-                "[{}] clicking Arrows should toggle it off; class still active: {}",
-                browser_name,
+                "clicking Arrows should toggle it off; class still active: {}",
                 arrows_after
             );
             let persisted = page
@@ -1045,8 +977,7 @@ fn e2e_arrows_toggle_flips_the_viz_and_persists() {
                 .unwrap_or_default();
             assert!(
                 persisted.contains('0'),
-                "[{}] arrows-off should persist to localStorage as '0'; got: {}",
-                browser_name,
+                "arrows-off should persist to localStorage as '0'; got: {}",
                 persisted
             );
         })
@@ -1059,17 +990,16 @@ fn e2e_arrows_toggle_flips_the_viz_and_persists() {
 /// persists. The glyph pixels cannot be DOM-asserted.
 #[test]
 fn e2e_legend_renders_defaults_open_and_persists() {
-    in_every_browser(|browser_name, page| {
+    in_chromium(generate_docs(), |page| {
         Box::pin(async move {
-            wait_for_graph_viz_ready(page).await.unwrap_or_else(|e| {
-                panic!("[{browser_name}] schema graph viz never became ready: {e}")
-            });
+            wait_for_graph_viz_ready(page)
+                .await
+                .unwrap_or_else(|e| panic!("schema graph viz never became ready: {e}"));
             let legend_toggle = page.locator("#graph-legend-toggle");
             assert_eq!(
                 legend_toggle.count().await.expect("count legend toggle"),
                 1,
-                "[{}] Legend toggle (#graph-legend-toggle) should render exactly once",
-                browser_name
+                "Legend toggle (#graph-legend-toggle) should render exactly once"
             );
             let legend_canvas_width = page
                 .evaluate_value("document.getElementById('graph-legend-canvas').width")
@@ -1082,8 +1012,7 @@ fn e2e_legend_renders_defaults_open_and_persists() {
                 .unwrap_or(0);
             assert!(
                 legend_width > 0,
-                "[{}] legend canvas should be sized by render_legend; width was {}",
-                browser_name,
+                "legend canvas should be sized by render_legend; width was {}",
                 legend_canvas_width
             );
             let legend_visible = || async {
@@ -1096,16 +1025,14 @@ fn e2e_legend_renders_defaults_open_and_persists() {
             };
             assert!(
                 legend_visible().await,
-                "[{}] legend should default open on a roomy viewport",
-                browser_name
+                "legend should default open on a roomy viewport"
             );
             page.evaluate::<()>("document.getElementById('graph-legend-toggle').click()", ())
                 .await
                 .expect("click legend toggle off");
             assert!(
                 !legend_visible().await,
-                "[{}] clicking Legend should hide the key",
-                browser_name
+                "clicking Legend should hide the key"
             );
             let legend_persisted = page
                 .evaluate_value("localStorage.getItem('panschema-graph-legend-open')")
@@ -1113,8 +1040,7 @@ fn e2e_legend_renders_defaults_open_and_persists() {
                 .unwrap_or_default();
             assert!(
                 legend_persisted.contains("false"),
-                "[{}] legend-closed should persist as 'false'; got: {}",
-                browser_name,
+                "legend-closed should persist as 'false'; got: {}",
                 legend_persisted
             );
         })
@@ -1122,7 +1048,10 @@ fn e2e_legend_renders_defaults_open_and_persists() {
 }
 
 /// The static fallback shows the canvas even before wasm; once the viz is
-/// up the loading indicator is gone.
+/// up the loading indicator is gone, no error shows, the canvas has a real
+/// backing store, and the legend is open. The page opens the legend only
+/// after drawing it, and a failed draw leaves it hidden with a console
+/// warning.
 #[test]
 fn e2e_graph_canvas_shows_and_loading_hides_once_the_viz_is_up() {
     in_every_browser(|browser_name, page| {
@@ -1145,6 +1074,35 @@ fn e2e_graph_canvas_shows_and_loading_hides_once_the_viz_is_up() {
                 .unwrap_or_else(|e| {
                     panic!("[{browser_name}] Loading indicator should be hidden after graph initializes: {e}")
                 });
+            expect(page.locator("#graph-error"))
+                .to_be_hidden()
+                .await
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "[{browser_name}] Error overlay should not appear once the graph is up: {e}"
+                    )
+                });
+            for dimension in ["width", "height"] {
+                let value = page
+                    .evaluate_value(&format!(
+                        "document.getElementById('graph-canvas').{dimension}"
+                    ))
+                    .await
+                    .unwrap_or_else(|e| {
+                        panic!("[{browser_name}] Failed to get canvas {dimension}: {e}")
+                    });
+                let pixels: u64 = value.trim().trim_matches('"').parse().unwrap_or(0);
+                assert!(
+                    pixels > 0,
+                    "[{browser_name}] Canvas should have non-zero {dimension}, got: {value}"
+                );
+            }
+            expect(page.locator("#graph-legend"))
+                .to_be_visible()
+                .await
+                .unwrap_or_else(|e| {
+                    panic!("[{browser_name}] Legend should open once it has drawn: {e}")
+                });
         })
     });
 }
@@ -1153,11 +1111,11 @@ fn e2e_graph_canvas_shows_and_loading_hides_once_the_viz_is_up() {
 /// uses, with the spelled-out reading carried as a label.
 #[test]
 fn e2e_graph_badge_reads_nodes_over_edges_with_a_label() {
-    in_every_browser(|browser_name, page| {
+    in_chromium(generate_docs(), |page| {
         Box::pin(async move {
-            wait_for_graph_viz_ready(page).await.unwrap_or_else(|e| {
-                panic!("[{browser_name}] schema graph viz never became ready: {e}")
-            });
+            wait_for_graph_viz_ready(page)
+                .await
+                .unwrap_or_else(|e| panic!("schema graph viz never became ready: {e}"));
             let node_count_badge = page.locator("#graph-node-count");
             let badge_text = node_count_badge
                 .inner_text()
@@ -1166,8 +1124,7 @@ fn e2e_graph_badge_reads_nodes_over_edges_with_a_label() {
             let parts: Vec<&str> = badge_text.trim().split(" / ").collect();
             assert!(
                 parts.len() == 2 && parts.iter().all(|p| p.parse::<usize>().is_ok()),
-                "[{}] the graph badge should read `nodes / edges`, got: {}",
-                browser_name,
+                "the graph badge should read `nodes / edges`, got: {}",
                 badge_text
             );
             let badge_label = node_count_badge
@@ -1177,8 +1134,7 @@ fn e2e_graph_badge_reads_nodes_over_edges_with_a_label() {
                 .unwrap_or_default();
             assert!(
                 badge_label.contains("node") && badge_label.contains("edge"),
-                "[{}] the badge needs a label saying which number is which, got: {:?}",
-                browser_name,
+                "the badge needs a label saying which number is which, got: {:?}",
                 badge_label
             );
         })
@@ -1216,7 +1172,7 @@ fn e2e_graph_container_keeps_the_writer_aspect() {
 
 #[test]
 fn e2e_graph_data_carries_node_labels_and_edge_types() {
-    in_every_browser(|browser_name, page| {
+    in_chromium(generate_docs(), |page| {
         Box::pin(async move {
             for (expr, claim) in [
                 (
@@ -1242,8 +1198,7 @@ fn e2e_graph_data_carries_node_labels_and_edge_types() {
                     .unwrap_or_else(|e| panic!("Failed to evaluate `{expr}`: {e}"));
                 assert!(
                     holds.contains("true"),
-                    "[{}] {}; `{}` gave {}",
-                    browser_name,
+                    "{}; `{}` gave {}",
                     claim,
                     expr,
                     holds
@@ -1255,7 +1210,7 @@ fn e2e_graph_data_carries_node_labels_and_edge_types() {
 
 #[test]
 fn e2e_schema_graph_sidebar_link_navigates_to_the_section() {
-    in_every_browser(|browser_name, page| {
+    in_chromium(generate_docs(), |page| {
         Box::pin(async move {
             let graph_sidebar_link = page.locator(".sidebar-link[href='#graph-visualization']");
             assert!(
@@ -1264,8 +1219,7 @@ fn e2e_schema_graph_sidebar_link_navigates_to_the_section() {
                     .await
                     .expect("Failed to count graph sidebar link")
                     > 0,
-                "[{}] the Schema group's Graph entry should exist in the sidebar",
-                browser_name
+                "the Schema group's Graph entry should exist in the sidebar"
             );
             graph_sidebar_link
                 .click(None)
@@ -1273,7 +1227,11 @@ fn e2e_schema_graph_sidebar_link_navigates_to_the_section() {
                 .expect("Failed to click the Schema group's Graph entry");
             wait_until_ready(page, "location.hash === '#graph-visualization'")
                 .await
-                .unwrap_or_else(|e| panic!("[{browser_name}] URL hash should be #graph-visualization after clicking sidebar link: {e}"));
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "URL hash should be #graph-visualization after clicking sidebar link: {e}"
+                    )
+                });
         })
     });
 }
@@ -1284,11 +1242,11 @@ fn e2e_schema_graph_sidebar_link_navigates_to_the_section() {
 /// mixed-edge reference fixture, with the reserved layouts disabled.
 #[test]
 fn e2e_graph_controls_zoom_reset_and_layout_picker() {
-    in_every_browser(|browser_name, page| {
+    in_chromium(generate_docs(), |page| {
         Box::pin(async move {
-            wait_for_graph_viz_ready(page).await.unwrap_or_else(|e| {
-                panic!("[{browser_name}] schema graph viz never became ready: {e}")
-            });
+            wait_for_graph_viz_ready(page)
+                .await
+                .unwrap_or_else(|e| panic!("schema graph viz never became ready: {e}"));
             page.evaluate::<()>(
                 // Driver 1.62.1+: scrollIntoView() evaluates to a result object
                 // ({interrupted: bool}); void keeps the expression unit-shaped.
@@ -1308,9 +1266,7 @@ fn e2e_graph_controls_zoom_reset_and_layout_picker() {
                 .to_be_hidden()
                 .await
                 .unwrap_or_else(|e| {
-                    panic!(
-                        "[{browser_name}] Error overlay should not appear after zoom and reset: {e}"
-                    )
+                    panic!("Error overlay should not appear after zoom and reset: {e}")
                 });
 
             for dimension in ["width", "height"] {
@@ -1323,8 +1279,7 @@ fn e2e_graph_controls_zoom_reset_and_layout_picker() {
                 let pixels: u64 = value.trim().trim_matches('"').parse().unwrap_or(0);
                 assert!(
                     pixels > 0,
-                    "[{}] Canvas should have non-zero {}, got: {}",
-                    browser_name,
+                    "Canvas should have non-zero {}, got: {}",
                     dimension,
                     value
                 );
@@ -1337,8 +1292,7 @@ fn e2e_graph_controls_zoom_reset_and_layout_picker() {
                     .await
                     .expect("Failed to count layout picker")
                     > 0,
-                "[{}] Layout picker <select> should exist",
-                browser_name
+                "Layout picker <select> should exist"
             );
             // The writer emits the `auto` not-pinned default, so the picker's
             // initial value is the density-based recommendation. The reference
@@ -1351,8 +1305,8 @@ fn e2e_graph_controls_zoom_reset_and_layout_picker() {
                 .expect("Failed to read layout select value");
             assert_eq!(
                 initial_value, "sgd",
-                "[{}] mixed-edge reference fixture should auto-detect to sgd; got `{}`",
-                browser_name, initial_value
+                "mixed-edge reference fixture should auto-detect to sgd; got `{}`",
+                initial_value
             );
             for implemented in &[
                 "force-directed",
@@ -1367,8 +1321,7 @@ fn e2e_graph_controls_zoom_reset_and_layout_picker() {
                 assert_eq!(
                     opt.count().await.expect("Failed to count option"),
                     1,
-                    "[{}] Picker should expose option for `{}`",
-                    browser_name,
+                    "Picker should expose option for `{}`",
                     implemented
                 );
                 let disabled = opt
@@ -1377,8 +1330,7 @@ fn e2e_graph_controls_zoom_reset_and_layout_picker() {
                     .expect("Failed to read disabled attr");
                 assert!(
                     disabled.is_none(),
-                    "[{}] Option `{}` should be selectable",
-                    browser_name,
+                    "Option `{}` should be selectable",
                     implemented
                 );
             }
@@ -1389,8 +1341,7 @@ fn e2e_graph_controls_zoom_reset_and_layout_picker() {
                 assert_eq!(
                     opt.count().await.expect("Failed to count option"),
                     1,
-                    "[{}] Picker should expose option for `{}`",
-                    browser_name,
+                    "Picker should expose option for `{}`",
                     unimplemented
                 );
                 let disabled = opt
@@ -1399,8 +1350,7 @@ fn e2e_graph_controls_zoom_reset_and_layout_picker() {
                     .expect("Failed to read disabled attr");
                 assert!(
                     disabled.is_some(),
-                    "[{}] Option `{}` should be disabled (not yet implemented)",
-                    browser_name,
+                    "Option `{}` should be disabled (not yet implemented)",
                     unimplemented
                 );
             }

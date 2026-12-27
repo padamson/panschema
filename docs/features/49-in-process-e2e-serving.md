@@ -67,8 +67,8 @@ before the pattern spreads.
       further test is a call-site change rather than a copied block.
 
 **Measured 2026-09-07** on one laptop, `e2e_happy_path` (since split into
-the `in_every_browser` tests), `BROWSER=all`
-(the test drives all three engines in one run):
+one test per claim), `BROWSER=all`
+(the test drove all three engines in one run):
 
 | Serving | Wall clock |
 |---|---|
