@@ -355,7 +355,10 @@ URIs-and-mappings), not against this file's own claims. Ranked by impact.
    The JSON Schema and OpenAPI writers follow the declarations exactly
    (see the writer list above), so their contract is stricter than the
    reader: a document they describe validates as `linkml.validator`
-   validates it, measured over the probe's grid.
+   validates it, measured over the probe's grid. Both name a class's
+   definition as LinkML does (`named thing` → `NamedThing`,
+   `conformance/probe_definition_names.py`), and refuse two classes that
+   would take one name.
    Original finding: LinkML: a class-ranged slot whose range has no identifier is
    *always* inlined; with one, it defaults to a reference unless `inlined:
    true`; `inlined_as_list` selects list vs identifier-keyed dict; and a

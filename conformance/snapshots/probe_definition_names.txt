@@ -1,0 +1,27 @@
+== 'named thing'
+definitions: ['NamedThing', 'NamedThing__identifier_optional']
+references: ['#/$defs/NamedThing', '#/$defs/NamedThing__identifier_optional']
+== 'my_item'
+definitions: ['MyItem', 'MyItem__identifier_optional']
+references: ['#/$defs/MyItem', '#/$defs/MyItem__identifier_optional']
+== 'item'
+definitions: ['Item', 'Item__identifier_optional']
+references: ['#/$defs/Item', '#/$defs/Item__identifier_optional']
+== 'NamedThing'
+definitions: ['NamedThing', 'NamedThing__identifier_optional']
+references: ['#/$defs/NamedThing', '#/$defs/NamedThing__identifier_optional']
+== 'Rod, long'
+definitions: ['RodLong', 'RodLong__identifier_optional']
+references: ['#/$defs/RodLong', '#/$defs/RodLong__identifier_optional']
+== 'rod-bar'
+definitions: ['Rod-bar', 'Rod-bar__identifier_optional']
+references: ['#/$defs/Rod-bar', '#/$defs/Rod-bar__identifier_optional']
+== 'Rod/Bar'
+definitions: ['Rod/Bar', 'Rod/Bar__identifier_optional']
+references: ['#/$defs/Rod/Bar', '#/$defs/Rod/Bar__identifier_optional']
+== 'rod (long)'
+definitions: ['Rod(long)', 'Rod(long)__identifier_optional']
+references: ['#/$defs/Rod(long)', '#/$defs/Rod(long)__identifier_optional']
+== 'named thing' and 'NamedThing'
+definitions: ['NamedThing', 'NamedThing__identifier_optional']
+references: ['#/$defs/NamedThing', '#/$defs/NamedThing__identifier_optional']

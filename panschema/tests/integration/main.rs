@@ -8852,17 +8852,23 @@ fn a_document_that_cannot_be_written_stops_the_entry_before_any_output() {
         "  ShipmentInput:\n    attributes:\n      text: {}\n  Note:\n",
     );
     let unknown = DEPOT_SERVICE.replace("server_assigned: revision", "server_assigned: version");
-    for (schema, root, named) in [
-        (clash.as_str(), "Depot", "class `ShipmentInput`"),
-        (unknown.as_str(), "Depot", "slot `revision`"),
-        (DEPOT_SERVICE, "Warehouse", "names `Warehouse`"),
+    let one_name = DEPOT_SERVICE.replace("  Note:\n", "  note: {}\n  Note:\n");
+    let openapi = |root: &str| {
+        format!(
+            "openapi = \"document.json\"\n\n\
+             [generate.depot.operations.roots.{root}]\nprefix = \"/v2\"\n"
+        )
+    };
+    let json_schema = "json_schema = \"document.json\"\n".to_string();
+    for (schema, output, named) in [
+        (clash.as_str(), openapi("Depot"), "class `ShipmentInput`"),
+        (unknown.as_str(), openapi("Depot"), "slot `revision`"),
+        (DEPOT_SERVICE, openapi("Warehouse"), "names `Warehouse`"),
+        (one_name.as_str(), json_schema, "`Note` and `note`"),
     ] {
         let tmp = depot_consumer(
             schema,
-            &format!(
-                "[generate.depot]\nrust = \"depot.rs\"\nopenapi = \"openapi.json\"\n\n\
-                 [generate.depot.operations.roots.{root}]\nprefix = \"/v2\"\n"
-            ),
+            &format!("[generate.depot]\nrust = \"depot.rs\"\n{output}"),
         );
 
         let out = run_in(tmp.path(), &["generate"]);
@@ -8877,7 +8883,7 @@ fn a_document_that_cannot_be_written_stops_the_entry_before_any_output() {
                 out.status.code(),
                 error.contains(named),
                 tmp.path().join("depot.rs").exists(),
-                tmp.path().join("openapi.json").exists(),
+                tmp.path().join("document.json").exists(),
             ),
             (COULD_NOT_RUN, true, false, false),
             "(exit code, the error says {named}, Rust written, document written); \

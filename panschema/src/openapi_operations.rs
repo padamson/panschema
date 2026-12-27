@@ -16,7 +16,7 @@ use crate::casing::pascal_case;
 use crate::json_schema_writer::{Projection, class_range, id_optional_def};
 use crate::linkml::SchemaDefinition;
 use crate::linkml_resolve::{
-    Holding, InliningHolders, holding, is_inlined, resolve_effective_slots,
+    Holding, InliningHolders, camelcase, holding, is_inlined, resolve_effective_slots,
 };
 use crate::manifest::{OperationsConfig, is_url_segment};
 use crate::openapi_writer::{components, visit_refs};
@@ -28,10 +28,10 @@ pub(crate) enum OperationsError {
     #[error("`operations.roots` names `{0}`, which is not a `tree_root` class of the schema")]
     NotARoot(String),
     #[error(
-        "class `{class}` has the name of a component the operations add to the document; \
-         rename the class"
+        "class `{class}` would be the component `{component}`, which the operations add to the \
+         document; rename the class"
     )]
-    ComponentNameTaken { class: String },
+    ComponentNameTaken { class: String, component: String },
     #[error(
         "`{first}` and `{second}` would share the URL `{url}`; give their roots different prefixes"
     )]
@@ -61,6 +61,8 @@ struct Resource<'s> {
     /// The root's slot that holds the records.
     collection: String,
     class: &'s str,
+    /// The component that describes one of its records.
+    component: String,
     /// The slot whose value names a record in a URL.
     identifier: String,
     /// Whether the server keeps a revision, and so an `ETag`, of a record.
@@ -117,8 +119,9 @@ pub(crate) fn add_operations(
             }
         }
         // The record's own property for the slot, so the two read alike.
-        let id_schema =
-            document["components"]["schemas"][resource.class]["properties"][identifier].clone();
+        let id_schema = document["components"]["schemas"][&resource.component]["properties"]
+            [identifier]
+            .clone();
         paths.insert(
             format!("{url}/{{{identifier}}}"),
             item_path(resource, &ids, id_schema),
@@ -131,17 +134,27 @@ pub(crate) fn add_operations(
         .expect("the document has component schemas");
     let mut added = request_components(schemas, schema, &resources);
     for resource in &resources {
-        added.insert(format!("{}Page", resource.class), page(resource.class));
+        let component = &resource.component;
+        added.insert(format!("{component}Page"), page(component));
         if resource.revisioned {
-            added.insert(format!("{}Stale", resource.class), stale(resource.class));
+            added.insert(format!("{component}Stale"), stale(component));
         }
     }
     if !resources.is_empty() {
         added.insert("Problem".to_string(), problem());
     }
-    if let Some(class) = added.keys().find(|name| schemas.contains_key(*name)) {
+    if let Some(component) = added.keys().find(|name| schemas.contains_key(*name)) {
+        let record = component
+            .strip_suffix(&id_optional_def(""))
+            .unwrap_or(component);
+        let class = schema
+            .classes
+            .keys()
+            .find(|class| camelcase(class) == record)
+            .expect("each of the document's own components describes a class");
         return Err(OperationsError::ComponentNameTaken {
             class: class.clone(),
+            component: component.clone(),
         });
     }
     schemas.extend(added);
@@ -244,6 +257,7 @@ fn collections(schema: &SchemaDefinition) -> (Vec<Resource<'_>>, Vec<String>) {
                     root,
                     collection,
                     class,
+                    component: camelcase(class),
                     identifier: name.clone(),
                     revisioned: server_assigned_slots(schema, class)
                         .values()
@@ -333,7 +347,7 @@ fn collection_path(resource: &Resource<'_>, ids: &OperationIds) -> Value {
             "responses": {
                 "200": {
                     "description": "A page of records, in the order of their identifiers",
-                    "content": content("application/json", &format!("{class}Page"))
+                    "content": content("application/json", &format!("{}Page", resource.component))
                 },
                 "400": problem_response("A query parameter does not fit its schema")
             }
@@ -347,7 +361,7 @@ fn item_path(resource: &Resource<'_>, ids: &OperationIds, id_schema: Value) -> V
     let stored = |description: &str| {
         with_etag(
             resource,
-            json!({ "description": description, "content": content("application/json", class) }),
+            json!({ "description": description, "content": content("application/json", &resource.component) }),
         )
     };
     let if_match = |required: bool, description: &str| {
@@ -391,7 +405,7 @@ fn item_path(resource: &Resource<'_>, ids: &OperationIds, id_schema: Value) -> V
             resource,
             json!({
                 "description": "`If-Match` is stale; the current record is in the body",
-                "content": content("application/problem+json", &format!("{class}Stale"))
+                "content": content("application/problem+json", &format!("{}Stale", resource.component))
             }),
         );
         put_responses["412"] = changed.clone();
@@ -420,7 +434,7 @@ fn item_path(resource: &Resource<'_>, ids: &OperationIds, id_schema: Value) -> V
             "parameters": [if_match(false, "Left out to create; to update")],
             "requestBody": {
                 "required": true,
-                "content": content("application/json", &format!("{class}Input"))
+                "content": content("application/json", &request_name(&resource.component))
             },
             "responses": put_responses
         },
@@ -467,11 +481,11 @@ fn component_ref(name: &str) -> String {
 const COMPONENTS: &str = "#/components/schemas/";
 
 /// One page of a listing.
-fn page(class: &str) -> Value {
+fn page(component: &str) -> Value {
     json!({
         "type": "object",
         "properties": {
-            "items": { "type": "array", "items": { "$ref": component_ref(class) } },
+            "items": { "type": "array", "items": { "$ref": component_ref(component) } },
             "next_cursor": {
                 "type": ["string", "null"],
                 "description": "The `cursor` of the next page; absent on the last"
@@ -498,10 +512,10 @@ fn problem() -> Value {
 }
 
 /// The problem a stale `If-Match` gets, with the record as it is now.
-fn stale(class: &str) -> Value {
+fn stale(component: &str) -> Value {
     let mut stale = problem();
     stale["description"] = json!("The problem, and the record as it is now");
-    stale["properties"]["current"] = json!({ "$ref": component_ref(class) });
+    stale["properties"]["current"] = json!({ "$ref": component_ref(component) });
     stale["required"] = json!(["current"]);
     stale
 }
@@ -526,7 +540,7 @@ fn request_components(
         .iter()
         .filter(|(name, (request, _))| records.get(*name) != Some(request))
         .map(|(name, _)| name.clone())
-        .chain(resources.iter().map(|r| r.class.to_string()))
+        .chain(resources.iter().map(|r| r.component.clone()))
         .collect();
     // A component that holds one that differs differs too.
     let mut unvisited: Vec<String> = differ.iter().cloned().collect();
@@ -539,7 +553,7 @@ fn request_components(
     }
 
     let mut added = Map::new();
-    let mut reached: Vec<String> = resources.iter().map(|r| r.class.to_string()).collect();
+    let mut reached: Vec<String> = resources.iter().map(|r| r.component.clone()).collect();
     while let Some(name) = reached.pop() {
         if !differ.contains(&name) {
             continue;
@@ -564,7 +578,7 @@ fn request_components(
 /// The name of the request's component beside the record's `name`.
 fn request_name(name: &str) -> String {
     match name.strip_suffix(&id_optional_def("")) {
-        Some(class) => id_optional_def(&format!("{class}Input")),
+        Some(record) => id_optional_def(&format!("{record}Input")),
         None => format!("{name}Input"),
     }
 }
@@ -1050,6 +1064,27 @@ mod tests {
                 vec!["`Problem`"],
             ),
             (
+                holding(ITEMS, &format!("{ITEM}  item input: {{}}\n")),
+                none(),
+                vec!["`item input`", "`ItemInput`"],
+            ),
+            // Only the key-held variant of each is in the way: `part input`
+            // is held by key, and so is the `Part` a request holds.
+            (
+                holding(
+                    ITEMS,
+                    &format!(
+                        "{ITEM}      parts: {{range: Part, multivalued: true, inlined: true}}\n      \
+                         others: {{range: part input, multivalued: true, inlined: true}}\n  \
+                         Part:\n    attributes:\n      id: {{identifier: true}}\n      \
+                         rev: {{range: integer, annotations: {{server_assigned: revision}}}}\n  \
+                         part input:\n    attributes:\n      id: {{identifier: true}}\n"
+                    ),
+                ),
+                none(),
+                vec!["`part input`", "`PartInput__identifier_optional`"],
+            ),
+            (
                 two_roots,
                 none(),
                 vec!["`R.items`", "`S.items`", "`/items`"],
@@ -1372,12 +1407,12 @@ mod tests {
                 ITEMS.replace("Item,", "named thing,"),
                 ITEMS
                     .replace("items", "more")
-                    .replace("Item,", "NamedThing,")
+                    .replace("Item,", "named-thing,")
             ),
             &format!(
                 "{}{}",
                 ITEM.replace("Item", "named thing"),
-                ITEM.replace("Item", "NamedThing")
+                ITEM.replace("Item", "named-thing")
             ),
         );
 
@@ -1459,5 +1494,50 @@ mod tests {
             };
             assert!(note.contains(reason), "`{note}` says why: {reason}");
         }
+    }
+
+    #[test]
+    fn operations_name_their_components_as_the_records_components_are_named() {
+        let text = holding(
+            &ITEMS.replace("Item,", "stock item,"),
+            &ITEM.replace("Item", "stock item").replace(
+                "      id: {identifier: true}\n",
+                "      id: {identifier: true}\n      rev:\n        range: integer\n        \
+                 annotations: {server_assigned: revision}\n",
+            ),
+        );
+
+        let document = document(&text);
+
+        assert_eq!(conforms_to_openapi_3_1(&document), Ok(()));
+        let schemas = document["components"]["schemas"]
+            .as_object()
+            .expect("components");
+        let names: Vec<_> = schemas.keys().collect();
+        assert_eq!(
+            names,
+            [
+                "Problem",
+                "R",
+                "StockItem",
+                "StockItemInput",
+                "StockItemPage",
+                "StockItemStale"
+            ]
+        );
+        let mut found = BTreeSet::new();
+        refs(&document, &mut found);
+        for target in found {
+            let name = target.strip_prefix(COMPONENTS).expect("a component");
+            assert!(schemas.contains_key(name), "`{target}` is in the document");
+        }
+        assert_eq!(
+            schemas["StockItem"]["properties"]["rev"]["readOnly"],
+            json!(true)
+        );
+        assert_eq!(
+            document["paths"]["/items/{id}"]["parameters"][0]["schema"],
+            json!({ "type": "string" })
+        );
     }
 }

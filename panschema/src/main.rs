@@ -1526,8 +1526,13 @@ fn generate_from_manifest(
                 }
             }
         }
-        // The document is built before any output is written, so an entry it
-        // refuses writes nothing.
+        // Each document is built before any output is written, so an entry
+        // one refuses writes nothing.
+        if gen_cfg.json_schema.is_some() {
+            panschema::json_schema_writer::build_json_schema(&schema)
+                .map_err(|e| anyhow::anyhow!("{e}"))
+                .with_context(|| format!("schema `{name}`, format `json-schema`"))?;
+        }
         if gen_cfg.openapi.is_some() {
             if gen_cfg.operations.is_some() {
                 for note in panschema::openapi_operations::classes_without_operations(&schema) {

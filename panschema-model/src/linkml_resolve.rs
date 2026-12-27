@@ -1484,9 +1484,16 @@ fn display_iri(
     )
 }
 
-/// linkml-runtime's `camelcase`: commas dropped, the name split on
-/// underscores and whitespace, and each word's first letter uppercased.
-fn camelcase(name: &str) -> String {
+/// linkml-runtime's `camelcase`, the name LinkML's generators give a class
+/// or an enum: commas dropped, the name split on underscores and
+/// whitespace, and each word's first letter uppercased.
+///
+/// ```
+/// use panschema_model::linkml_resolve::camelcase;
+///
+/// assert_eq!(camelcase("named thing"), "NamedThing");
+/// ```
+pub fn camelcase(name: &str) -> String {
     name.replace(',', "")
         .replace('_', " ")
         .split_whitespace()

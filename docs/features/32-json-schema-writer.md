@@ -45,7 +45,8 @@ the 2020-12 meta-schema), and representative instances validate as expected
   output (and strict validation) wants closed objects; a stray property is a
   bug, not silently accepted.
 - **One document, all classes in `$defs`.** A consumer targeting class `X`
-  references `{"$ref": "#/$defs/X"}`. If the schema declares a `tree_root`
+  references `{"$ref": "#/$defs/X"}`, with `X` as LinkML's generators name
+  the class (`named thing` is `NamedThing`). If the schema declares a `tree_root`
   class, the document's root also `$ref`s it (the natural entry point);
   otherwise the root is `$defs`-only.
 - **Effective slots, not just direct.** A class's object carries every slot

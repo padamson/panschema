@@ -130,8 +130,9 @@ with one. `generate` warns with the reason for each held class that gets no
 paths (no identifier, abstract, held in two places), for identified records
 that another record holds rather than a root, and for a schema with no
 `tree_root` class. It refuses the entry
-when two classes would share a URL or a schema class has the name of a
-component the document adds, such as `ShipmentInput`.
+when two classes would share a URL or a schema class's component would have
+the name of one the document adds (`ShipmentInput`, from a class
+`ShipmentInput` or `shipment input`).
 
 Mark what the server fills in on the schema's slots, so that no client can
 send it:

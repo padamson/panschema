@@ -19,8 +19,9 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::io::{IoError, IoResult, Writer};
-use crate::json_schema_writer::{Projection, build_class_defs, id_optional_def};
+use crate::json_schema_writer::{Projection, build_class_defs, check_def_names, id_optional_def};
 use crate::linkml::SchemaDefinition;
+use crate::linkml_resolve::camelcase;
 use crate::manifest::OperationsConfig;
 use crate::openapi_operations::add_operations;
 use crate::server_assigned::{server_assigned_issues, server_assigned_slots};
@@ -77,13 +78,14 @@ impl OpenApiWriter {
 
     /// The document [`write`](Writer::write) writes. Refused when the
     /// `server_assigned` annotation on a class's slot is defective, or the operations and the
-    /// schema do not fit together.
+    /// schema do not fit together, and where [`build_openapi`] refuses the
+    /// schema.
     pub fn document(&self, schema: &SchemaDefinition) -> IoResult<Value> {
         let issues = server_assigned_issues(schema);
         if let Some(issue) = issues.iter().find(|issue| issue.governs) {
             return Err(IoError::Write(issue.message()));
         }
-        let mut document = build_openapi(schema);
+        let mut document = build_openapi(schema)?;
         if let Some(operations) = &self.operations {
             add_operations(&mut document, schema, operations)
                 .map_err(|e| IoError::Write(e.to_string()))?;
@@ -110,8 +112,20 @@ impl Writer for OpenApiWriter {
 /// Build the OpenAPI 3.1 document: the JSON-Schema class definitions under
 /// `components/schemas`, with their `$ref`s retargeted, in an
 /// `openapi`/`info`/`components` envelope. `info.title` is the schema's title
-/// (or name); `info.version` its `version` (or `0.0.0` when unset).
-pub fn build_openapi(schema: &SchemaDefinition) -> Value {
+/// (or name); `info.version` its `version` (or `0.0.0` when unset). Refused
+/// when two classes would share a component, or one's name fits none.
+pub fn build_openapi(schema: &SchemaDefinition) -> IoResult<Value> {
+    check_def_names(schema)?;
+    if let Some(class) = schema
+        .classes
+        .keys()
+        .find(|class| !is_component_name(&camelcase(class)))
+    {
+        return Err(IoError::Write(format!(
+            "class `{class}` cannot name an OpenAPI component, which takes only the letters \
+             A to Z, digits, `.`, `-`, and `_`; rename it"
+        )));
+    }
     let mut schemas = components(schema, Projection::Record);
     mark_server_assigned(&mut schemas, schema);
 
@@ -121,11 +135,19 @@ pub fn build_openapi(schema: &SchemaDefinition) -> Value {
         .clone()
         .unwrap_or_else(|| "0.0.0".to_string());
 
-    json!({
+    Ok(json!({
         "openapi": "3.1.0",
         "info": { "title": title, "version": version },
         "components": { "schemas": Value::Object(schemas) },
-    })
+    }))
+}
+
+/// Whether OpenAPI takes `name` as the key of a component.
+fn is_component_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
 /// Each class's object as a component, its `$ref`s to other components.
@@ -143,7 +165,8 @@ pub(crate) fn components(
 fn mark_server_assigned(schemas: &mut serde_json::Map<String, Value>, schema: &SchemaDefinition) {
     for class in schema.classes.keys() {
         let assigned = server_assigned_slots(schema, class);
-        for name in [class.clone(), id_optional_def(class)] {
+        let component = camelcase(class);
+        for name in [id_optional_def(&component), component] {
             for slot in assigned.keys() {
                 if let Some(Value::Object(property)) = schemas
                     .get_mut(&name)
@@ -185,6 +208,10 @@ pub(crate) fn visit_refs(value: &mut Value, visit: &mut impl FnMut(&mut String))
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn built(schema: &SchemaDefinition) -> Value {
+        build_openapi(schema).expect("a document")
+    }
 
     fn cellar_schema() -> SchemaDefinition {
         let mut schema: SchemaDefinition = serde_norway::from_str(
@@ -234,7 +261,7 @@ classes:
 
     #[test]
     fn envelope_carries_info_and_components() {
-        let doc = build_openapi(&cellar_schema());
+        let doc = built(&cellar_schema());
         assert_eq!(doc["openapi"], "3.1.0");
         assert_eq!(doc["info"]["title"], "Wine Cellar");
         assert_eq!(doc["info"]["version"], "2.1.0");
@@ -245,7 +272,7 @@ classes:
 
     #[test]
     fn class_refs_retarget_to_components_schemas() {
-        let doc = build_openapi(&cellar_schema());
+        let doc = built(&cellar_schema());
         // The class-ranged slot refs the OpenAPI components location, not `$defs`.
         assert_eq!(
             doc["components"]["schemas"]["Wine"]["properties"]["region"],
@@ -278,7 +305,7 @@ classes:
             .expect("the class")
             .description = Some(text.to_string());
 
-        let doc = build_openapi(&schema);
+        let doc = built(&schema);
 
         assert_eq!(doc["components"]["schemas"]["Wine"]["description"], text);
     }
@@ -289,7 +316,7 @@ classes:
         schema
             .classes
             .insert("C".to_string(), crate::linkml::ClassDefinition::new("C"));
-        let doc = build_openapi(&schema);
+        let doc = built(&schema);
         assert_eq!(doc["info"]["title"], "bare");
         assert_eq!(doc["info"]["version"], "0.0.0");
     }
@@ -299,7 +326,7 @@ classes:
     // within the same document) and checking a conforming/nonconforming Wine.
     #[test]
     fn component_schemas_validate_instances() {
-        let doc = build_openapi(&cellar_schema());
+        let doc = built(&cellar_schema());
         // Rebuild a self-contained JSON-Schema doc: the OpenAPI `$ref`s already
         // point within `#/components/schemas`, so mirror that container so they
         // resolve, and point the root at Wine.
@@ -334,5 +361,54 @@ classes:
             ),
             "a dict entry leaves out the id its key carries"
         );
+    }
+
+    #[test]
+    fn two_classes_that_would_share_a_component_are_refused_naming_both() {
+        let mut schema = SchemaDefinition::new("s");
+        for name in ["named thing", "named_thing"] {
+            schema
+                .classes
+                .insert(name.to_string(), crate::linkml::ClassDefinition::new(name));
+        }
+
+        let error = build_openapi(&schema)
+            .expect_err("one would replace the other")
+            .to_string();
+
+        for name in ["`named thing`", "`named_thing`"] {
+            assert!(error.contains(name), "`{error}` names {name}");
+        }
+    }
+
+    #[test]
+    fn a_class_name_no_component_can_have_is_refused_naming_the_class() {
+        for (name, component) in [
+            ("Rod.Bar-2", Some("Rod.Bar-2")),
+            ("rod, long", Some("RodLong")),
+            ("Rod/Bar", None),
+            ("rod (long)", None),
+            ("élan", None),
+            ("_", None),
+        ] {
+            let mut schema = SchemaDefinition::new("s");
+            schema
+                .classes
+                .insert(name.to_string(), crate::linkml::ClassDefinition::new(name));
+
+            match (build_openapi(&schema), component) {
+                (Ok(doc), Some(component)) => {
+                    assert_eq!(
+                        doc["components"]["schemas"][component]["type"], "object",
+                        "{doc}"
+                    );
+                }
+                (Err(error), None) => {
+                    let error = error.to_string();
+                    assert!(error.contains(&format!("`{name}`")), "{error}");
+                }
+                (result, _) => panic!("`{name}`: {result:?}"),
+            }
+        }
     }
 }

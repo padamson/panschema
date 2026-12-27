@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 
 use crate::io::{IoError, IoResult, Writer};
 use crate::linkml::{ClassDefinition, SchemaDefinition, SlotDefinition};
-use crate::linkml_resolve::Holding;
+use crate::linkml_resolve::{Holding, camelcase};
 use crate::server_assigned::{ServerAssigned, server_assigned_slots};
 
 /// The JSON Schema dialect the emitted documents declare.
@@ -53,7 +53,7 @@ impl Default for JsonSchemaWriter {
 
 impl Writer for JsonSchemaWriter {
     fn write(&self, schema: &SchemaDefinition, output: &Path) -> IoResult<()> {
-        let doc = build_json_schema(schema);
+        let doc = build_json_schema(schema)?;
         crate::io::ensure_output_parent(output)?;
         let file = File::create(output).map_err(IoError::Io)?;
         let writer = BufWriter::new(file);
@@ -86,8 +86,10 @@ impl Writer for JsonSchemaWriter {
 /// Build the JSON Schema document: `$schema` + `$defs` with one `object`
 /// schema per class. Deterministic — `$defs` and each class's `properties`
 /// come out in `serde_json::Map` (sorted) order, and `required` follows the
-/// resolver's alphabetical slot order, so the output is byte-stable.
-pub fn build_json_schema(schema: &SchemaDefinition) -> Value {
+/// resolver's alphabetical slot order, so the output is byte-stable. Refused
+/// when two classes would share a definition.
+pub fn build_json_schema(schema: &SchemaDefinition) -> IoResult<Value> {
+    check_def_names(schema)?;
     let defs = build_class_defs(schema, Projection::Record);
 
     let mut root = serde_json::Map::new();
@@ -96,10 +98,10 @@ pub fn build_json_schema(schema: &SchemaDefinition) -> Value {
     // roots at it (a conforming instance is an instance of that class);
     // otherwise it is `$defs`-only and a consumer refs the class it wants.
     if let Some((name, _)) = schema.classes.iter().find(|(_, c)| c.tree_root) {
-        root.insert("$ref".to_string(), json!(format!("#/$defs/{name}")));
+        root.insert("$ref".to_string(), json!(def_ref(&camelcase(name))));
     }
     root.insert("$defs".to_string(), Value::Object(defs));
-    Value::Object(root)
+    Ok(Value::Object(root))
 }
 
 /// What a class's object describes.
@@ -148,9 +150,31 @@ fn holds_identified_parts(slot: &SlotDefinition, schema: &SchemaDefinition) -> b
         })
 }
 
-/// Build one closed `object` schema per class, keyed by class name — the
-/// `$defs` map. `$ref`s between classes point at `#/$defs/<Class>`; the OpenAPI
-/// writer retargets those to `#/components/schemas/<Class>`. Deterministic
+/// Refuse a schema where two classes would share a definition, which
+/// LinkML's generator writes for one of them and drops the other.
+pub(crate) fn check_def_names(schema: &SchemaDefinition) -> IoResult<()> {
+    let mut named = BTreeMap::new();
+    for class in schema.classes.keys() {
+        let name = camelcase(class);
+        if let Some(first) = named.insert(name.clone(), class) {
+            return Err(IoError::Write(format!(
+                "classes `{first}` and `{class}` would both be named `{name}`; rename one"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The `$ref` to the definition `name`: a JSON Pointer, where `~` and `/`
+/// are escaped.
+fn def_ref(name: &str) -> String {
+    format!("#/$defs/{}", name.replace('~', "~0").replace('/', "~1"))
+}
+
+/// Build one closed `object` schema per class, keyed by the name LinkML's
+/// generators give the class ([`camelcase`]): the `$defs` map. `$ref`s
+/// between classes point at `#/$defs/<Class>`; the OpenAPI writer retargets
+/// those to `#/components/schemas/<Class>`. Deterministic
 /// (`serde_json::Map` and the resolver's slot order are both sorted).
 pub(crate) fn build_class_defs(
     schema: &SchemaDefinition,
@@ -199,26 +223,28 @@ pub(crate) fn build_class_defs(
         // what strict LLM structured output and instance validation want.
         obj.insert("additionalProperties".to_string(), json!(false));
 
-        defs.insert(class_name.clone(), Value::Object(obj));
+        defs.insert(camelcase(class_name), Value::Object(obj));
     }
 
     // A dict entry's key carries the slot it is keyed by, so the value may
     // leave that slot out.
     for (class_name, key) in dict_held {
-        let mut def = defs[&class_name].clone();
+        let name = camelcase(&class_name);
+        let mut def = defs[&name].clone();
         if let Some(required) = def.get_mut("required").and_then(Value::as_array_mut) {
             required.retain(|r| r.as_str() != Some(key.as_str()));
         }
-        defs.insert(id_optional_def(&class_name), def);
+        defs.insert(id_optional_def(&name), def);
     }
 
     defs
 }
 
-/// The `$defs` name of a class's variant whose identifier is optional, the
-/// value schema of a dict entry; LinkML's own generator names it this way.
-pub(crate) fn id_optional_def(class_name: &str) -> String {
-    format!("{class_name}__identifier_optional")
+/// The `$defs` name of the variant of the definition `name` whose identifier
+/// is optional, the value schema of a dict entry; LinkML's own generator
+/// names it this way.
+pub(crate) fn id_optional_def(name: &str) -> String {
+    format!("{name}__identifier_optional")
 }
 
 /// The JSON Schema for a single slot. A class-ranged slot takes the shape
@@ -251,7 +277,7 @@ fn slot_property(
         Holding::Record | Holding::List => wrap(slot_value_schema(slot, schema)),
         Holding::Dict(key) => {
             dict_held.insert(range.clone(), key.clone());
-            let entry = json!({ "$ref": format!("#/$defs/{}", id_optional_def(range)) });
+            let entry = json!({ "$ref": def_ref(&id_optional_def(&camelcase(range))) });
             let left_out = projection.left_out(schema, range);
             let bare = crate::linkml_resolve::compact_dict_slot(&range_slots)
                 .filter(|open| !left_out.contains_key(*open))
@@ -415,7 +441,7 @@ fn value_schema(
     }
     // Class range → a `$ref` to its `$def`.
     if schema.classes.contains_key(range) {
-        return json!({ "$ref": format!("#/$defs/{range}") });
+        return json!({ "$ref": def_ref(&camelcase(range)) });
     }
     // A custom `types:` entry resolves to its base scalar; a built-in scalar
     // maps directly. The facets, the slot's own or its type's, go on either.
@@ -485,7 +511,12 @@ fn scalar_json_type(range: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::linkml::{ClassDefinition, SlotDefinition};
+
+    fn built(schema: &SchemaDefinition) -> Value {
+        build_json_schema(schema).expect("a document")
+    }
 
     /// A slot-level `is_a` has no JSON Schema form, so the writer reports
     /// the drop as a projection gap instead of making it silently.
@@ -565,12 +596,12 @@ mod tests {
     #[test]
     fn document_roots_at_the_tree_root_class() {
         // Without a tree_root, the document is $defs-only (no root ref).
-        assert!(build_json_schema(&wine_schema()).get("$ref").is_none());
+        assert!(built(&wine_schema()).get("$ref").is_none());
 
         // With one, the document root refs it — and stays a valid schema.
         let mut schema = wine_schema();
         schema.classes.get_mut("Wine").unwrap().tree_root = true;
-        let doc = build_json_schema(&schema);
+        let doc = built(&schema);
         assert_eq!(doc["$ref"], "#/$defs/Wine");
         assert!(
             jsonschema::validator_for(&doc).is_ok(),
@@ -588,7 +619,7 @@ mod tests {
         let mut code = SlotDefinition::new("code");
         code.key = true;
         wine_class.attributes.insert("code".to_string(), code);
-        let doc = build_json_schema(&schema);
+        let doc = built(&schema);
         let wine = &doc["$defs"]["Wine"];
 
         assert_eq!(wine["type"], "object");
@@ -614,7 +645,7 @@ mod tests {
     // this codebase expects.
     #[test]
     fn emitted_document_compiles_as_a_valid_json_schema() {
-        let doc = build_json_schema(&wine_schema());
+        let doc = built(&wine_schema());
         assert!(
             jsonschema::validator_for(&doc).is_ok(),
             "the emitted document must be a valid, compilable JSON Schema"
@@ -667,7 +698,7 @@ enums:
 
     #[test]
     fn enum_class_and_constraints_project() {
-        let doc = build_json_schema(&rich_schema());
+        let doc = built(&rich_schema());
         let wine = &doc["$defs"]["Wine"];
 
         // Enum range → the permissible values as a JSON `enum` (sorted).
@@ -699,7 +730,7 @@ enums:
     // pattern, and a numeric bound validate as expected.
     #[test]
     fn rich_instances_validate_as_expected() {
-        let doc = build_json_schema(&rich_schema());
+        let doc = built(&rich_schema());
         // Validate against the whole rooted document (Wine is the tree_root, so
         // the root `$ref`s it) — cross-class `$ref`s resolve within `$defs`,
         // which a `Wine`-fragment-in-isolation validator couldn't do.
@@ -754,7 +785,7 @@ classes:
 ",
         )
         .expect("parse schema");
-        let doc = build_json_schema(&schema);
+        let doc = built(&schema);
         let v = jsonschema::validator_for(&doc).expect("document compiles");
         let wrong: Vec<String> = [
             ("capped", json!("abc"), true),
@@ -803,7 +834,7 @@ classes:
 ",
         )
         .expect("parse schema");
-        let doc = build_json_schema(&schema);
+        let doc = built(&schema);
         let v = jsonschema::validator_for(&doc).expect("document compiles");
         let wrong: Vec<String> = [
             ("small", json!(5), true),
@@ -911,7 +942,7 @@ classes:
 ",
         )
         .expect("schema");
-        let doc = build_json_schema(&schema);
+        let doc = built(&schema);
         let property = |slot: &str| doc["$defs"]["Parcel"]["properties"][slot].clone();
         // Each spelled as `gen-json-schema` spells it, but for `holder`,
         // which panschema writes as whole records, and `status`, whose
@@ -1030,7 +1061,7 @@ classes:
     // data all fail (the last thanks to `additionalProperties: false`).
     #[test]
     fn accepts_valid_and_rejects_invalid_scalar_instances() {
-        let doc = build_json_schema(&wine_schema());
+        let doc = built(&wine_schema());
         let validator =
             jsonschema::validator_for(&doc["$defs"]["Wine"]).expect("Wine schema should compile");
 
@@ -1081,7 +1112,7 @@ classes:
         for (name, class) in schema.classes.iter_mut() {
             class.name = name.clone();
         }
-        let dog = &build_json_schema(&schema)["$defs"]["Dog"];
+        let dog = &built(&schema)["$defs"]["Dog"];
         assert_eq!(dog["properties"]["species"]["type"], "string");
         assert_eq!(without_null(&dog["properties"]["breed"])["type"], "string");
         assert_eq!(dog["required"], json!(["species"]));
@@ -1109,7 +1140,7 @@ classes:
         for (name, class) in schema.classes.iter_mut() {
             class.name = name.clone();
         }
-        let defs = &build_json_schema(&schema)["$defs"];
+        let defs = &built(&schema)["$defs"];
         assert_eq!(
             without_null(&defs["Parcel"]["properties"]["seal"])["$ref"],
             "#/$defs/Stamped"
@@ -1145,7 +1176,7 @@ classes:
         for (name, class) in schema.classes.iter_mut() {
             class.name = name.clone();
         }
-        let doc = build_json_schema(&schema);
+        let doc = built(&schema);
         assert_eq!(
             doc["$defs"]["Page"]["properties"]["links"]["items"],
             json!({ "type": "string", "format": "uri" })
@@ -1191,7 +1222,7 @@ types:
         for (name, class) in schema.classes.iter_mut() {
             class.name = name.clone();
         }
-        let doc = build_json_schema(&schema);
+        let doc = built(&schema);
         let person = &doc["$defs"]["Person"];
 
         // A `typeof: string` type with a pattern → string + pattern.
@@ -1313,7 +1344,7 @@ classes:
 ",
         )
         .expect("parse schema");
-        let doc = build_json_schema(&schema);
+        let doc = built(&schema);
         assert_eq!(
             without_null(&doc["$defs"]["Wine"]["properties"]["origin"]),
             json!({ "anyOf": [ { "$ref": "#/$defs/Region" }, { "type": "string" } ] })
@@ -1465,7 +1496,7 @@ classes:
 "
             ))
             .expect("parse schema");
-            let doc = build_json_schema(&schema);
+            let doc = built(&schema);
             let v = jsonschema::validator_for(&doc)
                 .unwrap_or_else(|e| panic!("{slot}: the document compiles: {e}"));
             for (form, data) in &forms {
@@ -1514,7 +1545,7 @@ classes:
 ",
         )
         .expect("parse schema");
-        let v = jsonschema::validator_for(&build_json_schema(&schema)).expect("compiles");
+        let v = jsonschema::validator_for(&built(&schema)).expect("compiles");
         assert!(
             v.is_valid(&json!({ "shelves": { "s1": "978-0" } })),
             "an open slot that references takes the referenced id"
@@ -1535,5 +1566,80 @@ classes:
             v.is_valid(&json!({ "shelves": { "s1": null } })),
             "an entry with a null body is a record carrying only its key"
         );
+    }
+
+    /// A root whose slots hold `named thing`s each way, and a class named in
+    /// lower case.
+    const AWKWARD_NAMES: &str = "\
+name: s
+classes:
+  my_depot:
+    tree_root: true
+    attributes:
+      best: {range: named thing, inlined: true}
+      listed: {range: named thing, multivalued: true, inlined_as_list: true}
+      keyed: {range: named thing, multivalued: true, inlined: true}
+      either: {any_of: [{range: named thing}, {range: item}], inlined: true}
+      slashed: {range: Rod/~Bar, inlined: true}
+  named thing:
+    attributes:
+      id: {identifier: true}
+      size: {range: integer}
+  item:
+    attributes:
+      code: {range: string, required: true}
+  Rod/~Bar:
+    attributes:
+      length: {range: integer}
+";
+
+    /// The names are LinkML's (`conformance/probe_definition_names.py`).
+    #[test]
+    fn definitions_take_the_names_linkml_gives_classes_and_references_follow() {
+        let schema = serde_norway::from_str(AWKWARD_NAMES).expect("schema");
+
+        let doc = built(&schema);
+
+        let names: Vec<_> = doc["$defs"].as_object().expect("$defs").keys().collect();
+        assert_eq!(
+            names,
+            [
+                "Item",
+                "MyDepot",
+                "NamedThing",
+                "NamedThing__identifier_optional",
+                "Rod/~Bar"
+            ]
+        );
+        assert_eq!(doc["$ref"], "#/$defs/MyDepot");
+        let validator = jsonschema::validator_for(&doc).expect("every reference resolves");
+        for (record, conforms) in [
+            (json!({ "best": { "id": "a", "size": 1 } }), true),
+            (json!({ "best": { "id": "a", "size": "one" } }), false),
+            (json!({ "listed": [{ "id": "a" }] }), true),
+            (json!({ "listed": [{ "size": 1 }] }), false),
+            (json!({ "keyed": { "a": { "size": 1 } } }), true),
+            (json!({ "keyed": { "a": { "size": "one" } } }), false),
+            (json!({ "either": { "code": "c" } }), true),
+            (json!({ "either": { "code": 1 } }), false),
+            (json!({ "slashed": { "length": 1 } }), true),
+            (json!({ "slashed": { "length": "one" } }), false),
+        ] {
+            assert_eq!(validator.is_valid(&record), conforms, "{record}");
+        }
+    }
+
+    #[test]
+    fn two_classes_that_would_share_a_definition_are_refused_naming_both() {
+        let schema =
+            serde_norway::from_str("name: s\nclasses:\n  named thing: {}\n  named_thing: {}\n")
+                .expect("schema");
+
+        let error = build_json_schema(&schema)
+            .expect_err("one would replace the other")
+            .to_string();
+
+        assert!(error.contains("`named thing`"), "{error}");
+        assert!(error.contains("`named_thing`"), "{error}");
     }
 }

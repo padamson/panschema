@@ -423,6 +423,27 @@ slot be `null`, which LinkML reads as absent, and refusing a `null`
 designator and a `null` body where the entry's class requires more.
 
 ```bash
+uv run --project conformance conformance/probe_definition_names.py
+```
+
+The definition-names probe runs `gen-json-schema` over classes named with a
+space, underscores, lower case, and punctuation, and over a pair whose names
+differ only in spelling, and prints the names of the definitions each schema
+gets and the references to them.
+
+LinkML names a definition by its `camelcase`: `named thing` is `NamedThing`
+and `my_item` is `MyItem`. A comma is dropped, and other punctuation is kept
+(`Rod/Bar`). It writes that `/` into the reference as it is, where a JSON
+Pointer reads it as a step down, so the reference resolves to nothing;
+panschema escapes it. Of two classes that take one name, `gen-json-schema` writes one
+definition and says nothing of the other.
+
+It is the evidence behind the names panschema gives the definitions of its
+JSON Schema and the components of its OpenAPI output. Refusing two classes
+that take one name, and in the OpenAPI output a class whose name no component
+can have, are panschema's own rules.
+
+```bash
 uv run --project conformance conformance/probe_required_collections.py
 ```
 
