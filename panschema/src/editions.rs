@@ -1777,7 +1777,7 @@ mod tests {
 mod build_tests {
     use super::*;
     use crate::publish::tests::{
-        edition_toml as edition, init_repo, run as git, spec_declaring, write_files,
+        Revision, edition_toml as edition, repo_of, run as git, spec_declaring, write_files,
     };
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -1937,16 +1937,6 @@ mod build_tests {
         text[start..end].to_string()
     }
 
-    /// Write `files` into `repo`, commit them, and tag the commit.
-    fn commit(repo: &Path, files: &[(&str, &str)], tag: Option<&str>) {
-        write_files(repo, files);
-        git(repo, &["add", "-A"]);
-        git(repo, &["commit", "-m", tag.unwrap_or("wip"), "--quiet"]);
-        if let Some(tag) = tag {
-            git(repo, &["tag", tag]);
-        }
-    }
-
     /// The two edition books as they stand at the edge.
     const EDGE_BOOKS: &[(&str, &str)] = &[
         ("book/1/book.toml", "[book]\ntitle = \"First\"\n"),
@@ -1957,41 +1947,41 @@ mod build_tests {
         ("book/2/src/part/page.md", "only in the second"),
     ];
 
-    /// A repo with two edition books on `main`: `book/1/`, whose chapter
-    /// reads `first`, and `book/2/`, whose chapter reads `second` beside an
-    /// extra chapter and a directory. The tags `v0.1.0`, `v0.1.1` and
-    /// `v0.2.0` hold earlier text (`first at v0.1.1`, and so on), so a page
-    /// that reads `first` came from the edge. `site/` is ignored, as a
-    /// consumer's would be.
+    /// Two edition books on `main`: `book/1/`, whose chapter reads `first`,
+    /// and `book/2/`, whose chapter reads `second` beside an extra chapter
+    /// and a directory. The tags `v0.1.0`, `v0.1.1` and `v0.2.0` hold
+    /// earlier text (`first at v0.1.1`, and so on), so a page that reads
+    /// `first` came from the edge. `site/` is ignored, as a consumer's
+    /// would be.
+    fn book_history() -> Vec<Revision<&'static str>> {
+        vec![
+            (
+                Some("v0.1.0"),
+                vec![
+                    (".gitignore", "site/\n"),
+                    ("book/1/book.toml", "[book]\ntitle = \"First\"\n"),
+                    ("book/1/src/chapter.md", "first at v0.1.0"),
+                ],
+            ),
+            (
+                Some("v0.1.1"),
+                vec![("book/1/src/chapter.md", "first at v0.1.1")],
+            ),
+            (
+                Some("v0.2.0"),
+                vec![
+                    ("book/2/book.toml", "[book]\ntitle = \"Second\"\n"),
+                    ("book/2/src/chapter.md", "second at v0.2.0"),
+                    ("book/2/src/extra.md", "only in the second"),
+                    ("book/2/src/part/page.md", "only in the second"),
+                ],
+            ),
+            (None, EDGE_BOOKS.to_vec()),
+        ]
+    }
+
     fn book_repo() -> tempfile::TempDir {
-        let repo = init_repo();
-        let p = repo.path();
-        commit(
-            p,
-            &[
-                (".gitignore", "site/\n"),
-                ("book/1/book.toml", "[book]\ntitle = \"First\"\n"),
-                ("book/1/src/chapter.md", "first at v0.1.0"),
-            ],
-            Some("v0.1.0"),
-        );
-        commit(
-            p,
-            &[("book/1/src/chapter.md", "first at v0.1.1")],
-            Some("v0.1.1"),
-        );
-        commit(
-            p,
-            &[
-                ("book/2/book.toml", "[book]\ntitle = \"Second\"\n"),
-                ("book/2/src/chapter.md", "second at v0.2.0"),
-                ("book/2/src/extra.md", "only in the second"),
-                ("book/2/src/part/page.md", "only in the second"),
-            ],
-            Some("v0.2.0"),
-        );
-        commit(p, EDGE_BOOKS, None);
-        repo
+        repo_of(&book_history())
     }
 
     /// A plain folder holding [`EDGE_BOOKS`].
@@ -2241,16 +2231,14 @@ mod build_tests {
     /// never in the next run's tree, ignored or not, wherever the spec sits.
     #[test]
     fn from_the_working_tree_the_site_is_left_out_of_the_tree() {
-        let repo = init_repo();
-        let p = repo.path();
-        commit(
-            p,
-            &[
+        let repo = repo_of(&[(
+            Some("v0.1.0"),
+            vec![
                 ("sub/book/book.toml", "[book]\n"),
                 ("sub/book/src/chapter.md", "nested"),
             ],
-            Some("v0.1.0"),
-        );
+        )]);
+        let p = repo.path();
         let cfg = spec_with(
             "versions = [\"v0.1.0\"]\nedge = \"main\"\ncurrent = \"v0.1.0\"",
             &edition("1", "book", "v0.1.0"),
@@ -2670,16 +2658,14 @@ mod build_tests {
     /// `schema/`, the books at the repo root.
     #[test]
     fn a_book_outside_the_specs_directory_is_read_from_the_same_ref() {
-        let repo = init_repo();
-        commit(
-            repo.path(),
-            &[
+        let repo = repo_of(&[(
+            Some("v0.1.0"),
+            vec![
                 ("sub/schema.yaml", "id: x"),
                 ("book/book.toml", "[book]\n"),
                 ("book/src/chapter.md", "beside"),
             ],
-            Some("v0.1.0"),
-        );
+        )]);
         let cfg = spec_with(
             "versions = [\"v0.1.0\"]\nedge = \"main\"\ncurrent = \"v0.1.0\"",
             &edition("1", "../book", "v0.1.0"),
@@ -2720,11 +2706,11 @@ mod build_tests {
         );
     }
 
-    /// The fixture's tags start at `v0.1.0` and the only edition at
-    /// `v0.2.0`, with the release list left to the tags.
+    /// The only tag is `v0.1.0` and the only edition starts at `v0.2.0`,
+    /// with the release list left to the tags.
     #[test]
     fn a_tag_older_than_every_edition_names_the_release_list_as_the_way_out() {
-        let repo = book_repo();
+        let repo = repo_of(&[(Some("v0.1.0"), vec![("schema.yaml", "id: x")])]);
         let from_tags = spec_with("edge = \"main\"", &edition("2", "book/2", "v0.2.0"));
 
         let err = build_editions(repo.path(), &from_tags, &FakeToolchain::default()).unwrap_err();
@@ -2764,15 +2750,13 @@ mod build_tests {
 
     #[test]
     fn a_spec_in_a_subdirectory_reads_its_books_relative_to_itself() {
-        let repo = init_repo();
-        commit(
-            repo.path(),
-            &[
+        let repo = repo_of(&[(
+            Some("v0.1.0"),
+            vec![
                 ("sub/book/book.toml", "[book]\n"),
                 ("sub/book/src/chapter.md", "nested"),
             ],
-            Some("v0.1.0"),
-        );
+        )]);
         let cfg = spec_with(
             "versions = [\"v0.1.0\"]\nedge = \"main\"\ncurrent = \"v0.1.0\"",
             &edition("1", "book", "v0.1.0"),
@@ -2793,15 +2777,13 @@ mod build_tests {
     /// no tool reaches the real one's index or refs through it.
     #[test]
     fn the_checkout_is_an_empty_repository_of_its_own_to_the_build() {
-        let repo = init_repo();
-        commit(
-            repo.path(),
-            &[
+        let repo = repo_of(&[(
+            Some("v0.1.0"),
+            vec![
                 ("sub/book/book.toml", "[book]\n"),
                 ("sub/book/src/chapter.md", "nested"),
             ],
-            Some("v0.1.0"),
-        );
+        )]);
         let cfg = spec_with(
             "versions = [\"v0.1.0\"]\nedge = \"main\"\ncurrent = \"v0.1.0\"",
             &edition("1", "book", "v0.1.0"),
@@ -3054,12 +3036,12 @@ mod build_tests {
     /// edition must still have them.
     #[test]
     fn a_path_marked_export_ignore_is_still_in_its_edition() {
-        let repo = book_repo();
-        commit(
-            repo.path(),
-            &[(".gitattributes", "book/2/src/extra.md export-ignore\n")],
+        let mut history = book_history();
+        history.push((
             None,
-        );
+            vec![(".gitattributes", "book/2/src/extra.md export-ignore\n")],
+        ));
+        let repo = repo_of(&history);
 
         build_editions(repo.path(), &spec("v0.2.0", ""), &FakeToolchain::default()).unwrap();
 

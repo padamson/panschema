@@ -2568,6 +2568,7 @@ pub fn set_version(path: &Path, new: &str) -> Result<String, PublishError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::io::Write as _;
 
     #[test]
     fn parses_minimal_valid_publish_spec() {
@@ -3724,29 +3725,15 @@ current = "v0.1.0"
 
     // ----- resolve_refs / extract_main_at_ref -----
 
-    /// Build a synthetic git repo with two committed tags + an extra
-    /// HEAD commit on `main`. Each commit rewrites `schema.yaml` with
-    /// a per-version marker line so extraction can be verified
-    /// byte-exactly.
+    /// Two committed tags and a `main` beyond them, so HEAD differs from
+    /// any tag. Each commit rewrites `schema.yaml` with a per-version
+    /// marker line so extraction can be verified byte-exactly.
     fn make_versioned_fixture_repo() -> tempfile::TempDir {
-        let tmp = init_repo();
-        let path = tmp.path();
-
-        for (version, marker) in [("v0.1.0", "v0.1.0"), ("v0.2.0", "v0.2.0")] {
-            std::fs::write(path.join("schema.yaml"), format!("version: {marker}\n")).unwrap();
-            run(path, &["add", "schema.yaml"]);
-            run(
-                path,
-                &["commit", "-m", &format!("release {version}"), "--quiet"],
-            );
-            run(path, &["tag", version]);
-        }
-        // Move main beyond v0.2.0 so HEAD differs from any tag.
-        std::fs::write(path.join("schema.yaml"), "version: 0.3.0-dev\n").unwrap();
-        run(path, &["add", "schema.yaml"]);
-        run(path, &["commit", "-m", "WIP", "--quiet"]);
-
-        tmp
+        repo_of(&[
+            (Some("v0.1.0"), vec![("schema.yaml", "version: v0.1.0\n")]),
+            (Some("v0.2.0"), vec![("schema.yaml", "version: v0.2.0\n")]),
+            (None, vec![("schema.yaml", "version: 0.3.0-dev\n")]),
+        ])
     }
 
     /// A git hook exports the repository it runs for, and panschema's git
@@ -3791,16 +3778,20 @@ current = "v0.1.0"
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path();
         run(path, &["init", "--initial-branch=main", "--quiet"]);
-        run(path, &["config", "user.email", "test@example.com"]);
-        run(path, &["config", "user.name", "Test"]);
-        run(path, &["config", "commit.gpgsign", "false"]);
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path.join(".git/config"))
+            .unwrap();
+        config
+            .write_all(
+                b"[user]\n\temail = test@example.com\n\tname = Test\n[commit]\n\tgpgsign = false\n",
+            )
+            .unwrap();
         tmp
     }
 
     pub(crate) fn run(cwd: &std::path::Path, args: &[&str]) {
-        let status = std::process::Command::new("git")
-            .arg("-C")
-            .arg(cwd)
+        let status = git_in(cwd)
             .args(args)
             .status()
             .expect("git available on PATH");
@@ -3924,11 +3915,10 @@ current = "v0.1.0"
 
     #[test]
     fn with_only_pre_release_tags_current_defaults_to_the_edge_or_is_refused() {
-        let repo = init_repo();
-        std::fs::write(repo.path().join("schema.yaml"), "version: 0.1.0-rc.1\n").unwrap();
-        run(repo.path(), &["add", "schema.yaml"]);
-        run(repo.path(), &["commit", "-m", "rc", "--quiet"]);
-        run(repo.path(), &["tag", "v0.1.0-rc.1"]);
+        let repo = repo_of(&[(
+            Some("v0.1.0-rc.1"),
+            vec![("schema.yaml", "version: 0.1.0-rc.1\n")],
+        )]);
 
         let with_edge = publishing_block("edge = \"main\"")
             .resolve_releases(repo.path())
@@ -4150,9 +4140,11 @@ current = "v0.1.0"
 
     // ----- publish_versioned -----
 
-    /// A versioned fixture's files: each entry is a version's label,
-    /// `None` for `main`, and the files it adds or rewrites.
-    type History = Vec<(Option<&'static str>, Vec<(&'static str, String)>)>;
+    /// One version of a fixture: its label, `None` for `main`, and the files
+    /// it adds or rewrites.
+    pub(crate) type Revision<S> = (Option<&'static str>, Vec<(&'static str, S)>);
+
+    type History = Vec<Revision<String>>;
 
     pub(crate) fn write_files(dir: &Path, files: &[(&str, impl AsRef<str>)]) {
         for (path, contents) in files {
@@ -4162,19 +4154,50 @@ current = "v0.1.0"
         }
     }
 
-    /// `history` as a repo: a commit for each entry, tagged when it has a
-    /// label.
-    fn repo_of(history: &History) -> tempfile::TempDir {
-        let tmp = init_repo();
-        let path = tmp.path();
+    /// `history` as a repo: a commit on `main` for each entry, tagged when
+    /// it has a label. One `git fast-import` writes them all, because
+    /// starting git is what a fixture spends its time on, above all on
+    /// Windows.
+    pub(crate) fn repo_of<S: AsRef<str>>(history: &[Revision<S>]) -> tempfile::TempDir {
+        let mut stream = String::new();
         for (tag, files) in history {
-            write_files(path, files);
-            run(path, &["add", "-A"]);
-            run(path, &["commit", "-m", "release", "--quiet"]);
+            stream.push_str(
+                "commit refs/heads/main\n\
+                 committer Test <test@example.com> 1700000000 +0000\n\
+                 data 7\nrelease\n",
+            );
+            for (path, contents) in files {
+                let contents = contents.as_ref();
+                stream.push_str(&format!(
+                    "M 100644 inline {path}\ndata {}\n{contents}\n",
+                    contents.len()
+                ));
+            }
             if let Some(tag) = tag {
-                run(path, &["tag", tag]);
+                stream.push_str(&format!("reset refs/tags/{tag}\nfrom refs/heads/main\n"));
             }
         }
+
+        let tmp = init_repo();
+        let path = tmp.path();
+        let mut import = git_in(path)
+            .args(["fast-import", "--quiet"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("git available on PATH");
+        import
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stream.as_bytes())
+            .unwrap();
+        assert!(import.wait().unwrap().success(), "git fast-import failed");
+        // Written here, not checked out: git on Windows may turn a
+        // checked-out file's line endings into CRLF.
+        for (_, files) in history {
+            write_files(path, files);
+        }
+        run(path, &["reset", "--quiet"]);
         tmp
     }
 
@@ -5077,22 +5100,19 @@ default = true
 
     #[test]
     fn a_derived_tag_without_the_schema_names_itself_and_the_way_out() {
-        let repo = init_repo();
+        let repo = repo_of(&[
+            (Some("v0.0.1"), vec![("README.md", "before the schema\n")]),
+            (
+                Some("v0.1.0"),
+                vec![(
+                    "schema.yaml",
+                    "id: https://example.org/v0.1.0\nname: fixture\nversion: 0.1.0\n\
+                     prefixes:\n  schema: https://example.org/\ndefault_prefix: schema\n\
+                     classes:\n  Thing:\n    description: a thing\n",
+                )],
+            ),
+        ]);
         let path = repo.path();
-        std::fs::write(path.join("README.md"), "before the schema\n").unwrap();
-        run(path, &["add", "README.md"]);
-        run(path, &["commit", "-m", "readme", "--quiet"]);
-        run(path, &["tag", "v0.0.1"]);
-        std::fs::write(
-            path.join("schema.yaml"),
-            "id: https://example.org/v0.1.0\nname: fixture\nversion: 0.1.0\n\
-             prefixes:\n  schema: https://example.org/\ndefault_prefix: schema\n\
-             classes:\n  Thing:\n    description: a thing\n",
-        )
-        .unwrap();
-        run(path, &["add", "schema.yaml"]);
-        run(path, &["commit", "-m", "release v0.1.0", "--quiet"]);
-        run(path, &["tag", "v0.1.0"]);
         let out = tempfile::tempdir().unwrap();
 
         let err = publish_versioned(path, &make_publish_cfg_from_tags(None), out.path(), false)
