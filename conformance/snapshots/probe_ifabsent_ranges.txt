@@ -15,9 +15,9 @@
    pydantic holds: 1000.0 (float)
    dataclass holds: 1000.0 (float)
 == float, not a number: {range: float, ifabsent: float(big)}
-   gen-pydantic: Optional[float] = Field(default=big)
-   pydantic holds: NameError: name 'big' is not defined
-   dataclass holds: NameError: name 'big' is not defined
+   gen-pydantic: ValueError: The ifabsent value `float(big)` of the `held` slot is not a valid number
+   pydantic holds: ValueError: The ifabsent value `float(big)` of the `held` slot is not a valid number
+   dataclass holds: ValueError: The ifabsent value `float(big)` of the `parcel__held` slot is not a valid number
 == double, int form: {range: double, ifabsent: int(3)}
    gen-pydantic: Optional[float] = Field(default=3)
    pydantic holds: 3.0 (float)
@@ -35,21 +35,21 @@
    pydantic holds: 7 (int)
    dataclass holds: 7 (int)
 == integer, whole float: {range: integer, ifabsent: float(3.0)}
-   gen-pydantic: Optional[int] = Field(default=3.0)
-   pydantic holds: 3 (int)
-   dataclass holds: 3 (int)
+   gen-pydantic: ValueError: The ifabsent value `float(3.0)` of the `held` slot is not a valid number
+   pydantic holds: ValueError: The ifabsent value `float(3.0)` of the `held` slot is not a valid number
+   dataclass holds: ValueError: The ifabsent value `float(3.0)` of the `parcel__held` slot is not a valid number
 == integer, fraction: {range: integer, ifabsent: float(2.5)}
-   gen-pydantic: Optional[int] = Field(default=2.5)
-   pydantic holds: ValidationError: 1 validation error for Parcel
-   dataclass holds: 2 (int)
+   gen-pydantic: ValueError: The ifabsent value `float(2.5)` of the `held` slot is not a valid number
+   pydantic holds: ValueError: The ifabsent value `float(2.5)` of the `held` slot is not a valid number
+   dataclass holds: ValueError: The ifabsent value `float(2.5)` of the `parcel__held` slot is not a valid number
 == integer, exponent: {range: integer, ifabsent: float(1e3)}
-   gen-pydantic: Optional[int] = Field(default=1e3)
-   pydantic holds: 1000 (int)
-   dataclass holds: 1000 (int)
+   gen-pydantic: ValueError: The ifabsent value `float(1e3)` of the `held` slot is not a valid number
+   pydantic holds: ValueError: The ifabsent value `float(1e3)` of the `held` slot is not a valid number
+   dataclass holds: ValueError: The ifabsent value `float(1e3)` of the `parcel__held` slot is not a valid number
 == integer, word: {range: integer, ifabsent: string(big)}
-   gen-pydantic: Optional[int] = Field(default=big)
-   pydantic holds: NameError: name 'big' is not defined
-   dataclass holds: NameError: name 'big' is not defined
+   gen-pydantic: ValueError: The ifabsent value `string(big)` of the `held` slot is not a valid number
+   pydantic holds: ValueError: The ifabsent value `string(big)` of the `held` slot is not a valid number
+   dataclass holds: ValueError: The ifabsent value `string(big)` of the `parcel__held` slot is not a valid number
 == string, bare true: {range: string, ifabsent: 'true'}
    gen-pydantic: Optional[str] = Field(default="true")
    pydantic holds: 'true' (str)

@@ -492,17 +492,17 @@ schema of its own, since the generators refuse a whole schema over one
 default they cannot read.
 
 The range decides the type and how the text reads; the form's name is
-ignored. A float takes `int(3)` as `3.0`, an integer takes `float(3.0)`
-as `3`, a string takes the text, one pair of quotes aside, and an enum
-takes a permissible value under any form name. A boolean takes only
+ignored. A float takes `int(3)` as `3.0`, an integer takes `string(7)` as
+`7` but refuses a fraction or an exponent, even a whole one (`float(3.0)`,
+`float(1e3)`), a string takes the text, one pair of quotes aside, and an
+enum takes a permissible value under any form name. A boolean takes only
 `true` or `false`, in either case of the first letter. A date, time, or
 datetime takes text that spells one Python can hold (no February 30th,
 year 0, or hour 24), a plain date with no zone, and `date_or_datetime`
 takes a date or a datetime. Text the range cannot hold gives no usable
 default: the generator raises an error, or writes Python that does not
-run, except that the dataclasses truncate `2.5` to an integer. The
-dataclasses hold a list's default as its one element, where the pydantic
-model fails to build. It is the evidence behind
+run. The dataclasses hold a list's default as its one element, where the
+pydantic model fails to build. It is the evidence behind
 `panschema_model::defaults`, which reads a default for the generated Rust
 and the HTML docs alike.
 
@@ -517,7 +517,7 @@ the `ifabsent` as the schema declares it.
 - a union, which LinkML reads as its slot's own range or a string;
 - a date or time in generated Rust, which the Rust writer does not yet
   spell (the HTML docs show it);
-- an integer written with an exponent (`1e3`);
+- an integer that does not fit in 64 bits;
 - a form with a parenthesis inside it, or a quoted value with that quote
   inside it (`f(x) and g(y)`, `string(a(b))`, `"a" or "b"`), which LinkML
   ends at that character (`x`, `a`, `a`).

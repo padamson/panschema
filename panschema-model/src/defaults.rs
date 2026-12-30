@@ -115,7 +115,7 @@ fn value_of<'a>(
             .get(range)
             .and_then(|enum_def| permissible_text(enum_def, text))
             .map(DefaultValue::PermissibleValue),
-        Some("integer") => whole_number(text).map(DefaultValue::Integer),
+        Some("integer") => text.parse().ok().map(DefaultValue::Integer),
         Some(primitive @ ("float" | "double" | "decimal")) => text
             .parse()
             .ok()
@@ -174,15 +174,6 @@ fn stated_text(ifabsent: &str) -> Option<&str> {
         }
     }
     Some(text)
-}
-
-/// The integer `text` spells, a fraction of nothing but zeros (`3.0`) aside.
-fn whole_number(text: &str) -> Option<i64> {
-    let whole = match text.split_once('.') {
-        Some((whole, fraction)) if fraction.bytes().all(|b| b == b'0') => whole,
-        _ => text,
-    };
-    whole.parse().ok()
 }
 
 /// Whether `text` spells a value of the temporal `primitive` that LinkML can
@@ -270,9 +261,9 @@ classes:
             ("range: decimal, ifabsent: decimal(1.50)", Decimal("1.50")),
             ("range: integer, ifabsent: string(7)", Integer(7)),
             ("range: int, ifabsent: int(-7)", Integer(-7)),
-            ("range: integer, ifabsent: float(3.0)", Integer(3)),
+            ("range: integer, ifabsent: int(+7)", Integer(7)),
             (
-                "range: integer, ifabsent: float(9007199254740993.0)",
+                "range: integer, ifabsent: float(9007199254740993)",
                 Integer(9007199254740993),
             ),
             ("range: Score, ifabsent: string(3)", Integer(3)),
@@ -379,13 +370,14 @@ classes:
             ("ifabsent: '\"a\" or \"b\"'", Unclear),
             ("range: integer, ifabsent: string(big)", OutOfRange),
             ("range: integer, ifabsent: float(2.5)", OutOfRange),
+            ("range: integer, ifabsent: float(3.0)", OutOfRange),
             ("range: integer, ifabsent: class_curie", OutOfRange),
             ("range: float, ifabsent: float(inf)", OutOfRange),
             ("range: boolean, ifabsent: int(1)", OutOfRange),
             ("range: Stage, ifabsent: string(shipped)", OutOfRange),
             ("range: integer, ifabsent: float(1e3)", OutOfRange),
             (
-                "range: integer, ifabsent: float(4503599627370497.4)",
+                "range: integer, ifabsent: int(9223372036854775808)",
                 OutOfRange,
             ),
             ("range: decimal, ifabsent: decimal(big)", OutOfRange),

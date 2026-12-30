@@ -4665,7 +4665,6 @@ classes:
             ("range: decimal, ifabsent: decimal(1.5)", "f64", "1.5"),
             ("range: integer, ifabsent: string(7)", "i64", "7"),
             ("range: integer, ifabsent: int(-7)", "i64", "-7"),
-            ("range: integer, ifabsent: float(3.0)", "i64", "3"),
             ("range: Score, ifabsent: string(3)", "i64", "3"),
             (
                 "range: string, ifabsent: 'true'",

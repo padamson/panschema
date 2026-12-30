@@ -69,7 +69,7 @@ generates a field that deserializes to that enum variant when absent — the slp
 **Acceptance Criteria:**
 - [x] The codegen parses the scalar `ifabsent` forms (`int(...)`, `string(...)`, `float(...)`/`double(...)`, boolean) and emits a non-`Option` field with a `#[serde(default = "<fn>")]` returning the literal (`render_class_emits_ifabsent_scalar_defaults`).
 - [x] String defaults are escaped correctly in the generated literal; the slot's range picks the field's Rust type, and a number is spelled as a literal of it (`3.0` for `int(3)` at a float range).
-- [x] The form's name does not matter, as in LinkML (`conformance/probe_ifabsent_ranges.py`): the text is read as a value of the range, and text the range cannot hold falls back with a `// WARNING:` comment (`the_range_types_a_defaulted_field_and_ifabsent_supplies_its_value`, `an_ifabsent_its_range_cannot_hold_warns_and_keeps_the_range_type`).
+- [x] The form's name does not matter, as in LinkML (`conformance/probe_ifabsent_ranges.py`): the text is read as a value of the range, and text the range cannot hold falls back with a `// WARNING:` comment (`the_range_types_a_defaulted_field_and_ifabsent_supplies_its_value`, `an_ifabsent_that_gives_no_default_warns_and_keeps_the_range_type`).
 - [x] A list takes the value as its one element.
 
 ---
