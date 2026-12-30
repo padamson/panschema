@@ -120,7 +120,7 @@ a type mismatch between a FK column and its target's primary key).
 
 ### Slice 3: Constraint-enforcement round-trip — does behavior match the model
 
-**Status:** Not Started
+**Status:** Completed
 
 **Priority:** Could Have
 
@@ -129,9 +129,12 @@ actually *behave* as modeled — a `CHECK`, `UNIQUE`, `NOT NULL`, or FK
 genuinely rejects the row it's supposed to.
 
 **Acceptance Criteria:**
-- [ ] Using slice 2's real container, insert rows that should succeed and rows that should be rejected (a duplicate on a `unique_keys` tuple, a NULL on a required column, an out-of-pattern string, a value violating a `rules`-derived `CHECK`) and assert Postgres accepts/rejects each as modeled.
+- [x] Using slice 2's real container, insert rows that should succeed and rows that should be rejected (a duplicate on a `unique_keys` tuple, a NULL on a required column, an out-of-pattern string, a value violating a `rules`-derived `CHECK`) and assert Postgres accepts/rejects each as modeled.
 
 **Notes:**
+- The test asks Postgres's catalog which constraints the fixture's DDL drew,
+  and fails when one has no row that breaks it. A construct added to the
+  fixture has to bring its row.
 - Natural home for validating feature 24 slices 2–3 (`unique_keys`,
   `pattern`, value bounds, `rules`-as-`CHECK`) once they're built — this
   is where "the CHECK constraint I generated for `rules` actually
@@ -168,7 +171,7 @@ regression coverage the same way they already get Rust-writer coverage
 |-------|----------|------------|--------|
 | Slice 1: `pg_query` syntax validation | Must Have | Feature 24 slice 1 | Completed |
 | Slice 2: Real-Postgres apply via `testcontainers` | Should Have | Slice 1 | Completed |
-| Slice 3: Constraint-enforcement round-trip | Could Have | Slice 2, feature 24 slices 2-3 | Not Started |
+| Slice 3: Constraint-enforcement round-trip | Could Have | Slice 2, feature 24 slices 2-3 | Completed |
 | Slice 4: Dogfood regression coverage | Won't Have (until triggered) | A real schema using covered constructs | 📋 Deferred |
 
 ---

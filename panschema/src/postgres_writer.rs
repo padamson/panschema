@@ -4414,24 +4414,28 @@ classes:
         );
     }
 
-    #[test]
-    #[ignore = "needs Docker; run with `cargo nextest run -p panschema --features dev --run-ignored=only -E 'test(postgres_apply)'`"]
-    fn postgres_apply_applies_generated_ddl_to_a_real_database() {
-        // pg_query (above) proves the DDL is syntactically valid Postgres;
-        // it can't catch a semantic error like an FK column whose type
-        // doesn't match its target's real primary key. Applying the DDL
-        // against a real, disposable Postgres container is the oracle
-        // that would.
+    /// A disposable Postgres holding `schema`'s DDL. The container stops when
+    /// it is dropped, so a test keeps it for as long as it uses the client.
+    ///
+    /// pg_query proves the DDL is grammatical; only a running Postgres
+    /// catches a type error (a foreign key unlike its target's key, a regex
+    /// on an integer) or shows what a constraint refuses.
+    fn postgres_holding(
+        schema: &SchemaDefinition,
+    ) -> (
+        testcontainers_modules::testcontainers::Container<
+            testcontainers_modules::postgres::Postgres,
+        >,
+        postgres::Client,
+    ) {
         use testcontainers_modules::postgres::Postgres;
         use testcontainers_modules::testcontainers::ImageExt;
         use testcontainers_modules::testcontainers::runners::SyncRunner;
 
-        let ddl = PostgresWriter::new().render(&whole_script_fixture_schema());
+        let ddl = PostgresWriter::new().render(schema);
 
-        // Pinned rather than the module's own default (Postgres 11):
-        // `gen_random_uuid()` — used for every synthesized primary key —
-        // is only built into Postgres 13+, so testing against an older
-        // default would fail on this writer's own generated DDL.
+        // Pinned, because the module's default (Postgres 11) lacks the
+        // built-in `gen_random_uuid()` every synthesized key defaults to.
         let node = Postgres::default()
             .with_tag("16-alpine")
             .start()
@@ -4442,9 +4446,287 @@ classes:
         let connection_string = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
         let mut client = postgres::Client::connect(&connection_string, postgres::NoTls)
             .expect("failed to connect to Postgres container");
-
         client.batch_execute(&ddl).unwrap_or_else(|e| {
             panic!("generated DDL failed to apply to a real Postgres database: {e}\n\nDDL:\n{ddl}")
         });
+        (node, client)
+    }
+
+    #[test]
+    #[ignore = "needs Docker; run with `cargo nextest run -p panschema --features dev --run-ignored=only -E 'test(postgres_apply)'`"]
+    fn postgres_apply_applies_generated_ddl_to_a_real_database() {
+        postgres_holding(&whole_script_fixture_schema());
+    }
+
+    /// A schema with each family of constraint the writer emits: keys, foreign
+    /// keys, `NOT NULL`, value checks, unique keys, one owner, and rules.
+    fn constrained_schema() -> SchemaDefinition {
+        yaml_schema(
+            r#"
+name: parcels
+enums:
+  ParcelStatus:
+    permissible_values:
+      packed: {text: packed}
+      shipped: {text: shipped}
+classes:
+  Depot:
+    tree_root: true
+    attributes:
+      id: {identifier: true}
+      parcels: {range: Parcel, multivalued: true, inlined_as_list: true}
+  Van:
+    tree_root: true
+    attributes:
+      id: {identifier: true}
+      loaded: {range: Parcel, multivalued: true, inlined_as_list: true}
+      stops: {range: Stop, multivalued: true}
+  Stop:
+    attributes:
+      code: {key: true}
+  Carrier:
+    attributes:
+      code: {key: true}
+  Parcel:
+    attributes:
+      id: {identifier: true, pattern: "^P[0-9]+$"}
+      label: {required: true, pattern: "^[A-Z]"}
+      shelf: {}
+      weight: {range: float, minimum_value: 0, maximum_value: 50}
+      pieces: {range: integer, minimum_value: 1}
+      status: {range: ParcelStatus}
+      marks: {multivalued: true}
+      history: {range: ParcelStatus, multivalued: true}
+      stamped_on: {range: date}
+      note: {}
+      bound_for: {range: Depot}
+    unique_keys:
+      place: {unique_key_slots: [label, shelf]}
+    rules:
+      - preconditions: {slot_conditions: {status: {equals_string: shipped}}}
+        postconditions: {slot_conditions: {stamped_on: {required: true}}}
+      - preconditions: {slot_conditions: {marks: {equals_string: fragile}}}
+        postconditions: {slot_conditions: {note: {required: true}}}
+      - preconditions: {slot_conditions: {pieces: {equals_number: 1}}}
+        postconditions: {slot_conditions: {weight: {maximum_value: 10}}}
+      - preconditions: {slot_conditions: {label: {pattern: "^X"}}}
+        postconditions: {slot_conditions: {weight: {minimum_value: 5}}}
+      - preconditions: {slot_conditions: {history: {equals_string: shipped}}}
+        postconditions: {slot_conditions: {stamped_on: {required: true}}}
+"#,
+        )
+    }
+
+    /// Rows [`constrained_schema`] allows, several of them at a constraint's
+    /// edge. The refused rows below build on these.
+    const ALLOWED_ROWS: [&str; 11] = [
+        "INSERT INTO carrier (uuid, code) VALUES ('00000000-0000-0000-0000-000000000001', 'rail')",
+        "INSERT INTO depot (id) VALUES ('d1')",
+        "INSERT INTO van (id) VALUES ('v1'), ('v2')",
+        "INSERT INTO stop (uuid, van_id, code) VALUES ('00000000-0000-0000-0000-000000000001', 'v1', 'north')",
+        "INSERT INTO stop (van_id, code) VALUES ('v2', 'north')",
+        "INSERT INTO van_stops (van_id, stops_uuid) VALUES ('v1', '00000000-0000-0000-0000-000000000001')",
+        "INSERT INTO parcel (id, label, shelf, depot_id, bound_for_id) VALUES ('P1', 'Box', 'a', 'd1', 'd1')",
+        "INSERT INTO parcel (id, label, shelf, van_id) VALUES ('P2', 'Box', 'b', 'v1')",
+        "INSERT INTO parcel (id, label, pieces, weight) VALUES ('P3', 'Crate', 1, 10), ('P4', 'Crate', 2, 50), ('P5', 'Crate', 2, 0)",
+        "INSERT INTO parcel (id, label, weight) VALUES ('P6', 'Xylophone', 5)",
+        "INSERT INTO parcel (id, label, status, marks, history, stamped_on, note) VALUES ('P7', 'Vase', 'shipped', '{heavy,fragile}', '{packed,shipped}', '2026-01-02', 'this way up')",
+    ];
+
+    /// Each constraint [`constrained_schema`] draws, with a row that breaks
+    /// only that one, named as [`refused_by`] names it.
+    const REFUSED_ROWS: [(&str, &str); 30] = [
+        (
+            "carrier_pkey",
+            "INSERT INTO carrier (uuid, code) VALUES ('00000000-0000-0000-0000-000000000001', 'road')",
+        ),
+        (
+            "carrier_record_key",
+            "INSERT INTO carrier (code) VALUES ('rail')",
+        ),
+        ("depot_pkey", "INSERT INTO depot (id) VALUES ('d1')"),
+        ("van_pkey", "INSERT INTO van (id) VALUES ('v1')"),
+        (
+            "stop_pkey",
+            "INSERT INTO stop (uuid, van_id, code) VALUES ('00000000-0000-0000-0000-000000000001', 'v1', 'south')",
+        ),
+        (
+            "stop_record_key",
+            "INSERT INTO stop (van_id, code) VALUES ('v1', 'north')",
+        ),
+        (
+            "stop_van_id_fkey",
+            "INSERT INTO stop (van_id, code) VALUES ('v9', 'north')",
+        ),
+        (
+            "van_stops_pkey",
+            "INSERT INTO van_stops (van_id, stops_uuid) VALUES ('v1', '00000000-0000-0000-0000-000000000001')",
+        ),
+        (
+            "van_stops_van_id_fkey",
+            "INSERT INTO van_stops (van_id, stops_uuid) VALUES ('v9', '00000000-0000-0000-0000-000000000001')",
+        ),
+        (
+            "van_stops_stops_uuid_fkey",
+            "INSERT INTO van_stops (van_id, stops_uuid) VALUES ('v1', '00000000-0000-0000-0000-000000000009')",
+        ),
+        (
+            "parcel_pkey",
+            "INSERT INTO parcel (id, label) VALUES ('P1', 'Tin')",
+        ),
+        (
+            "parcel_id_check",
+            "INSERT INTO parcel (id, label) VALUES ('Q1', 'Tin')",
+        ),
+        (
+            "parcel_label_check",
+            "INSERT INTO parcel (id, label) VALUES ('P90', 'tin')",
+        ),
+        (
+            "parcel_pieces_check",
+            "INSERT INTO parcel (id, label, pieces) VALUES ('P90', 'Tin', 0)",
+        ),
+        (
+            "parcel_weight_check",
+            "INSERT INTO parcel (id, label, weight) VALUES ('P90', 'Tin', -1)",
+        ),
+        (
+            "parcel_weight_check",
+            "INSERT INTO parcel (id, label, weight) VALUES ('P90', 'Tin', 50.5)",
+        ),
+        (
+            "parcel_one_owner",
+            "INSERT INTO parcel (id, label, depot_id, van_id) VALUES ('P90', 'Tin', 'd1', 'v1')",
+        ),
+        (
+            "parcel_depot_id_fkey",
+            "INSERT INTO parcel (id, label, depot_id) VALUES ('P90', 'Tin', 'd9')",
+        ),
+        (
+            "parcel_van_id_fkey",
+            "INSERT INTO parcel (id, label, van_id) VALUES ('P90', 'Tin', 'v9')",
+        ),
+        (
+            "parcel_bound_for_fkey",
+            "INSERT INTO parcel (id, label, bound_for_id) VALUES ('P90', 'Tin', 'd9')",
+        ),
+        (
+            "parcel_place_key",
+            "INSERT INTO parcel (id, label, shelf) VALUES ('P90', 'Box', 'a')",
+        ),
+        (
+            "parcel_rule0_check",
+            "INSERT INTO parcel (id, label, status) VALUES ('P90', 'Tin', 'shipped')",
+        ),
+        (
+            "parcel_rule1_check",
+            "INSERT INTO parcel (id, label, marks) VALUES ('P90', 'Tin', '{heavy,fragile}')",
+        ),
+        (
+            "parcel_rule2_check",
+            "INSERT INTO parcel (id, label, pieces, weight) VALUES ('P90', 'Tin', 1, 11)",
+        ),
+        (
+            "parcel_rule3_check",
+            "INSERT INTO parcel (id, label, weight) VALUES ('P90', 'Xerus', 4)",
+        ),
+        (
+            "parcel_rule4_check",
+            "INSERT INTO parcel (id, label, history) VALUES ('P90', 'Tin', '{packed,shipped}')",
+        ),
+        ("parcel.label", "INSERT INTO parcel (id) VALUES ('P90')"),
+        ("stop.van_id", "INSERT INTO stop (code) VALUES ('east')"),
+        ("stop.code", "INSERT INTO stop (van_id) VALUES ('v1')"),
+        ("carrier.code", "INSERT INTO carrier DEFAULT VALUES"),
+    ];
+
+    /// What makes Postgres refuse `row`: the constraint's name, the
+    /// `table.column` of a NOT NULL, or else the SQLSTATE.
+    fn refused_by(client: &mut postgres::Client, row: &str) -> String {
+        let refusal = client.batch_execute(row).expect_err(row);
+        let refusal = refusal
+            .as_db_error()
+            .unwrap_or_else(|| panic!("not a refusal by Postgres: {refusal:?}\n{row}"));
+        match (refusal.table(), refusal.column(), refusal.constraint()) {
+            (Some(table), Some(column), _) => format!("{table}.{column}"),
+            (_, _, Some(constraint)) => constraint.to_string(),
+            _ => refusal.code().code().to_string(),
+        }
+    }
+
+    #[test]
+    #[ignore = "needs Docker; run with `cargo nextest run -p panschema --features dev --run-ignored=only -E 'test(postgres_apply)'`"]
+    fn postgres_apply_each_constraint_refuses_the_row_that_breaks_it() {
+        let (_node, mut client) = postgres_holding(&constrained_schema());
+        for row in ALLOWED_ROWS {
+            client
+                .batch_execute(row)
+                .unwrap_or_else(|e| panic!("an allowed row was refused: {e:?}\n{row}"));
+        }
+
+        for (constraint, row) in REFUSED_ROWS {
+            assert_eq!(refused_by(&mut client, row), constraint, "{row}");
+        }
+
+        // A constraint added to the fixture needs a row that breaks it. A
+        // primary key's columns are left out: the key itself has a row.
+        let drawn: std::collections::BTreeSet<String> = client
+            .query(
+                "SELECT conname::text FROM pg_constraint
+                 WHERE connamespace = 'public'::regnamespace AND contype <> 'n'
+                 UNION
+                 SELECT t.relname || '.' || a.attname
+                 FROM pg_attribute a JOIN pg_class t ON t.oid = a.attrelid
+                 WHERE t.relnamespace = 'public'::regnamespace AND t.relkind = 'r'
+                   AND a.attnum > 0 AND a.attnotnull
+                   AND NOT EXISTS (SELECT FROM pg_constraint k
+                                   WHERE k.conrelid = t.oid AND k.contype = 'p'
+                                     AND a.attnum = ANY (k.conkey))",
+                &[],
+            )
+            .expect("the catalog lists the constraints")
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        let broken: std::collections::BTreeSet<String> = REFUSED_ROWS
+            .iter()
+            .map(|(constraint, _)| constraint.to_string())
+            .collect();
+        assert_eq!(drawn, broken);
+    }
+
+    #[test]
+    #[ignore = "needs Docker; run with `cargo nextest run -p panschema --features dev --run-ignored=only -E 'test(postgres_apply)'`"]
+    fn postgres_apply_records_without_a_scope_are_unique_among_themselves() {
+        let (_node, mut client) = postgres_holding(&whole_script_fixture_schema());
+        let unscoped = "INSERT INTO locale (id) VALUES ('en')";
+        client.batch_execute(unscoped).expect("the first is alone");
+
+        assert_eq!(refused_by(&mut client, unscoped), "locale_record_key");
+    }
+
+    #[test]
+    #[ignore = "needs Docker; run with `cargo nextest run -p panschema --features dev --run-ignored=only -E 'test(postgres_apply)'`"]
+    fn postgres_apply_an_enum_array_refuses_an_undeclared_value() {
+        let (_node, mut client) = postgres_holding(&constrained_schema());
+
+        assert_eq!(
+            refused_by(
+                &mut client,
+                "INSERT INTO parcel (id, label, history) VALUES ('P1', 'Tin', '{packed,lost}')",
+            ),
+            postgres::error::SqlState::INVALID_TEXT_REPRESENTATION.code()
+        );
+    }
+
+    #[test]
+    fn the_constrained_schema_projects_whole() {
+        let schema = constrained_schema();
+
+        assert_valid_postgres_sql(&PostgresWriter::new().render(&schema));
+        assert_eq!(
+            PostgresWriter::new().projection_gaps(&schema),
+            Vec::<String>::new()
+        );
     }
 }
