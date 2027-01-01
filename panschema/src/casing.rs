@@ -1,7 +1,7 @@
 //! Identifier casing helpers shared across writers.
 //!
 //! `snake_case` and `pascal_case` are used by the Rust writer (field and
-//! type names) and the Postgres writer (table/column/enum-type names).
+//! type names) and the relational mapping (table/column/enum-type names).
 //! They live here, in a neutral module, so a non-Rust writer doesn't have
 //! to reach into `rust_writer` for a name transform.
 

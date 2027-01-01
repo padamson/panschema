@@ -31,6 +31,7 @@ pub mod owl_writer;
 pub mod postgres_writer;
 pub mod publish;
 pub mod rdf_serializers;
+mod relational;
 pub mod report;
 pub mod rust_writer;
 pub mod shacl_writer;

@@ -123,6 +123,8 @@ in `panschema-datastore`. The `postgres` writer renders its DDL from that, and
 the store renders its queries from it, so the two cannot disagree on a name.
 It does not go in `panschema-model`, because ADR-011 keeps per-format
 projection out of that crate. A third user would justify a crate of its own.
+Until `panschema-datastore` exists, the mapping is a private module of
+`panschema`, `relational`, which depends on no writer, so that it can move.
 
 **5. Generated code is self-contained.** Paging, conversions, and the `ETag`
 layer are written into the generated files. There is no panschema runtime
