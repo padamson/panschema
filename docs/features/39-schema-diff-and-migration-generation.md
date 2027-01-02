@@ -343,7 +343,7 @@ existing data, or breaking?
 
 ### Slice 4a: `migrate` saves the tables
 
-**Status:** Not started
+**Status:** Complete
 
 **Priority:** Must Have
 
@@ -351,16 +351,24 @@ existing data, or breaking?
 tables it was created with are on record.
 
 **Acceptance Criteria:**
-- [ ] `panschema migrate` writes the state file beside the first migration.
-- [ ] A directory whose one migration came from Slice 1 and has no state file
+- [x] `panschema migrate` writes the state file beside the first migration.
+- [x] A directory whose one migration came from Slice 1 and has no state file
   gains one when the schema still produces that migration, byte for byte.
-  Otherwise the command refuses and says why, naming the last panschema
-  release that can write the file.
-- [ ] The state file is byte-identical across runs and machines.
-- [ ] Two branches that each add a migration conflict in the state file when
+  Otherwise the command refuses and says why, naming a panschema release
+  that can write the file.
+- [x] A state file that does not match the migration beside it is refused.
+- [x] The state file is byte-identical across runs and machines.
+- [x] Two branches that each add a migration conflict in the state file when
   merged.
 
 **Notes:**
+- 0.8.0 is the release the refusal names. The tables it generates are the
+  ones 0.7 did, except where a class's `slot_usage` states `required:
+  false` or `multivalued: false` over an inherited `true`, which 0.7
+  ignored. The refusal for that case says how to record the tables anyway.
+- Releases before 0.7 generated other tables for some schemas, and a
+  hand-written migration beside the first changes them in a way panschema
+  cannot see, so those directories are refused.
 - This ships in a release before any change to the generated tables
   (`bigint`, unique keys scoped to their holder, policies). After such a
   change the first migration no longer comes out the same, and a consumer

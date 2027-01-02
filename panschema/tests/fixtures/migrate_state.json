@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "last_migration": "V1__depot.sql sha256:<hash>",
+  "enums": [{ "name": "state", "values": ["empty", "full"] }],
+  "tables": [
+    {
+      "name": "bay",
+      "columns": [
+        { "name": "uuid", "sql_type": "uuid", "not_null": true, "default": "gen_random_uuid()" },
+        { "name": "code", "sql_type": "text", "not_null": true }
+      ],
+      "primary_key": ["uuid"],
+      "constraints": [
+        { "name": "bay_record_key", "unique": { "columns": ["code"], "nulls_not_distinct": false } }
+      ],
+      "foreign_keys": []
+    },
+    {
+      "name": "crate",
+      "columns": [
+        { "name": "id", "sql_type": "text", "not_null": true },
+        { "name": "bay_uuid", "sql_type": "uuid", "not_null": false },
+        { "name": "label", "sql_type": "text", "not_null": true },
+        { "name": "marks", "sql_type": "text[]", "not_null": false },
+        { "name": "state", "sql_type": "\"state\"", "not_null": true },
+        { "name": "weight", "sql_type": "integer", "not_null": false, "checks": ["\"weight\" >= 1"] }
+      ],
+      "primary_key": ["id"],
+      "constraints": [
+        {
+          "name": "crate_spot_key",
+          "unique": { "columns": ["label", "bay_uuid"], "nulls_not_distinct": false }
+        },
+        {
+          "name": "crate_rule0_check",
+          "check": "NOT (\"state\" = 'full') OR (\"weight\" IS NOT NULL)"
+        }
+      ],
+      "foreign_keys": [
+        { "name": "crate_bay_fkey", "column": "bay_uuid", "to_table": "bay", "to_column": "uuid" }
+      ]
+    },
+    {
+      "name": "bay_crates",
+      "columns": [
+        { "name": "bay_uuid", "sql_type": "uuid", "not_null": true },
+        { "name": "crates_id", "sql_type": "text", "not_null": true }
+      ],
+      "primary_key": ["bay_uuid", "crates_id"],
+      "constraints": [],
+      "foreign_keys": [
+        { "name": "bay_crates_bay_uuid_fkey", "column": "bay_uuid", "to_table": "bay", "to_column": "uuid" },
+        { "name": "bay_crates_crates_id_fkey", "column": "crates_id", "to_table": "crate", "to_column": "id" }
+      ]
+    }
+  ]
+}

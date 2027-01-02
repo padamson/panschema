@@ -298,6 +298,10 @@ enum Commands {
     /// schema whose `[generate.<name>]` block declares a `migrations`
     /// directory.
     ///
+    /// Beside the migration goes `panschema-state.json`, the record of the
+    /// tables it makes. Commit both. A directory whose first migration has
+    /// no such file gains one, and the migration is left alone.
+    ///
     /// A generated migration is a draft to review, not an authoritative
     /// artifact. Read it before you apply it.
     Migrate {
@@ -1287,37 +1291,15 @@ fn resolve_source(
     resolve_dep(name, dep, manifest_dir, &CodeloadGithubSource).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
-/// The version every first migration carries. A runner rejects a migration
-/// whose version is at or below the highest already applied, so emission is
-/// append-only from here and never renumbers what came before.
-const FIRST_MIGRATION_VERSION: u32 = 1;
-
-/// The filename a versioned runner discovers: `V<version>__<name>.sql`.
-///
-/// The name half must be word characters only — a runner's discovery
-/// pattern is `^([U|V])(\d+(?:\.\d+)?)__(\w+)`, and a file it cannot parse
-/// is skipped in silence rather than reported. Snake-casing the schema name
-/// keeps it inside that set.
-fn migration_filename(schema_name: &str, version: u32) -> String {
-    format!(
-        "V{version}__{}.sql",
-        panschema::casing::snake_case(schema_name)
-    )
-}
-
-/// Write `schema`'s DDL into `migrations_dir` as the first migration.
-///
-/// Three outcomes, and the distinction between the last two is the point:
-/// an empty directory gets the migration; a directory already holding
-/// exactly this migration is a no-op, so re-running is safe; a directory
-/// holding anything else is refused, because emitting an incremental
-/// migration against existing history is a later slice and guessing here
-/// would produce a file a runner might apply.
+/// Write `schema`'s first migration into `migrations_dir` and say what was
+/// written.
 fn emit_initial_migration(
     schema_path: &Path,
     migrations_dir: &Path,
     deps: &std::collections::BTreeMap<String, PathBuf>,
 ) -> anyhow::Result<()> {
+    use panschema::migrations::{Written, write_first_migration};
+
     let registry = FormatRegistry::with_defaults();
     let schema = panschema::load::load_schema_with_deps(schema_path, &registry, deps)
         .map_err(|e| anyhow::anyhow!("{}", e))?;
@@ -1327,51 +1309,22 @@ fn emit_initial_migration(
     // `generate` renders — rather than emitting a thinner script in silence.
     print_projection_gaps(&registry, &schema, "postgres");
 
-    let filename = migration_filename(&schema.name, FIRST_MIGRATION_VERSION);
-    let body = panschema::postgres_writer::render_migration_body(&schema);
-    let target = migrations_dir.join(&filename);
-
-    let existing = existing_migrations(migrations_dir)?;
-    match existing.as_slice() {
-        [] => {}
-        [only] if only == &filename && std::fs::read_to_string(&target)? == body => {
-            println!(
-                "{} already records this schema; nothing to write.",
-                target.display()
-            );
-            return Ok(());
+    match write_first_migration(&schema, migrations_dir)? {
+        Written::MigrationAndState { migration, state } => {
+            println!("Wrote {}", migration.display());
+            println!("Wrote {}", state.display());
         }
-        _ => {
-            anyhow::bail!(
-                "{} is not empty: it already contains {}. \
-                 panschema only writes the first migration into an empty directory; \
-                 emitting an incremental migration against existing history is not \
-                 supported yet.",
-                migrations_dir.display(),
-                existing.join(", ")
-            );
-        }
+        Written::State { migration, state } => println!(
+            "Wrote {}, recording the tables that {} makes",
+            state.display(),
+            migration.display()
+        ),
+        Written::Nothing { migration } => println!(
+            "{} already records this schema; nothing to write.",
+            migration.display()
+        ),
     }
-
-    std::fs::create_dir_all(migrations_dir)?;
-    std::fs::write(&target, &body)?;
-    println!("Wrote {}", target.display());
     Ok(())
-}
-
-/// Migration filenames already in `dir`, sorted. A missing directory reads
-/// as empty — that is the ordinary first run, not an error.
-fn existing_migrations(dir: &Path) -> anyhow::Result<Vec<String>> {
-    if !dir.exists() {
-        return Ok(Vec::new());
-    }
-    let mut names: Vec<String> = std::fs::read_dir(dir)?
-        .filter_map(|entry| entry.ok())
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name.ends_with(".sql"))
-        .collect();
-    names.sort();
-    Ok(names)
 }
 
 /// `panschema migrate` (no --schema): emit for each manifested schema that

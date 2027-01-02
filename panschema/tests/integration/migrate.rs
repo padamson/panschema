@@ -4,6 +4,7 @@
 //! The behaviour under test is file identity, determinism, and refusal.
 //! The SQL body itself is the Postgres writer's, covered by its own suite.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -25,12 +26,28 @@ fn migrate(dir: &Path, args: &[&str]) -> std::process::Output {
         .expect("failed to execute panschema migrate")
 }
 
-/// The only entry in `dir`, as (filename, contents). Panics unless there
+/// What `migrate` keeps beside the migrations: the tables they make.
+const STATE_FILE: &str = "panschema-state.json";
+
+/// Every file in `dir` by name, so a test can say what a run left behind.
+fn files(dir: &Path) -> BTreeMap<String, String> {
+    fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("read migrations dir {}: {e}", dir.display()))
+        .map(|entry| {
+            let path = entry.expect("dir entry").path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            (name, fs::read_to_string(&path).expect("read file"))
+        })
+        .collect()
+}
+
+/// The only migration in `dir`, as (filename, contents). Panics unless there
 /// is exactly one, so a stray second migration fails loudly.
 fn sole_migration(dir: &Path) -> (String, String) {
     let mut entries: Vec<_> = fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("read migrations dir {}: {e}", dir.display()))
         .map(|e| e.expect("dir entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "sql"))
         .collect();
     entries.sort();
     assert_eq!(
@@ -86,6 +103,93 @@ fn migrate_writes_the_first_versioned_migration_and_reports_its_path() {
         stdout.contains("V1__sample_schema.sql"),
         "migrate should report the path it wrote; stdout was:\n{stdout}"
     );
+
+    assert!(
+        stdout.contains(STATE_FILE),
+        "migrate should report the state file it wrote; stdout was:\n{stdout}"
+    );
+    let state: serde_json::Value =
+        serde_json::from_str(&files(&migrations)[STATE_FILE]).expect("the state file is JSON");
+    let tables: Vec<_> = state["tables"]
+        .as_array()
+        .expect("the state file lists the tables")
+        .iter()
+        .map(|table| table["name"].as_str().expect("a table has a name"))
+        .collect();
+    assert_eq!(
+        tables,
+        ["organization", "person", "organization_members"],
+        "the state file records every table the migration creates"
+    );
+}
+
+/// A directory written before the state file existed gains one, and its
+/// migration, which a runner may have applied, keeps its bytes.
+#[test]
+fn a_first_migration_with_no_state_file_gains_one() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let pkg = write_sample_pkg(tmp.path(), "sample-pkg");
+    let migrations = tmp.path().join("migrations");
+    let schema = pkg.join("sample_schema.yaml");
+    let args = [
+        "--schema",
+        schema.to_str().unwrap(),
+        "--migrations",
+        migrations.to_str().unwrap(),
+    ];
+    assert!(migrate(tmp.path(), &args).status.success(), "first run");
+    let complete = files(&migrations);
+    fs::remove_file(migrations.join(STATE_FILE)).expect("remove the state file");
+
+    let out = migrate(tmp.path(), &args);
+    assert!(
+        out.status.success(),
+        "migrate failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(STATE_FILE),
+        "migrate should report the state file it wrote; stdout was:\n{stdout}"
+    );
+    assert_eq!(
+        files(&migrations),
+        complete,
+        "the run restores the state file and leaves the migration alone"
+    );
+}
+
+/// With no state file and a schema that no longer makes the migration, what
+/// the database holds is unknown, so the command stops and says what can
+/// still record it.
+#[test]
+fn a_first_migration_the_schema_no_longer_makes_is_refused() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let pkg = write_sample_pkg(tmp.path(), "sample-pkg");
+    let migrations = tmp.path().join("migrations");
+    fs::create_dir_all(&migrations).expect("mkdir migrations");
+    fs::write(
+        migrations.join("V1__sample_schema.sql"),
+        "CREATE TABLE legacy ();\n",
+    )
+    .expect("write existing migration");
+    let before = files(&migrations);
+
+    let out = migrate(
+        tmp.path(),
+        &[
+            "--schema",
+            pkg.join("sample_schema.yaml").to_str().unwrap(),
+            "--migrations",
+            migrations.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(out.status.code(), COULD_NOT_RUN);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for said in ["V1__sample_schema.sql", "panschema 0.8.0"] {
+        assert!(stderr.contains(said), "expected `{said}` in:\n{stderr}");
+    }
+    assert_eq!(files(&migrations), before, "a refusal writes nothing");
 }
 
 /// The emitted name is one the runner's discovery regex actually matches.
@@ -123,7 +227,7 @@ fn the_migration_filename_is_one_a_versioned_runner_discovers() {
 /// tool-version banner in the body would change the checksum on upgrade and
 /// abort the whole run.
 #[test]
-fn the_emitted_sql_is_byte_identical_across_runs() {
+fn the_emitted_files_are_byte_identical_across_runs() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let pkg = write_sample_pkg(tmp.path(), "sample-pkg");
     let schema = pkg.join("sample_schema.yaml");
@@ -141,20 +245,21 @@ fn the_emitted_sql_is_byte_identical_across_runs() {
             ],
         );
         assert!(out.status.success(), "migrate {run} run failed");
-        bodies.push(sole_migration(&migrations));
+        bodies.push(files(&migrations));
     }
 
     assert_eq!(
         bodies[0], bodies[1],
-        "two runs from the same schema produced different migrations"
+        "two runs from the same schema produced different files"
     );
 
-    let body = &bodies[0].1;
-    assert!(
-        !body.contains(env!("CARGO_PKG_VERSION")),
-        "migration carries panschema's version, so every upgrade rewrites the \
-         checksum; got:\n{body}"
-    );
+    for (name, text) in &bodies[0] {
+        assert!(
+            !text.contains(env!("CARGO_PKG_VERSION")),
+            "{name} carries panschema's version, so an upgrade changes it; got:\n{text}"
+        );
+    }
+    let body = &bodies[0]["V1__sample_schema.sql"];
     assert!(
         !body.contains("@generated by panschema v"),
         "migration carries the generated-by version banner; got:\n{body}"
@@ -179,7 +284,7 @@ fn rerunning_against_an_unchanged_schema_writes_nothing_and_says_so() {
 
     let first = migrate(tmp.path(), &args);
     assert!(first.status.success(), "first migrate failed");
-    let before = sole_migration(&migrations);
+    let before = files(&migrations);
 
     let second = migrate(tmp.path(), &args);
     assert!(
@@ -188,11 +293,8 @@ fn rerunning_against_an_unchanged_schema_writes_nothing_and_says_so() {
         String::from_utf8_lossy(&second.stderr)
     );
 
-    let after = sole_migration(&migrations);
-    assert_eq!(
-        before, after,
-        "re-run rewrote or duplicated the existing migration"
-    );
+    let after = files(&migrations);
+    assert_eq!(before, after, "re-run rewrote or added a file");
 
     let stdout = String::from_utf8_lossy(&second.stdout);
     assert!(

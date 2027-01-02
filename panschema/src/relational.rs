@@ -6,9 +6,12 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::linkml::{ClassDefinition, SchemaDefinition, SlotDefinition};
 
 /// Every enum type and table a schema's records are stored in.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Tables {
     /// The enum types the tables' columns use, in name order.
     pub(crate) enums: Vec<EnumType>,
@@ -17,11 +20,13 @@ pub(crate) struct Tables {
     pub(crate) tables: Vec<Table>,
 }
 
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct EnumType {
     pub(crate) name: String,
     pub(crate) values: Vec<String>,
 }
 
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Table {
     pub(crate) name: String,
     /// A class's table has its key column first.
@@ -34,14 +39,17 @@ pub(crate) struct Table {
     pub(crate) foreign_keys: Vec<ForeignKey>,
 }
 
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Column {
     pub(crate) name: String,
     /// The type as SQL spells it, an enum's name quoted.
     pub(crate) sql_type: String,
     pub(crate) not_null: bool,
     /// The SQL expression a row takes when it gives no value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) default: Option<String>,
     /// SQL expressions each value must satisfy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) checks: Vec<String>,
 }
 
@@ -58,11 +66,15 @@ impl Column {
 }
 
 /// A named constraint over a table's columns.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Constraint {
     pub(crate) name: String,
+    #[serde(flatten)]
     pub(crate) rule: ConstraintRule,
 }
 
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum ConstraintRule {
     Unique {
         columns: Vec<String>,
@@ -73,6 +85,7 @@ pub(crate) enum ConstraintRule {
     Check(String),
 }
 
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ForeignKey {
     pub(crate) name: String,
     pub(crate) column: String,

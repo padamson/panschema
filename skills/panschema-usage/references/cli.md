@@ -20,7 +20,7 @@ Rust's default, and is a bug in panschema.
 |---|---|
 | `generate` | Render a schema to an output format. With no `--schema`, discovers `panschema.toml` and generates every manifested schema |
 | `verify` | With `--schema`/`--data`: check a LinkML **instance-data** file against a schema, listing every violation and exiting 1 if there are any. With **no flags**: read `panschema.toml` and check everything it declares — conformance, cross-graph resolution, stated absences — writing nothing; findings warn, `--strict` fails on them. With `--entry <name>`/`--data`: the same checks for that one manifest entry, reading the named files (relative to the working directory) in place of its datasets, against its `resolve_against` siblings as declared — so a fixture that must fail sits beside one that must pass, each run holding only its own findings: the schema's own diagnostics print without failing it (bare `verify --strict` refuses those), and with no `resolve_against` sibling the claims a file states are findings, not a pass. Pass `--strict`, or findings only warn. *Not* schema-vs-metaschema verification |
-| `migrate` | Write the schema's Postgres DDL as a versioned migration file. Writes files only — it never connects to a database |
+| `migrate` | Write the schema's Postgres DDL as a versioned migration file, and the tables it makes as `panschema-state.json` beside it. Writes files only — it never connects to a database |
 | `publish` | Build versioned HTML docs per git ref, per `[publishing]` in `panschema-publish.toml` |
 | `serve` | Hot-reload dev server for HTML output |
 | `init` | Scaffold a `panschema-publish.toml` |
@@ -183,10 +183,29 @@ family), and three of that runner's rules shape what the command will do.
   output. That is a real ceiling on zero-downtime index builds, not
   something to work around.
 
-Two behaviors follow from all that. Re-running against an unchanged schema
-is a no-op that says the migration already exists. Running against a
-directory that already holds migrations panschema did not just write is
-refused rather than guessed at — incremental migration is a later slice.
+Re-running against an unchanged schema is a no-op that says the migration
+already exists. A schema whose tables have changed since, or a directory
+holding any other migration, is refused (exit 2) with nothing written:
+incremental migration is not supported yet.
+
+**Commit `panschema-state.json` with the migration, and do not edit it.** It
+records the tables the migration makes and the migration's hash, and a later
+panschema will work out the next migration from it. Two branches that each
+add a migration conflict in this file when merged, on purpose.
+
+A directory that 0.7 wrote has no such file: run `migrate` once with 0.8.0,
+before changing the schema, to add it. That leaves the migration alone. It is
+refused when the schema no longer makes the migration byte for byte, so a
+migration that an earlier release wrote, that was edited by hand, or that has
+another beside it may not be recordable. If the refusal says that panschema
+used to ignore `required: false` or `multivalued: false`, take those
+statements out of `slot_usage`, run `migrate`, and put them back.
+
+Keep the migration's line endings as written, with `*.sql text eol=lf` in
+`.gitattributes`: a checkout that turns them into CRLF changes the hash for
+the runner and for `migrate` alike. While no database has the migration, a
+changed schema needs no second one: delete both files and run `migrate`
+again.
 
 A generated migration is a draft to review, not an authoritative artifact.
 Read it before applying it. And avoid the runner's "ignore divergence"

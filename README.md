@@ -530,9 +530,10 @@ Coverage today is concrete classes with scalar/enum/single-valued-class-referenc
 ```bash
 panschema migrate --schema schema.yaml --migrations db/migrations/
 # writes db/migrations/V1__my_schema.sql
+# and db/migrations/panschema-state.json
 ```
 
-The file lands in the layout a checksumming versioned runner (`refinery` and its family) discovers, and the SQL is byte-identical across runs and machines — no timestamp, no tool version — because such a runner hashes the raw text and aborts a deploy when the hash changes. Re-running against an unchanged schema is a no-op, and a directory that already holds other migrations is refused rather than guessed at. panschema writes migration files and never connects to a database; applying them is the runner's job, and the generated SQL is a draft to review, not an authoritative artifact.
+The file lands in the layout a checksumming versioned runner (`refinery` and its family) discovers, and the SQL is byte-identical across runs and machines — no timestamp, no tool version — because such a runner hashes the raw text and aborts a deploy when the hash changes. `panschema-state.json` records the tables the migration makes, so that a later panschema can work out the next one; commit it with the migration, and run `migrate` once on a directory that 0.7 wrote to add it. Re-running against an unchanged schema is a no-op, and a directory that already holds other migrations is refused rather than guessed at. panschema writes migration files and never connects to a database; applying them is the runner's job, and the generated SQL is a draft to review, not an authoritative artifact.
 
 Today `migrate` emits the *initial* migration. Incremental migrations, and a `diff` command that reports a schema delta with a compatibility verdict, are specced in [docs/features/39-schema-diff-and-migration-generation.md](docs/features/39-schema-diff-and-migration-generation.md). Until those land, a tool that introspects your live database covers the incremental case:
 

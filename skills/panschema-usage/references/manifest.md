@@ -81,7 +81,7 @@ are manifest-relative.
 | `instance-graph-json` | A-box graph wire format — **hyphen** |
 | `linkml_schema` | The entry's schema as **one LinkML YAML file**, its local and cross-package imports merged, that loads standalone. The root's definitions and prefix bindings win; an imported element without a URI is written with the IRI its own file gives it; `linkml:` imports stay imports. Constructs the IR does not model (`comments`, `subsets`) survive. Every file merged must be LinkML YAML, and two imports defining one name differently are refused |
 | `linkml_data` | Each dataset the entry ships (its `instances` paths and named `datasets`), as a **byte copy** of the file its package publishes, so a consumer's fixtures change only when the producer's data does. Every file must be a dataset some package declares. A path holding several datasets must contain `{dataset}` (`linkml_data = "fixtures/{dataset}.yaml"`), and is refused otherwise, naming them |
-| `migrations` | **A directory** of versioned migration files. Written by `panschema migrate`, *not* by `generate` |
+| `migrations` | **A directory** of versioned migration files and `panschema-state.json`, which records their tables. Written by `panschema migrate`, *not* by `generate` |
 
 Note the naming is not uniform: `json_schema` and `html_graph_aspect` use
 underscores, `graph-json` and `instance-graph-json` use hyphens. With

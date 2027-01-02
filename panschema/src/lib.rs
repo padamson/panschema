@@ -23,6 +23,9 @@ pub mod manifest;
 /// Backs the `mdbook-panschema` binary; not part of the conversion API.
 #[doc(hidden)]
 pub mod mdbook;
+/// Backs the `migrate` command; not part of the conversion API.
+#[doc(hidden)]
+pub mod migrations;
 pub mod openapi_operations;
 pub mod openapi_writer;
 pub mod owl_model;
