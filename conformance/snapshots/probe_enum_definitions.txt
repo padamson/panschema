@@ -1,0 +1,35 @@
+== a slot of each shape
+Parcel: an object
+  beside: {"anyOf": [{"$ref": "#/$defs/Status"}, {"type": "integer"}, {"type": "null"}]}
+  branch: {"anyOf": [{"$ref": "#/$defs/Status"}, {"type": "integer"}, {"type": "null"}]}
+  listed: {"items": {"$ref": "#/$defs/Status"}, "type": ["array", "null"]}
+  optional: {"anyOf": [{"$ref": "#/$defs/Status"}, {"type": "null"}]}
+  patterned: {"anyOf": [{"$ref": "#/$defs/Status"}, {"type": "null"}], "pattern": "^o"}
+  required: {"$ref": "#/$defs/Status"}
+Status: {"description": "How far along it is.", "enum": ["open", "sealed"], "title": "Status", "type": "string"}
+== names
+MyStatus: {"description": "", "enum": ["open", "sealed"], "title": "MyStatus", "type": "string"}
+Parcel: an object
+  comma: {"$ref": "#/$defs/RodLong"}
+  hyphen: {"$ref": "#/$defs/Rod-bar"}
+  lower: {"$ref": "#/$defs/Status"}
+  spaced: {"$ref": "#/$defs/ShipStatus"}
+  underscored: {"$ref": "#/$defs/MyStatus"}
+Rod-bar: {"description": "", "enum": ["open", "sealed"], "title": "Rod-bar", "type": "string"}
+RodLong: {"description": "", "enum": ["open", "sealed"], "title": "RodLong", "type": "string"}
+ShipStatus: {"description": "", "enum": ["open", "sealed"], "title": "ShipStatus", "type": "string"}
+Status: {"description": "", "enum": ["open", "sealed"], "title": "Status", "type": "string"}
+== no slot uses it
+Parcel: {"additionalProperties": false, "description": "", "title": "Parcel", "type": "object"}
+Unused: {"description": "", "enum": ["open", "sealed"], "title": "Unused", "type": "string"}
+== no permissible values
+Empty: {"description": "Filled elsewhere.", "title": "Empty", "type": "string"}
+Parcel: an object
+  held: {"$ref": "#/$defs/Empty"}
+== two enums of one name
+Parcel: an object
+  held: {"$ref": "#/$defs/ShipStatus"}
+ShipStatus: {"description": "", "enum": ["lost"], "title": "ShipStatus", "type": "string"}
+== a class of the same name
+Parcel: an object
+  held: {"$ref": "#/$defs/Parcel"}

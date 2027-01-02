@@ -210,8 +210,8 @@ from a document nobody wrote by hand.
   and absent from the request's.
 - [x] An unknown `server_assigned` value, or one on a slot whose range does
   not fit it, is refused with a message naming the slot.
-- [x] An enum-ranged slot has `type: string` beside its `enum`, in the
-  OpenAPI and JSON Schema outputs both.
+- [x] An enum has `type: string` beside its `enum`, in the OpenAPI and JSON
+  Schema outputs both.
 - [x] A schema class with the same name as a component the output adds
   (`ShipmentInput`, say) is refused before any output is written, with a
   message naming the class.

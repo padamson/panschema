@@ -159,8 +159,12 @@ pub struct OntologyEnum {
     pub label: Option<String>,
     /// The enum description (rdfs:comment)
     pub comment: Option<String>,
-    /// The `owl:oneOf` members, in list order
+    /// The `owl:oneOf` members that are individuals, in list order
     pub values: Vec<OntologyEnumValue>,
+    /// The text of the `owl:oneOf` members that are literals, in list order
+    pub literals: Vec<String>,
+    /// How many `owl:oneOf` members are neither, and so are not read
+    pub unread: usize,
 }
 
 /// A datatype the ontology defines: equal to an XSD datatype, or to one

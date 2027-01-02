@@ -31,6 +31,11 @@ enums:
         text: virtual
         description: Exists only conceptually.
 
+  # No permissible values -> `pub type OpenTag = String`.
+  OpenTag:
+    name: OpenTag
+    description: Any tag at all.
+
   # Enum NAME is itself a Rust keyword (`type`) -> renders as
   # `pub enum r#type`, referenced as `r#type` at every field site.
   type:
@@ -176,6 +181,26 @@ classes:
       wasGeneratedBy:
         name: wasGeneratedBy
         range: QuestionFormation
+
+  # ---------------------------------------------------------------
+  # An enum that lists no values, in each place a field can name it.
+  # ---------------------------------------------------------------
+  Tagged:
+    name: Tagged
+    attributes:
+      tag:
+        name: tag
+        range: OpenTag
+        ifabsent: OpenTag(any at all)
+      others:
+        name: others
+        range: OpenTag
+        multivalued: true
+      either:
+        name: either
+        any_of:
+          - range: integer
+          - range: OpenTag
 
   # ---------------------------------------------------------------
   # A class named as a prelude trait is: a written `impl` beside it must

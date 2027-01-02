@@ -1452,9 +1452,11 @@ fn slot_condition_failure(
 }
 
 /// Whether `scalar`'s string form is one of the enum's permissible values —
-/// matched against either the value key or its `text`.
+/// matched against either the value key or its `text`; an open
+/// enum permits any.
 fn enum_permits(enum_def: &EnumDefinition, scalar: &ScalarValue) -> bool {
-    crate::rules::permitted_value_key(enum_def, &scalar_to_display(scalar)).is_some()
+    enum_def.is_open()
+        || crate::rules::permitted_value_key(enum_def, &scalar_to_display(scalar)).is_some()
 }
 
 use crate::primitives::kind_matches;
@@ -3763,6 +3765,39 @@ classes:
             "got: {}",
             v[0].detail()
         );
+    }
+
+    /// As LinkML's validator has it: the schema `gen-json-schema` writes for
+    /// such an enum is a string (`conformance/probe_enum_definitions.py`).
+    #[test]
+    fn an_enum_that_lists_no_values_takes_any_string_and_nothing_else() {
+        let schema: SchemaDefinition = serde_norway::from_str(
+            "\
+name: s
+enums:
+  Open: {}
+classes:
+  Parcel:
+    tree_root: true
+    attributes:
+      held: {range: Open}
+      either: {any_of: [{range: Open}, {range: integer}]}
+",
+        )
+        .expect("parse schema");
+        let conforms = |yaml: &str| {
+            let set = InstanceSet::from_linkml_data(&schema, &data(yaml));
+            validate_instances(&schema, &set).is_empty()
+        };
+
+        for (record, expected) in [
+            ("held: anything", true),
+            ("held: 3", false),
+            ("either: anything", true),
+            ("either: true", false),
+        ] {
+            assert_eq!(conforms(record), expected, "`{record}`");
+        }
     }
 
     #[test]

@@ -472,13 +472,6 @@ impl OwlReader {
     ) {
         let one_of = owl.get("oneOf").expect("owl:oneOf is a valid IRI");
 
-        let list_members = |head: SimpleTerm<'_>| -> Vec<String> {
-            list_items(graph, head)
-                .into_iter()
-                .map_while(|item| item.iri().map(|i| i.to_string()))
-                .collect()
-        };
-
         let mut enums = Vec::new();
         let mut enum_value_iris: std::collections::BTreeSet<String> =
             std::collections::BTreeSet::new();
@@ -498,7 +491,16 @@ impl OwlReader {
                 kept_classes.push(class);
                 continue;
             };
-            let value_iris = list_members(head);
+            let (mut value_iris, mut literals, mut unread) = (Vec::new(), Vec::new(), 0);
+            for item in list_items(graph, head) {
+                if let Some(iri) = item.iri() {
+                    value_iris.push(iri.to_string());
+                } else if let Some(text) = item.lexical_form() {
+                    literals.push(text.to_string());
+                } else {
+                    unread += 1;
+                }
+            }
             let values = value_iris
                 .iter()
                 .map(|iri| {
@@ -520,6 +522,8 @@ impl OwlReader {
                 label: class.label,
                 comment: class.comment,
                 values,
+                literals,
+                unread,
             });
         }
 
@@ -888,6 +892,29 @@ impl OwlReader {
                         meaning,
                     },
                 );
+            }
+            for text in &owl_enum.literals {
+                enum_def
+                    .permissible_values
+                    .entry(text.clone())
+                    .or_insert_with(|| crate::linkml::PermissibleValue {
+                        text: text.clone(),
+                        description: None,
+                        meaning: None,
+                    });
+            }
+            if enum_def.is_open() {
+                warnings.push(format!(
+                    "no member of the `owl:oneOf` of <{}> is read, so its enum lists no \
+                     values and takes any string",
+                    owl_enum.iri
+                ));
+            } else if owl_enum.unread > 0 {
+                warnings.push(format!(
+                    "{} of the `owl:oneOf` members of <{}> are not read as enum values: \
+                     each is a blank node, not an IRI or a literal",
+                    owl_enum.unread, owl_enum.iri
+                ));
             }
             schema.enums.insert(owl_enum.id.clone(), enum_def);
         }
@@ -1812,6 +1839,50 @@ ex:cell2 rdf:first <https://example.org/s#Color/blue> ; rdf:rest ex:cell1 .
             vec!["blue", "red"],
             "each member is read once and the cycle ends the walk"
         );
+    }
+
+    /// An enum that lists no values takes any string in LinkML, which an
+    /// `owl:oneOf` never means, so a member that is not read is reported.
+    #[test]
+    fn a_one_of_member_is_a_value_when_it_is_a_literal_and_reported_when_it_is_unread() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("schema.ttl");
+        std::fs::write(
+            &path,
+            r#"@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix ex: <https://example.org/s#> .
+
+<https://example.org/s> a owl:Ontology .
+
+ex:Text a owl:Class ; owl:oneOf ( "open" "sealed" ) .
+ex:Mixed a owl:Class ; owl:oneOf ( [] <https://example.org/s#Mixed/kept> "last" ) .
+ex:Nothing a owl:Class ; owl:oneOf () .
+ex:Unnamed a owl:Class ; owl:oneOf ( [] ) .
+"#,
+        )
+        .expect("write ttl");
+
+        let (schema, warnings) = OwlReader::new().read_with_warnings(&path).expect("read");
+
+        let values = |name: &str| -> Vec<&str> {
+            let values = &schema.enums[name].permissible_values;
+            values.keys().map(String::as_str).collect()
+        };
+        assert_eq!(values("Text"), ["open", "sealed"]);
+        assert_eq!(values("Mixed"), ["kept", "last"]);
+        let about = |name: &str| -> Vec<&String> {
+            warnings
+                .iter()
+                .filter(|w| w.contains(&format!("#{name}>")))
+                .collect()
+        };
+        assert!(about("Text").is_empty(), "{warnings:?}");
+        for name in ["Mixed", "Nothing", "Unnamed"] {
+            assert_eq!(about(name).len(), 1, "`{name}`: {warnings:?}");
+        }
+        for name in ["Nothing", "Unnamed"] {
+            assert!(about(name)[0].contains("any string"), "{warnings:?}");
+        }
     }
 
     /// The enum's value individuals belong to the enum; they must not also

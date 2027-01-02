@@ -3759,6 +3759,9 @@ fn read_claimed(
         return Ok(ClaimedValue::Text(value.to_string()));
     };
     if let Some(enum_def) = sibling.enums.get(range) {
+        if enum_def.is_open() {
+            return Ok(ClaimedValue::Text(value.to_string()));
+        }
         return crate::rules::permitted_value_key(enum_def, value)
             .map(|key| ClaimedValue::Member {
                 enumeration: range.to_string(),
@@ -8955,8 +8958,8 @@ classes:
             "id: https://example.org/wine\nname: wine\nprefixes:\n  wine: https://example.org/wine/\n  vin: \
              https://example.org/vin/\ndefault_prefix: wine\nclasses:\n  Cellar:\n    tree_root: true\n    slots: [id, wines, \
              regions]\n  Wine:\n    slots: [id, color, confidence, vintage, grapes, region, verdict, \
-             blend, homepage, organic, contact, serial]\n  Region:\n    slots: [id]\nenums:\n  Color:\n    permissible_values:\n      \
-             red: {}\n      white: {}\n      rose: {text: blush}\nslots:\n  id: {identifier: true}\n  wines: {range: Wine, \
+             blend, homepage, organic, contact, serial, grade]\n  Region:\n    slots: [id]\nenums:\n  Color:\n    permissible_values:\n      \
+             red: {}\n      white: {}\n      rose: {text: blush}\n  Grade: {}\nslots:\n  grade: {range: Grade}\n  id: {identifier: true}\n  wines: {range: Wine, \
              multivalued: true, inlined_as_list: true}\n  regions: {range: Region, multivalued: true, \
              inlined_as_list: true}\n  color: {range: Color}\n  confidence: {range: float}\n  \
              vintage: {range: integer}\n  grapes: {range: string, multivalued: true}\n  region: \
@@ -8967,7 +8970,7 @@ classes:
             "id: cellar\nregions:\n  - {id: medoc}\nwines:\n  - {id: bordeaux, color: red, \
              confidence: 0.9, vintage: 2018, grapes: [merlot, cabernet], region: medoc, homepage: \
              'wine:site', organic: true, contact: 'mailto:a@example.org', serial: \
-             9007199254740993}\n  - {id: plain, color: white, confidence: 1, contact: front-desk}\n  - {id: pinkie, color: \
+             9007199254740993, grade: fine}\n  - {id: plain, color: white, confidence: 1, contact: front-desk}\n  - {id: pinkie, color: \
              blush}\n",
         )
         .expect("yaml");
@@ -9071,6 +9074,7 @@ classes:
             "{record: wine:bordeaux, slot: serial, value: '9007199254740993'}",
             "{record: wine:plain, slot: confidence, value: '1.0'}",
             "{record: wine:plain, slot: contact, value: front-desk}",
+            "{record: wine:bordeaux, slot: grade, value: fine}",
         ] {
             let holds = check(entry);
             assert_eq!(
@@ -9164,6 +9168,13 @@ classes:
             )),
             [differs(&["merlot", "cabernet"])],
             "a value missing from a multivalued slot lists every value the record carries"
+        );
+        assert_eq!(
+            kinds(&failure(
+                "{record: wine:bordeaux, slot: grade, value: coarse}"
+            )),
+            [differs(&["fine"])],
+            "an enum that lists no values is read as text"
         );
         let unset = failure("{record: wine:plain, slot: verdict, value: good}");
         assert_eq!(

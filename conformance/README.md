@@ -444,6 +444,43 @@ that take one name, and in the OpenAPI output a class whose name no component
 can have, are panschema's own rules.
 
 ```bash
+uv run --project conformance conformance/probe_enum_definitions.py
+```
+
+The enum-definitions probe runs `gen-json-schema` over a class with a slot of
+each shape that can range on an enum, then over enums with names of several
+spellings, one that no slot uses, one with no permissible values, and ones
+that share a name with another enum or a class. It prints the definition each
+enum gets and the property each slot gets.
+
+LinkML defines every enum once, used or not, under the name it would give a
+class, and every slot refers to it with a `$ref`. The definition has
+`type: string` beside the `enum`, and an enum with no permissible values has
+the type alone, so it takes any string. Where two enums take one name, the
+last is kept, and where an enum and a class do, the class is, with no message
+either way.
+
+It is the evidence behind the enum definitions in panschema's JSON Schema and
+OpenAPI outputs. Refusing two that take one name is panschema's own rule.
+
+```bash
+uv run --project conformance conformance/probe_open_enum.py
+```
+
+The open-enum probe ranges a slot on an enum with no permissible values. It
+runs `linkml-validate` over a string and a number there, and prints what
+`gen-owl` and `gen-pydantic` make of the slot and the enum.
+
+The validator accepts the string and refuses the number. `gen-owl` keeps the
+slot an object property limited to the enum's class, and `gen-pydantic` makes
+the enum a subclass of `str`.
+
+It is the evidence behind what panschema does with such an enum: `verify`
+takes any string, generated Rust makes the enum an alias of `String`, and a
+record's value is an IRI in RDF. That IRI, built as a listed value's is, is
+panschema's own.
+
+```bash
 uv run --project conformance conformance/probe_required_collections.py
 ```
 

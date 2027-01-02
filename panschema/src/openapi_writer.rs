@@ -2,9 +2,9 @@
 //!
 //! Projects the LinkML IR to the **`components/schemas`** of an OpenAPI 3.1
 //! document. OpenAPI 3.1's schema dialect *is* JSON Schema 2020-12, so this
-//! reuses the [`crate::json_schema_writer`]'s per-class object schemas verbatim
-//! and only retargets the inter-class `$ref`s from `#/$defs/<Class>` (the
-//! JSON-Schema location) to `#/components/schemas/<Class>` (the OpenAPI one),
+//! reuses the [`crate::json_schema_writer`]'s class and enum definitions verbatim
+//! and only retargets the `$ref`s between them from `#/$defs/<Name>` (the
+//! JSON-Schema location) to `#/components/schemas/<Name>` (the OpenAPI one),
 //! then wraps them in a minimal `openapi`/`info`/`components` envelope.
 //!
 //! LinkML models the *data model*, not HTTP operations, so a schema alone
@@ -19,7 +19,9 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::io::{IoError, IoResult, Writer};
-use crate::json_schema_writer::{Projection, build_class_defs, check_def_names, id_optional_def};
+use crate::json_schema_writer::{
+    Projection, build_defs, check_def_names, defined, id_optional_def,
+};
 use crate::linkml::SchemaDefinition;
 use crate::linkml_resolve::camelcase;
 use crate::manifest::OperationsConfig;
@@ -110,20 +112,16 @@ impl Writer for OpenApiWriter {
     }
 }
 
-/// Build the OpenAPI 3.1 document: the JSON-Schema class definitions under
+/// Build the OpenAPI 3.1 document: the JSON-Schema definitions under
 /// `components/schemas`, with their `$ref`s retargeted, in an
 /// `openapi`/`info`/`components` envelope. `info.title` is the schema's title
 /// (or name); `info.version` its `version` (or `0.0.0` when unset). Refused
-/// when two classes would share a component, or one's name fits none.
+/// when two classes or enums would share a component, or one's name fits none.
 pub fn build_openapi(schema: &SchemaDefinition) -> IoResult<Value> {
     check_def_names(schema)?;
-    if let Some(class) = schema
-        .classes
-        .keys()
-        .find(|class| !is_component_name(&camelcase(class)))
-    {
+    if let Some(unfit) = defined(schema).find(|d| !is_component_name(&d.def_name())) {
         return Err(IoError::Write(format!(
-            "class `{class}` cannot name an OpenAPI component, which takes only the letters \
+            "{unfit} cannot name an OpenAPI component, which takes only the letters \
              A to Z, digits, `.`, `-`, and `_`; rename it"
         )));
     }
@@ -151,12 +149,12 @@ fn is_component_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
-/// Each class's object as a component, its `$ref`s to other components.
+/// Each class's object and each enum as a component, its `$ref`s to other components.
 pub(crate) fn components(
     schema: &SchemaDefinition,
     projection: Projection,
 ) -> serde_json::Map<String, Value> {
-    let mut components = build_class_defs(schema, projection);
+    let mut components = build_defs(schema, projection);
     components.values_mut().for_each(retarget_refs);
     components
 }
@@ -383,7 +381,7 @@ classes:
     }
 
     #[test]
-    fn a_class_name_no_component_can_have_is_refused_naming_the_class() {
+    fn a_name_no_component_can_have_is_refused_naming_its_class_or_enum() {
         for (name, component) in [
             ("Rod.Bar-2", Some("Rod.Bar-2")),
             ("rod, long", Some("RodLong")),
@@ -392,23 +390,29 @@ classes:
             ("élan", None),
             ("_", None),
         ] {
-            let mut schema = SchemaDefinition::new("s");
-            schema
-                .classes
-                .insert(name.to_string(), crate::linkml::ClassDefinition::new(name));
+            let mut a_class = SchemaDefinition::new("s");
+            let class = crate::linkml::ClassDefinition::new(name);
+            a_class.classes.insert(name.to_string(), class);
+            let mut an_enum = SchemaDefinition::new("s");
+            let named = crate::linkml::EnumDefinition::new(name);
+            an_enum.enums.insert(name.to_string(), named);
 
-            match (build_openapi(&schema), component) {
-                (Ok(doc), Some(component)) => {
-                    assert_eq!(
-                        doc["components"]["schemas"][component]["type"], "object",
-                        "{doc}"
-                    );
+            for (kind, schema, json_type) in
+                [("class", a_class, "object"), ("enum", an_enum, "string")]
+            {
+                match (build_openapi(&schema), component) {
+                    (Ok(doc), Some(component)) => {
+                        assert_eq!(
+                            doc["components"]["schemas"][component]["type"], json_type,
+                            "{doc}"
+                        );
+                    }
+                    (Err(error), None) => {
+                        let error = error.to_string();
+                        assert!(error.contains(&format!("{kind} `{name}`")), "{error}");
+                    }
+                    (result, _) => panic!("{kind} `{name}`: {result:?}"),
                 }
-                (Err(error), None) => {
-                    let error = error.to_string();
-                    assert!(error.contains(&format!("`{name}`")), "{error}");
-                }
-                (result, _) => panic!("`{name}`: {result:?}"),
             }
         }
     }

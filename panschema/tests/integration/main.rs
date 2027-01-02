@@ -3102,7 +3102,7 @@ fn a_schema_warning_is_reported_once_however_many_writers_render_it() {
         "1.0.0",
         "w.yaml",
         "id: https://example.org/w\nname: w\nprefixes:\n  ex: https://example.org/w/\n\
-         default_prefix: ex\nclasses:\n  status: {}\nenums:\n  Status: {}\n",
+         default_prefix: ex\nclasses:\n  Parcel: {class_uri: ex:Status}\nenums:\n  Status: {}\n",
     );
     fs::write(
         tmp.path().join("panschema.toml"),
@@ -8869,7 +8869,11 @@ fn a_document_that_cannot_be_written_stops_the_entry_before_any_output() {
             openapi("Depot") + "[generate.depot.operations.resources.Note]\noperations = []\n",
             "names `Note`",
         ),
-        (one_name.as_str(), json_schema, "`Note` and `note`"),
+        (
+            one_name.as_str(),
+            json_schema,
+            "class `Note` and class `note`",
+        ),
     ] {
         let tmp = depot_consumer(
             schema,

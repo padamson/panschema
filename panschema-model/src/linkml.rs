@@ -1105,6 +1105,12 @@ impl EnumDefinition {
             annotations: Annotations::default(),
         }
     }
+
+    /// Whether it lists no permissible values, and so takes any string, as
+    /// LinkML's validator has it (`conformance/probe_enum_definitions.py`).
+    pub fn is_open(&self) -> bool {
+        self.permissible_values.is_empty()
+    }
 }
 
 /// A permissible value within an enumeration

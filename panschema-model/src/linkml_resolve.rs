@@ -1514,13 +1514,17 @@ fn underscore(name: &str) -> String {
 /// The IRI of an enum's permissible value, matched against either the value
 /// key or its `text`, or `None` when the enum does not permit it. Mirrors the
 /// derivation used when the enum's individuals are emitted, so the A-box and
-/// the T-box name the same thing.
+/// the T-box name the same thing. An enum that lists no values permits any
+/// text, whose IRI is derived the same way.
 pub fn enum_value_iri(
     enum_name: &str,
     enum_def: &EnumDefinition,
     authored: &str,
     schema: &SchemaDefinition,
 ) -> Option<String> {
+    if enum_def.is_open() {
+        return Some(derived_value_iri(enum_name, authored, schema));
+    }
     let key = crate::rules::permitted_value_key(enum_def, authored)?;
     Some(permissible_value_iri(
         enum_name,
@@ -1543,14 +1547,16 @@ pub fn permissible_value_iri(
     pv.meaning
         .as_deref()
         .map(|m| expand_curie_or_verbatim(schema, m))
-        .unwrap_or_else(|| {
-            let enum_iri = enum_iri_string(enum_name, schema);
-            format!(
-                "{enum_iri}{}{}",
-                value_separator(&enum_iri),
-                quote_value(key)
-            )
-        })
+        .unwrap_or_else(|| derived_value_iri(enum_name, key, schema))
+}
+
+fn derived_value_iri(enum_name: &str, value: &str, schema: &SchemaDefinition) -> String {
+    let enum_iri = enum_iri_string(enum_name, schema);
+    format!(
+        "{enum_iri}{}{}",
+        value_separator(&enum_iri),
+        quote_value(value)
+    )
 }
 
 /// The key of the value [`permissible_value_iri`] minted as `value_iri`

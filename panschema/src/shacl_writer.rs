@@ -264,6 +264,69 @@ mod tests {
         );
     }
 
+    /// The terms are the ones a record states: an IRI where the property
+    /// ranges over the enum's class, and text where it holds literals.
+    #[test]
+    fn an_enum_that_lists_no_values_binds_the_kind_of_term_alone() {
+        let schema: SchemaDefinition = serde_norway::from_str(&format!(
+            "\
+name: s
+id: {EX}
+enums:
+  Open: {{}}
+  Shut: {{permissible_values: {{only: {{}}}}}}
+classes:
+  Parcel:
+    attributes:
+      shut: {{range: Shut, slot_uri: '{EX}#shut', pattern: '^o'}}
+      held: {{range: Open, slot_uri: '{EX}#held', pattern: '^o'}}
+      either: {{slot_uri: '{EX}#either', any_of: [{{range: Open}}, {{range: integer}}]}}
+      text: {{slot_uri: '{EX}#text', any_of: [{{range: Shut, pattern: '^o'}}, {{range: integer}}]}}
+"
+        ))
+        .expect("schema");
+
+        let store = render_to_store(&schema);
+
+        for (claim, pattern) in [
+            (
+                "an IRI",
+                format!("?ps sh:path <{EX}#held> ; sh:nodeKind sh:IRI"),
+            ),
+            (
+                "text, in a union with a number",
+                format!(
+                    "?ps sh:path <{EX}#either> ; sh:or/<{RDF_NS}rest>*/<{RDF_NS}first>/sh:datatype \
+                     <http://www.w3.org/2001/XMLSchema#string>"
+                ),
+            ),
+            (
+                "a pattern on text",
+                format!(
+                    "?ps sh:path <{EX}#text> ; sh:or/<{RDF_NS}rest>*/<{RDF_NS}first> ?member . \
+                     ?member sh:in ?values ; sh:pattern '^o'"
+                ),
+            ),
+        ] {
+            assert!(
+                ask(&store, &format!("PREFIX sh: <{SH}> ASK {{ {pattern} }}")),
+                "{claim}"
+            );
+        }
+        for (pattern, why) in [
+            (
+                format!("?ps <{SH}path> <{EX}#held> ; <{SH}in> ?values"),
+                "there is no set to close",
+            ),
+            (
+                format!("?ps <{SH}path> ?path ; <{SH}pattern> ?pattern"),
+                "a pattern would test the IRI, not the value it names",
+            ),
+        ] {
+            assert!(!ask(&store, &format!("ASK {{ {pattern} }}")), "{why}");
+        }
+    }
+
     /// An `sh:in` beside a condition's `sh:hasValue` would leave a
     /// precondition nothing can satisfy, so the rule would never apply.
     #[test]

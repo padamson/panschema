@@ -1498,8 +1498,12 @@ fn enum_value_term(
 ) -> Option<IoResult<Node>> {
     use sophia::api::term::Term;
     if literal {
-        crate::rules::permitted_value_key(enum_def, text)
-            .map(|key| Ok(typed_literal(key, XSD_STRING).into_term()))
+        let permitted = if enum_def.is_open() {
+            Some(text)
+        } else {
+            crate::rules::permitted_value_key(enum_def, text)
+        };
+        permitted.map(|key| Ok(typed_literal(key, XSD_STRING).into_term()))
     } else {
         enum_value_iri(range, enum_def, text, schema).map(|iri| iri_term(&iri))
     }
@@ -1518,6 +1522,9 @@ fn stated_under(
     schema: &SchemaDefinition,
 ) -> Option<IoResult<Node>> {
     if let Some(enum_def) = schema.enums.get(candidate.range) {
+        if enum_def.is_open() && !matches!(scalar, crate::instances::ScalarValue::String(_)) {
+            return None;
+        }
         let authored = crate::instances::scalar_to_display(scalar);
         return enum_value_term(candidate.range, enum_def, &authored, literal, schema);
     }
@@ -1779,6 +1786,8 @@ struct ShaclTerms {
     or_: Iri<String>,
     not_: Iri<String>,
     in_: Iri<String>,
+    node_kind: Iri<String>,
+    iri: Iri<String>,
 }
 
 impl ShaclTerms {
@@ -1802,6 +1811,8 @@ impl ShaclTerms {
             or_: sh("or")?,
             not_: sh("not")?,
             in_: sh("in")?,
+            node_kind: sh("nodeKind")?,
+            iri: sh("IRI")?,
         })
     }
 }
@@ -2154,14 +2165,27 @@ fn emit_constraint_fields(
         if let Some(enum_def) = schema.enums.get(range) {
             // An enum range closes the value set over the terms the A-box
             // states for its values, so an unlisted value fails validation
-            // instead of passing unconstrained.
-            if c.close_enum_range {
+            // instead of passing unconstrained. An enum that lists none
+            // has no set to close, only the kind of term its values are.
+            if c.close_enum_range && enum_def.is_open() {
+                if !literal {
+                    triple(graph, prop_shape, &t.node_kind, &t.iri)?;
+                } else if !typed {
+                    triple(graph, prop_shape, &t.datatype, &make_iri(XSD_STRING)?)?;
+                    typed = true;
+                    text = true;
+                }
+            } else if c.close_enum_range {
                 let values = enum_def
                     .permissible_values
                     .keys()
                     .filter_map(|key| enum_value_term(range, enum_def, key, literal, schema))
                     .collect::<IoResult<Vec<Node>>>()?;
                 emit_rdf_list(graph, prop_shape, &t.in_, values)?;
+            }
+            // `sh:pattern` would test the IRI, not the value it names.
+            if c.close_enum_range && !literal {
+                text = false;
             }
         } else if !above.cited
             && let Some(target) = schema.classes.get(range)
@@ -3458,6 +3482,52 @@ mod tests {
                 "`{authored}` must resolve to the value's individual"
             );
         }
+    }
+
+    /// gen-owl makes the slot an object property whether or not its enum
+    /// lists values (`conformance/probe_open_enum.py`), so a value is an IRI.
+    #[test]
+    fn a_value_of_an_enum_that_lists_none_is_named_under_the_enum() {
+        let mut schema = enum_fixture();
+        let status = schema.enums.get_mut("OrderStatus").expect("the enum");
+        status.permissible_values.clear();
+        let object_of = |authored: &str| {
+            use sophia::api::graph::Graph;
+            use sophia::api::term::Term;
+            use sophia::api::triple::Triple;
+            let data: serde_norway::Value =
+                serde_norway::from_str(&format!("orders:\n  - {{id: o1, status: {authored}}}\n"))
+                    .unwrap();
+            let set = crate::instances::InstanceSet::from_linkml_data(&schema, &data);
+            let graph = build_rdf_graph_with_instances(&schema, Some(&set)).expect("graph");
+            let stated = graph
+                .triples()
+                .filter_map(Result::ok)
+                .find(|t| {
+                    t.s()
+                        .iri()
+                        .is_some_and(|i| i.as_str() == "https://example.org/orders/o1")
+                        && t.p()
+                            .iri()
+                            .is_some_and(|i| i.as_str() == "https://example.org/orders/status")
+                })
+                .expect("the record states it");
+            let object = stated.o();
+            object
+                .iri()
+                .map(|iri| iri.to_string())
+                .ok_or_else(|| object.lexical_form().map(|text| text.to_string()))
+        };
+
+        assert_eq!(
+            object_of("any thing"),
+            Ok("https://example.org/orders/OrderStatus#any%20thing".to_string())
+        );
+        assert_eq!(
+            object_of("3"),
+            Err(Some("3".to_string())),
+            "a number is no value of an enum, so it stays as written"
+        );
     }
 
     const SHELF: &str = "https://example.org/shelf/";

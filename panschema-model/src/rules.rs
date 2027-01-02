@@ -40,7 +40,8 @@ impl RuleParticipants {
 }
 
 /// The permissible-value map key `value` names — matched by key or by
-/// the value's `text`, the same membership `validate` enforces — so
+/// the value's `text`, the same membership `validate` enforces for an enum
+/// that is not [open](EnumDefinition::is_open) — so
 /// what the never-fires diagnostic condemns and the enum card points
 /// at is exactly what conforming data may hold. `None` when the value
 /// names nothing.
@@ -172,7 +173,7 @@ fn collect_enum_constants(
         let Some(enum_def) = schema.enums.get(range) else {
             continue;
         };
-        if enum_def.permissible_values.is_empty() {
+        if enum_def.is_open() {
             continue;
         }
         let mut push = |value: &str, alternative: bool| {

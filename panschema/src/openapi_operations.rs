@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value, json};
 
 use crate::casing::{pascal_case, snake_case};
-use crate::json_schema_writer::{Projection, class_range, id_optional_def};
+use crate::json_schema_writer::{Projection, class_range, defined, id_optional_def};
 use crate::linkml::SchemaDefinition;
 use crate::linkml_resolve::{
     Holding, InliningHolders, camelcase, holding, is_inlined, resolve_effective_slots,
@@ -39,10 +39,10 @@ pub(crate) enum OperationsError {
     )]
     RootAsResource(String),
     #[error(
-        "class `{class}` would be the component `{component}`, which the operations add to the \
-         document; rename the class"
+        "{defined} would be the component `{component}`, which the operations add to the \
+         document; rename it"
     )]
-    ComponentNameTaken { class: String, component: String },
+    ComponentNameTaken { defined: String, component: String },
     #[error(
         "`{first}` and `{second}` would share the URL `{url}`; give their roots different prefixes, or \
          rename a slot or a class"
@@ -260,13 +260,11 @@ pub(crate) fn add_operations(
         let record = component
             .strip_suffix(&id_optional_def(""))
             .unwrap_or(component);
-        let class = schema
-            .classes
-            .keys()
-            .find(|class| camelcase(class) == record)
-            .expect("each of the document's own components describes a class");
+        let taken_by = defined(schema)
+            .find(|defined| defined.def_name() == record)
+            .expect("each of the document's own components describes a class or an enum");
         return Err(OperationsError::ComponentNameTaken {
-            class: class.clone(),
+            defined: taken_by.to_string(),
             component: component.clone(),
         });
     }
@@ -1070,8 +1068,15 @@ mod tests {
             );
         }
         assert_eq!(
-            schemas["Shipment"]["properties"]["state"],
-            json!({ "type": "string", "enum": ["open", "sealed"] })
+            (
+                &schemas["Shipment"]["properties"]["state"],
+                &schemas["ShipmentInput"]["properties"]["state"]
+            ),
+            (
+                &json!({ "$ref": "#/components/schemas/StateEnum" }),
+                &json!({ "$ref": "#/components/schemas/StateEnum" })
+            ),
+            "a request and a record share the enum's one component"
         );
     }
 
@@ -1352,7 +1357,8 @@ mod tests {
         assert_eq!(
             found,
             BTreeSet::from(
-                ["Note", "ParcelInput"].map(|name| format!("#/components/schemas/{name}"))
+                ["Note", "ParcelInput", "StateEnum"]
+                    .map(|name| format!("#/components/schemas/{name}"))
             )
         );
     }
@@ -1431,7 +1437,12 @@ mod tests {
             (
                 holding(ITEMS, &format!("{ITEM}  item input: {{}}\n")),
                 none(),
-                vec!["`item input`", "`ItemInput`"],
+                vec!["class `item input`", "`ItemInput`"],
+            ),
+            (
+                DEPOT.replace("StateEnum", "Problem"),
+                v2(),
+                vec!["enum `Problem`"],
             ),
             // Only the key-held variant of each is in the way: `part input`
             // is held by key, and so is the `Part` a request holds.

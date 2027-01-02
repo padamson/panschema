@@ -2,13 +2,14 @@
 //!
 //! Projects the LinkML IR to a [JSON Schema](https://json-schema.org/)
 //! (draft 2020-12): one closed `object` schema per class under `$defs`, with
-//! each class's effective slots as typed, required-aware properties. The
+//! each class's effective slots as typed, required-aware properties, and one
+//! definition per enum. The
 //! language-agnostic structured-output contract — an LLM (via `rig`,
 //! Anthropic, or OpenAI structured output) can be constrained to valid
 //! instances, and any JSON validator can check instance data against it.
 //!
 //! A scalar range projects to its typed property (with `pattern` / numeric
-//! bounds applied), an enum range to a JSON `enum` of its permissible values, a
+//! bounds applied), an enum range to a `$ref` to its `$def`, a
 //! class range to the shape its inlining gives it (see [`slot_property`]), a
 //! custom `types:` range to its resolved base scalar + facets (following the
 //! `typeof` chain to a root type's `base`), and an `any_of` range to
@@ -29,8 +30,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::io::{IoError, IoResult, Writer};
-use crate::linkml::{ClassDefinition, SchemaDefinition, SlotDefinition};
-use crate::linkml_resolve::{Holding, camelcase};
+use crate::linkml::{ClassDefinition, EnumDefinition, SchemaDefinition, SlotDefinition};
+use crate::linkml_resolve::{ElementKind, Holding, camelcase};
 use crate::server_assigned::{ServerAssigned, server_assigned_slots};
 
 /// The JSON Schema dialect the emitted documents declare.
@@ -84,13 +85,13 @@ impl Writer for JsonSchemaWriter {
 }
 
 /// Build the JSON Schema document: `$schema` + `$defs` with one `object`
-/// schema per class. Deterministic — `$defs` and each class's `properties`
+/// schema per class and one `enum` per enum. Deterministic — `$defs` and each class's `properties`
 /// come out in `serde_json::Map` (sorted) order, and `required` follows the
 /// resolver's alphabetical slot order, so the output is byte-stable. Refused
-/// when two classes would share a definition.
+/// when two classes or enums would share a definition.
 pub fn build_json_schema(schema: &SchemaDefinition) -> IoResult<Value> {
     check_def_names(schema)?;
-    let defs = build_class_defs(schema, Projection::Record);
+    let defs = build_defs(schema, Projection::Record);
 
     let mut root = serde_json::Map::new();
     root.insert("$schema".to_string(), json!(DIALECT_2020_12));
@@ -150,15 +151,48 @@ fn holds_identified_parts(slot: &SlotDefinition, schema: &SchemaDefinition) -> b
         })
 }
 
-/// Refuse a schema where two classes would share a definition, which
+/// A class or an enum, which a definition describes.
+#[derive(Clone, Copy)]
+pub(crate) struct Defined<'s> {
+    kind: ElementKind,
+    name: &'s str,
+}
+
+impl Defined<'_> {
+    /// The name of its definition.
+    pub(crate) fn def_name(&self) -> String {
+        camelcase(self.name)
+    }
+}
+
+impl std::fmt::Display for Defined<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} `{}`", self.kind, self.name)
+    }
+}
+
+/// What the document defines: each class of `schema`, then each enum.
+pub(crate) fn defined(schema: &SchemaDefinition) -> impl Iterator<Item = Defined<'_>> {
+    let classes = schema.classes.keys().map(|name| Defined {
+        kind: ElementKind::Class,
+        name,
+    });
+    let enums = schema.enums.keys().map(|name| Defined {
+        kind: ElementKind::Enum,
+        name,
+    });
+    classes.chain(enums)
+}
+
+/// Refuse a schema where two classes or enums would share a definition, which
 /// LinkML's generator writes for one of them and drops the other.
 pub(crate) fn check_def_names(schema: &SchemaDefinition) -> IoResult<()> {
     let mut named = BTreeMap::new();
-    for class in schema.classes.keys() {
-        let name = camelcase(class);
-        if let Some(first) = named.insert(name.clone(), class) {
+    for second in defined(schema) {
+        let name = second.def_name();
+        if let Some(first) = named.insert(name.clone(), second) {
             return Err(IoError::Write(format!(
-                "classes `{first}` and `{class}` would both be named `{name}`; rename one"
+                "{first} and {second} would both be named `{name}`; rename one"
             )));
         }
     }
@@ -166,17 +200,26 @@ pub(crate) fn check_def_names(schema: &SchemaDefinition) -> IoResult<()> {
 }
 
 /// The `$ref` to the definition `name`: a JSON Pointer, where `~` and `/`
-/// are escaped.
+/// are escaped, in a URI fragment, where what RFC 3986 keeps out of one is
+/// percent-encoded.
 fn def_ref(name: &str) -> String {
-    format!("#/$defs/{}", name.replace('~', "~0").replace('/', "~1"))
+    let mut out = String::from("#/$defs/");
+    for byte in name.replace('~', "~0").replace('/', "~1").bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/?".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
-/// Build one closed `object` schema per class, keyed by the name LinkML's
-/// generators give the class ([`camelcase`]): the `$defs` map. `$ref`s
-/// between classes point at `#/$defs/<Class>`; the OpenAPI writer retargets
-/// those to `#/components/schemas/<Class>`. Deterministic
+/// Build one closed `object` schema per class and one `enum` per enum, keyed
+/// by the name LinkML's generators give it ([`camelcase`]): the `$defs` map.
+/// `$ref`s point at `#/$defs/<Name>`; the OpenAPI writer retargets
+/// those to `#/components/schemas/<Name>`. Deterministic
 /// (`serde_json::Map` and the resolver's slot order are both sorted).
-pub(crate) fn build_class_defs(
+pub(crate) fn build_defs(
     schema: &SchemaDefinition,
     projection: Projection,
 ) -> serde_json::Map<String, Value> {
@@ -237,7 +280,23 @@ pub(crate) fn build_class_defs(
         defs.insert(id_optional_def(&name), def);
     }
 
+    for (name, definition) in &schema.enums {
+        defs.insert(camelcase(name), enum_def(definition));
+    }
     defs
+}
+
+/// The definition of an enum: its permissible values, beside the type they
+/// share, since a code generator reads an untyped `enum` as any JSON.
+fn enum_def(definition: &EnumDefinition) -> Value {
+    let mut def = json!({ "type": "string" });
+    if let Some(description) = &definition.description {
+        def["description"] = json!(description);
+    }
+    if !definition.is_open() {
+        def["enum"] = definition.permissible_values.keys().cloned().collect();
+    }
+    def
 }
 
 /// The `$defs` name of the variant of the definition `name` whose identifier
@@ -309,9 +368,7 @@ fn slot_property(
 fn or_null(property: Value) -> Value {
     match property {
         Value::Object(mut obj) => {
-            // An `enum` would still refuse the null its `type` let in.
             if !obj.contains_key("anyOf")
-                && !obj.contains_key("enum")
                 && let Some(kind @ Value::String(_)) = obj.get_mut("type")
             {
                 *kind = json!([kind.take(), "null"]);
@@ -362,9 +419,8 @@ fn bare_value_schema(slot: &SlotDefinition, schema: &SchemaDefinition) -> Option
     }
 }
 
-/// The (unwrapped) JSON Schema for a slot's value: an enum's permissible
-/// values as a JSON `enum`, a class range as a `$ref` to its `$def`, or a
-/// scalar type with any value constraints (`pattern`, numeric bounds) applied.
+/// The (unwrapped) JSON Schema for a slot's value: a class or enum range as a
+/// `$ref` to its `$def`, or a scalar type with any value constraints (`pattern`, numeric bounds) applied.
 fn slot_value_schema(slot: &SlotDefinition, schema: &SchemaDefinition) -> Value {
     value_schema(
         slot,
@@ -427,25 +483,14 @@ fn value_schema(
     // applies.
     let range = slot.range.as_deref().unwrap_or("string");
 
-    // Enum range → the permissible values as a JSON `enum` (BTreeMap key order,
-    // so the list is deterministic), beside the type they share, as
-    // `gen-json-schema` writes it; a code generator reads an untyped one as
-    // any JSON.
-    if let Some(enum_def) = schema.enums.get(range) {
-        let values: Vec<Value> = enum_def
-            .permissible_values
-            .keys()
-            .map(|k| json!(k))
-            .collect();
-        return json!({ "type": "string", "enum": values });
-    }
-    // Class range → a `$ref` to its `$def`.
     if schema.classes.contains_key(range) {
         return json!({ "$ref": def_ref(&camelcase(range)) });
     }
-    // A custom `types:` entry resolves to its base scalar; a built-in scalar
-    // maps directly. The facets, the slot's own or its type's, go on either.
-    let mut base = if schema.types.contains_key(range) {
+    // An enum is a `$ref` too, a custom `types:` entry its base scalar, and a built-in scalar
+    // maps directly. The facets, the slot's own or its type's, go on each.
+    let mut base = if schema.enums.contains_key(range) {
+        json!({ "$ref": def_ref(&camelcase(range)) })
+    } else if schema.types.contains_key(range) {
         resolve_type_schema(schema, range)
     } else {
         scalar_json_type(range)
@@ -701,10 +746,9 @@ enums:
         let doc = built(&rich_schema());
         let wine = &doc["$defs"]["Wine"];
 
-        // Enum range → the permissible values as a JSON `enum` (sorted).
         assert_eq!(
             without_null(&wine["properties"]["color"]),
-            json!({ "type": "string", "enum": ["red", "rose", "white"] })
+            json!({ "$ref": "#/$defs/ColorEnum" })
         );
         // Class range → a `$ref` to its `$def`; multivalued → array of `$ref`.
         assert_eq!(
@@ -724,6 +768,87 @@ enums:
             without_null(&wine["properties"]["code"]),
             json!({ "type": "string", "pattern": "^[A-Z]{3}$" })
         );
+    }
+
+    /// The shapes `conformance/probe_enum_definitions.py` records, without
+    /// the `title` LinkML gives every definition.
+    #[test]
+    fn an_enum_is_defined_once_and_every_slot_refers_to_it() {
+        let schema: SchemaDefinition = serde_norway::from_str(
+            "\
+name: t
+enums:
+  ship status:
+    description: How far along it is.
+    permissible_values: {sealed: {}, open: {}}
+  Unused:
+    permissible_values: {lost: {}}
+  Empty: {}
+classes:
+  Parcel:
+    attributes:
+      required: {range: ship status, required: true}
+      listed: {range: ship status, required: true, multivalued: true}
+      branch: {required: true, any_of: [{range: ship status}, {range: integer}]}
+      patterned: {range: ship status, required: true, pattern: '^o'}
+",
+        )
+        .expect("schema");
+
+        let doc = built(&schema);
+
+        let to_it = json!({ "$ref": "#/$defs/ShipStatus" });
+        assert_eq!(
+            doc["$defs"]["Parcel"]["properties"],
+            json!({
+                "required": to_it,
+                "listed": { "type": "array", "items": to_it },
+                "branch": { "anyOf": [to_it, { "type": "integer" }] },
+                "patterned": { "$ref": "#/$defs/ShipStatus", "pattern": "^o" }
+            })
+        );
+        assert_eq!(
+            doc["$defs"]["ShipStatus"],
+            json!({
+                "type": "string",
+                "description": "How far along it is.",
+                "enum": ["open", "sealed"]
+            })
+        );
+        assert_eq!(
+            doc["$defs"]["Unused"],
+            json!({ "type": "string", "enum": ["lost"] })
+        );
+        assert_eq!(
+            doc["$defs"]["Empty"],
+            json!({ "type": "string" }),
+            "an enum that lists no values refuses none"
+        );
+    }
+
+    #[test]
+    fn two_names_that_would_share_a_definition_are_refused_naming_both() {
+        for (classes, enums, both) in [
+            (&["a b", "AB"][..], &[][..], "class `AB` and class `a b`"),
+            (&[], &["a b", "AB"], "enum `AB` and enum `a b`"),
+            (&["AB"], &["a b"], "class `AB` and enum `a b`"),
+        ] {
+            let mut schema = SchemaDefinition::new("s");
+            for name in classes {
+                let class = ClassDefinition::new(*name);
+                schema.classes.insert(name.to_string(), class);
+            }
+            for name in enums {
+                let named = crate::linkml::EnumDefinition::new(*name);
+                schema.enums.insert(name.to_string(), named);
+            }
+
+            let error = build_json_schema(&schema)
+                .expect_err("one would replace the other")
+                .to_string();
+
+            assert!(error.contains(both), "`{error}` names {both}");
+        }
     }
 
     // Oracle: instances exercising an enum value, a nested class ref, a
@@ -945,8 +1070,7 @@ classes:
         let doc = built(&schema);
         let property = |slot: &str| doc["$defs"]["Parcel"]["properties"][slot].clone();
         // Each spelled as `gen-json-schema` spells it, but for `holder`,
-        // which panschema writes as whole records, and `status`, whose
-        // enum it writes in place.
+        // which panschema writes as whole records.
         for (slot, want) in [
             ("label", json!({ "type": ["string", "null"] })),
             ("weight", json!({ "type": ["integer", "null"] })),
@@ -957,10 +1081,7 @@ classes:
             ),
             (
                 "status",
-                json!({ "anyOf": [
-                    { "type": "string", "enum": ["open", "sealed"] },
-                    { "type": "null" }
-                ] }),
+                json!({ "anyOf": [{ "$ref": "#/$defs/Status" }, { "type": "null" }] }),
             ),
             (
                 "holder",
@@ -1581,6 +1702,7 @@ classes:
       keyed: {range: named thing, multivalued: true, inlined: true}
       either: {any_of: [{range: named thing}, {range: item}], inlined: true}
       slashed: {range: Rod/~Bar, inlined: true}
+      escaped: {range: 'pct%41 \"é\"'}
   named thing:
     attributes:
       id: {identifier: true}
@@ -1591,6 +1713,8 @@ classes:
   Rod/~Bar:
     attributes:
       length: {range: integer}
+enums:
+  'pct%41 \"é\"': {permissible_values: {a: {}}}
 ";
 
     /// The names are LinkML's (`conformance/probe_definition_names.py`).
@@ -1608,10 +1732,16 @@ classes:
                 "MyDepot",
                 "NamedThing",
                 "NamedThing__identifier_optional",
+                "Pct%41\"é\"",
                 "Rod/~Bar"
             ]
         );
         assert_eq!(doc["$ref"], "#/$defs/MyDepot");
+        assert_eq!(
+            doc["$defs"]["MyDepot"]["properties"]["escaped"]["anyOf"][0]["$ref"],
+            "#/$defs/Pct%2541%22%C3%A9%22",
+            "a reference is a URI, so what a fragment cannot hold is percent-encoded"
+        );
         let validator = jsonschema::validator_for(&doc).expect("every reference resolves");
         for (record, conforms) in [
             (json!({ "best": { "id": "a", "size": 1 } }), true),
@@ -1624,22 +1754,10 @@ classes:
             (json!({ "either": { "code": 1 } }), false),
             (json!({ "slashed": { "length": 1 } }), true),
             (json!({ "slashed": { "length": "one" } }), false),
+            (json!({ "escaped": "a" }), true),
+            (json!({ "escaped": "b" }), false),
         ] {
             assert_eq!(validator.is_valid(&record), conforms, "{record}");
         }
-    }
-
-    #[test]
-    fn two_classes_that_would_share_a_definition_are_refused_naming_both() {
-        let schema =
-            serde_norway::from_str("name: s\nclasses:\n  named thing: {}\n  named_thing: {}\n")
-                .expect("schema");
-
-        let error = build_json_schema(&schema)
-            .expect_err("one would replace the other")
-            .to_string();
-
-        assert!(error.contains("`named thing`"), "{error}");
-        assert!(error.contains("`named_thing`"), "{error}");
     }
 }

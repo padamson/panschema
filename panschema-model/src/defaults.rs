@@ -110,11 +110,13 @@ fn value_of<'a>(
 ) -> Result<DefaultValue<'a>, NoDefault> {
     let text = stated_text(ifabsent).ok_or(NoDefault::Unclear)?;
     let value = match primitives::range_primitive(schema, range) {
-        None => schema
-            .enums
-            .get(range)
-            .and_then(|enum_def| permissible_text(enum_def, text))
-            .map(DefaultValue::PermissibleValue),
+        None => schema.enums.get(range).and_then(|enum_def| {
+            if enum_def.is_open() {
+                Some(DefaultValue::Text(text))
+            } else {
+                permissible_text(enum_def, text).map(DefaultValue::PermissibleValue)
+            }
+        }),
         Some("integer") => text.parse().ok().map(DefaultValue::Integer),
         Some(primitive @ ("float" | "double" | "decimal")) => text
             .parse()
@@ -239,6 +241,7 @@ enums:
       planned: {}
       moving: {text: in-transit}
   date: {permissible_values: {soon: {}}}
+  Open: {}
 classes:
   Depot: {attributes: {id: {identifier: true}}}
   Crate: {}
@@ -286,6 +289,10 @@ classes:
             ("range: string, ifabsent: string(bnode)", Text("bnode")),
             ("range: curie, ifabsent: curie(ex:a)", Text("ex:a")),
             ("range: jsonpointer, ifabsent: string(/a)", Text("/a")),
+            (
+                "range: Open, ifabsent: Open(any at all)",
+                Text("any at all"),
+            ),
             (
                 "range: Stage, ifabsent: Phase(planned)",
                 PermissibleValue("planned"),

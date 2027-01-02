@@ -741,6 +741,9 @@ fn render_header<W: Write>(
 
 fn render_enum<W: Write>(out: &mut W, name: &str, def: &EnumDefinition) -> fmt::Result {
     render_doc_comment(out, "", def.description.as_deref())?;
+    if def.is_open() {
+        return writeln!(out, "pub type {} = String;\n", type_ident(name));
+    }
     out.write_str(
         "#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]\n",
     )?;
@@ -3533,6 +3536,19 @@ classes:
             out.contains("#[non_exhaustive]"),
             "LinkML enums must be #[non_exhaustive] so adding permissible values is non-breaking; got: {out}"
         );
+    }
+
+    /// `gen-pydantic` makes one a subclass of `str`
+    /// (`conformance/probe_open_enum.py`).
+    #[test]
+    fn an_enum_that_lists_no_values_is_a_string() {
+        let mut def = EnumDefinition::new("Mood");
+        def.description = Some("However it feels.".to_string());
+        let mut out = String::new();
+
+        render_enum(&mut out, "Mood", &def).unwrap();
+
+        assert_eq!(out, "/// However it feels.\npub type Mood = String;\n\n");
     }
 
     // ----- trait + struct + impl rendering ----------------------------

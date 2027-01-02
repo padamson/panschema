@@ -1,0 +1,9 @@
+== linkml-validate
+'any thing': accepted
+3: refused
+== gen-owl
+the slot is an object property: True
+a class limits the slot to the enum: True
+the enum is a class: True
+== gen-pydantic
+class Empty(str)

@@ -59,8 +59,9 @@ the 2020-12 meta-schema), and representative instances validate as expected
   `"boolean"`, `date`/`datetime`/`time` → `"string"` with the matching
   `format`, and `uri` → `"string"` with `format: uri`, as `gen-json-schema`
   writes it (a CURIE is not a URI, so `uriorcurie` gets no format;
-  `conformance/probe_identifier_columns.py`). A class range → `$ref`; an
-  enum range → the enum's `enum` list.
+  `conformance/probe_identifier_columns.py`). A class or an
+  enum range → `$ref` to its definition
+  (`conformance/probe_enum_definitions.py`).
 - **Additive + skip-clean.** A construct panschema can't express as JSON Schema
   is skipped with a diagnostic (the writer-projection warning pattern), never
   emitted broken.
@@ -93,7 +94,7 @@ scalar-only classes.
 **Depends on:** Slice 1.
 
 **Acceptance Criteria:**
-- [x] An enum-range slot emits `{"enum": [<permissible values>]}` (BTreeMap key order); a class-range slot emits `{"$ref": "#/$defs/<Class>"}`, array-wrapped when multivalued.
+- [x] An enum-range slot emits `{"$ref": "#/$defs/<Enum>"}`, whose definition lists the permissible values (BTreeMap key order); a class-range slot emits `{"$ref": "#/$defs/<Class>"}`. Each is array-wrapped when multivalued.
 - [x] Slot `pattern` → `pattern`; `minimum_value`/`maximum_value` → `minimum`/`maximum`, applied to the scalar base. (String length bounds aren't modeled in the IR, so `minLength`/`maxLength` are out of scope until they are.)
 - [x] **Oracle:** the enriched document compiles, and instances exercising an enum value, a nested class ref, a pattern, and a numeric bound validate as expected — out-of-enum, pattern-mismatch, out-of-bound, and scalar-where-class-ref-declared all fail (`enum_class_and_constraints_project`, `rich_instances_validate_as_expected`).
 

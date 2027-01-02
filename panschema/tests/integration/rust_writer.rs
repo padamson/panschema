@@ -391,6 +391,17 @@ fn main() {
     assert!(q.was_derived_from.is_empty(), "multivalued field defaults to empty");
     assert_eq!(q.status, codegen::ItemStatus::planned, "ifabsent default applied by ctor");
 
+    // An enum that lists no values holds any string.
+    let tagged: codegen::Tagged = serde_json::from_str(r#"{"others":["x y"],"either":"z"}"#)
+        .expect("any string is a value");
+    assert_eq!(tagged.tag, "any at all", "its `ifabsent` is a default");
+    assert_eq!(tagged.others, ["x y"]);
+    assert_eq!(
+        serde_json::to_value(&tagged).expect("serialize Tagged")["either"],
+        "z",
+        "a union reads it past the branch it does not fit"
+    );
+
     // Keyword-escaped fields construct via their raw idents and rename to
     // the original wire names under serde.
     let kw = codegen::Keyworded {
