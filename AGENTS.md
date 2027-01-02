@@ -225,7 +225,9 @@ Dependabot merge App and its secrets, the rules and required checks on
 - Prose a reader will act on: the CHANGELOG entry, the README,
   `docs/linkml-coverage.md`, and the shipped skill under
   `skills/panschema-usage/`. The skill version guard checks the bump, not
-  that the prose is still true.
+  that the prose is still true. An entry states a shape in placeholders
+  (`<prefix>/<slot>`), and gives an example only where the text explains the
+  names in it; a fixture's names mean nothing to a reader.
 - A change to the HTML writer, a template, or `panschema-viz`: run
   `./scripts/dev-install.sh`, then `panschema serve --schema
   panschema/tests/fixtures/reference.ttl` and look at the page and the

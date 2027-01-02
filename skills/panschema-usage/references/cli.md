@@ -57,7 +57,7 @@ Rust's default, and is a bug in panschema.
   unprojected-construct, Postgres-skip, or SHACL-skip warnings to errors.
 - **Pointing at a record in another graph.** In instance data, a
   class-ranged value that is an absolute IRI or a CURIE against a prefix the
-  schema declares (`catalog:aws`) is an *external reference*: it emits as an
+  schema declares (`<prefix>:<id>`) is an *external reference*: it emits as an
   IRI in RDF, is exempt from the dangling check, and is listed in a
   cross-graph summary. A **bare** id always means "a record in this file"
   and is still dangling-checked — including one carrying an undeclared

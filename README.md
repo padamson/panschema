@@ -169,6 +169,11 @@ publishes, so the copy changes only when the producer's data does. A path
 holding more than one dataset needs `{dataset}`. `generate --check` reports
 either file once it is stale.
 
+An entry in `datasets` is the `[[instances]]` name of a dataset the entry's own
+dependency publishes, or `<dependency>:<name>` for one that another dependency
+publishes against this schema. Above, `wine` publishes a `benchmark` written in
+the `cqa` schema.
+
 `panschema` re-exports every one of those modules at its own paths, so code
 written against `panschema::linkml` keeps working.
 
@@ -347,8 +352,9 @@ references still loads, and `verify` reports it.
 A record whose class declares neither an `identifier` nor a `key` has no
 identity, as in LinkML. It is a blank node in the RDF outputs, its card and
 its graph node carry no IRI, and it is never merged with another record. A
-finding names it by where it sits in the data: `p1.stamps[0]` is the first
-entry (counting from 0) of the slot `stamps` on the record `p1`.
+finding names it by where it sits in the data, `<record>.<slot>[<n>]` with
+entries counted from 0: `p1.stamps[0]` is the first of the record `p1`'s
+`stamps`.
 
 Whether the container itself becomes an instance is your call, made by
 giving it an identifier. A `tree_root` class that declares an `identifier`

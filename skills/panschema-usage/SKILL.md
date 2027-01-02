@@ -3,7 +3,7 @@ name: panschema-usage
 description: Use when working with LinkML or OWL schemas — generating schema documentation or a schema graph, converting a schema to RDF/Turtle, JSON Schema, OpenAPI, SHACL shapes, Rust types or Postgres DDL, verifying instance data against a schema, wiring a `panschema.toml` manifest, or publishing versioned schema docs. Also use when a repo contains `panschema.toml`, `panschema-publish.toml`, or `panschema.lock`.
 license: Apache-2.0
 metadata:
-  version: "0.5.45"
+  version: "0.5.46"
 ---
 
 # panschema
@@ -84,15 +84,15 @@ runs — so nothing ships violations.
 
 **Identity follows LinkML's two uniqueness forms.** Mark a class's id slot
 `key: true` when its records are unique **within their dataset** — they mint
-beneath the root's IRI (`.../acme/api-gateway`), so the same key in two
+beneath the root's IRI, at `<root IRI>/<key>`, so the same key in two
 datasets is two individuals. Mark it `identifier: true` when the record is
 the same thing **everywhere** — it mints unscoped in the schema namespace,
 one individual wherever it appears. The `tree_root` itself carries an
 `identifier` (it is globally one entity), and that identifier is what makes
 it the scope; a root without one is a vessel and nothing scopes. To share a
 record across datasets, put it in its own dataset with an `identifier` —
-optionally a **CURIE id** (`id: catalog:aws`) to mint it into a shared
-namespace — and reference it from the others.
+optionally a **CURIE id**, `<prefix>:<id>` with a prefix the schema declares,
+to mint it into a shared namespace — and reference it from the others.
 
 **A record's RDF is its types and its slot values, as LinkML's is.** It
 carries no `rdfs:label`, and the SHACL shapes close each concrete class, so
@@ -111,8 +111,9 @@ which class takes it.
 held inline wherever it is used, and cannot be referenced. Its records are
 blank nodes in the RDF outputs, with no IRI and no `rdfs:label`, as in
 LinkML's own RDF, and two of them are never merged, whatever their slots
-say. A finding names one by where it sits: `p1.stamps[0]` is the first
-entry (counting from 0) of `stamps` on the record `p1`. Do not add a `key`
+say. A finding names one by where it sits, `<record>.<slot>[<n>]` with
+entries counted from 0: `p1.stamps[0]` is the first of the record `p1`'s
+`stamps`. Do not add a `key`
 only to give such a record a name; a key puts it in the dataset's id scope,
 where it can collide with a record of another class.
 
