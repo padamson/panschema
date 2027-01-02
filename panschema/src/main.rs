@@ -1487,8 +1487,10 @@ fn generate_from_manifest(
                 .with_context(|| format!("schema `{name}`, format `json-schema`"))?;
         }
         if gen_cfg.openapi.is_some() {
-            if gen_cfg.operations.is_some() {
-                for note in panschema::openapi_operations::classes_without_operations(&schema) {
+            if let Some(operations) = &gen_cfg.operations {
+                for note in
+                    panschema::openapi_operations::classes_without_operations(&schema, operations)
+                {
                     eprintln!("warning: {note}");
                 }
             }

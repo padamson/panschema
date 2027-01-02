@@ -1,14 +1,15 @@
 //! The shipped agent-facing skill is held true by these tests rather than by
 //! discipline.
 //!
-//! Two mechanisms, with deliberately different reach. The manifest example is
-//! **extracted from the reference file and executed**, so a documented example
-//! that stops working fails here. And each of the code's own enumerations —
+//! Two mechanisms, with deliberately different reach. The manifest and
+//! operations examples are **extracted from the reference file and executed**,
+//! so a documented example that stops working fails here. And each of the code's own enumerations —
 //! output formats, CLI subcommands, `[generate]` keys — asserts that the
 //! reference mentions every entry, so a new capability cannot ship
 //! undocumented. Neither checks that the surrounding prose is *accurate*; that
 //! residue is stated in the skill itself.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -47,13 +48,14 @@ fn skill_ref(name: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
-/// The first fenced ```toml block in `markdown`.
-fn first_toml_block(markdown: &str) -> String {
+/// The first block in `markdown` fenced as `language`.
+fn first_block(markdown: &str, language: &str) -> String {
+    let fence = format!("```{language}");
     let start = markdown
-        .find("```toml")
-        .expect("the reference must carry a fenced toml example");
-    let after = &markdown[start + "```toml".len()..];
-    let end = after.find("```").expect("unterminated toml fence");
+        .find(&fence)
+        .unwrap_or_else(|| panic!("the reference must carry a fenced {language} example"));
+    let after = &markdown[start + fence.len()..];
+    let end = after.find("```").expect("unterminated fence");
     after[..end].trim_start_matches('\n').to_string()
 }
 
@@ -61,7 +63,7 @@ fn first_toml_block(markdown: &str) -> String {
 /// invoke `generate`, and require the artifacts it promises.
 #[test]
 fn the_documented_manifest_example_actually_generates() {
-    let example = first_toml_block(&skill_ref("manifest.md"));
+    let example = first_block(&skill_ref("manifest.md"), "toml");
     assert!(
         example.contains("[schemas.") && example.contains("[generate."),
         "the example must show both tables — a lone [generate] block is the \
@@ -116,6 +118,79 @@ fn the_documented_manifest_example_actually_generates() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+/// The operations example, run for real: generate from its schema and manifest,
+/// and compare the document's paths with the table beneath them.
+#[test]
+fn the_documented_operations_example_has_the_paths_it_lists() {
+    let reference = skill_ref("manifest.md");
+    let (_, section) = reference
+        .split_once("### `[generate.<name>.operations]`")
+        .expect("the operations section");
+    let (_, table) = section
+        .split_once("| Path | Methods |")
+        .expect("the table of the example's paths");
+    let documented: BTreeMap<String, BTreeSet<String>> = table
+        .lines()
+        .skip(2)
+        .take_while(|line| line.starts_with('|'))
+        .map(|row| {
+            let mut names = row.split('`').skip(1).step_by(2).map(str::to_string);
+            let path = names.next().expect("a path in each row");
+            (path, names.map(|method| method.to_lowercase()).collect())
+        })
+        .collect();
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    fs::write(
+        root.join("panschema-publish.toml"),
+        "[schema]\nname = \"depot\"\nversion = \"0.1.0\"\nlinkml = \"1.7.0\"\n\n\
+         [files]\nmain = \"depot.yaml\"\n",
+    )
+    .expect("publish toml");
+    fs::write(
+        root.join("depot.yaml"),
+        format!(
+            "id: https://example.org/depot\nname: depot\ndefault_range: string\n{}",
+            first_block(section, "yaml")
+        ),
+    )
+    .expect("schema");
+    fs::write(
+        root.join("panschema.toml"),
+        format!(
+            "[schemas.depot]\npath = \".\"\n\n{}",
+            first_block(section, "toml")
+        ),
+    )
+    .expect("manifest");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_panschema"))
+        .arg("generate")
+        .current_dir(root)
+        .output()
+        .expect("run generate");
+    assert!(
+        out.status.success(),
+        "the documented operations example must generate.\nstderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let document = fs::read_to_string(root.join("api/openapi.json")).expect("the document");
+    let document: serde_json::Value = serde_json::from_str(&document).expect("JSON");
+    let generated: BTreeMap<String, BTreeSet<String>> = document["paths"]
+        .as_object()
+        .expect("paths")
+        .iter()
+        .map(|(path, item)| {
+            let methods = item.as_object().expect("a path item").keys();
+            let methods = methods.filter(|key| *key != "parameters").cloned();
+            (path.clone(), methods.collect())
+        })
+        .collect();
+    assert_eq!(documented, generated);
 }
 
 #[test]

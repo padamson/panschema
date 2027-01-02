@@ -6,7 +6,7 @@
 //!
 //! Reference: [`docs/features/05-schema-manager.md`](../../docs/features/05-schema-manager.md)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -290,8 +290,8 @@ pub struct GenerateConfig {
 }
 
 /// The `[generate.<name>.operations]` table: that the `openapi` output
-/// describes a service, and how its URLs begin. An empty table takes every
-/// default.
+/// describes a service, how its URLs begin, and which operations it leaves
+/// out. An empty table takes every default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct OperationsConfig {
@@ -299,6 +299,41 @@ pub struct OperationsConfig {
     /// class's name. A root not named here takes the defaults.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub roots: BTreeMap<String, RootOperations>,
+    /// The resources that offer only some operations, by class name. A
+    /// resource not named here offers them all.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resources: BTreeMap<String, ResourceOperations>,
+}
+
+/// Something a service does with the records of one class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Operation {
+    List,
+    Read,
+    Create,
+    Update,
+    Delete,
+}
+
+impl Operation {
+    /// Every operation, which is what a resource offers by default.
+    pub const ALL: [Self; 5] = [
+        Self::List,
+        Self::Read,
+        Self::Create,
+        Self::Update,
+        Self::Delete,
+    ];
+}
+
+/// One `[generate.<name>.operations.resources.<Class>]` table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceOperations {
+    /// The operations the resource offers, wherever its records are held.
+    /// None at all leaves out its paths, and keeps those of its parts.
+    pub operations: BTreeSet<Operation>,
 }
 
 impl OperationsConfig {
@@ -312,11 +347,19 @@ impl OperationsConfig {
                     .to_string(),
             );
         }
-        self.check_prefixes()
+        self.check_roots()
     }
 
-    /// What is wrong with a prefix no URL could begin with.
-    pub(crate) fn check_prefixes(&self) -> Result<(), String> {
+    /// What is wrong with a root's prefix, which a URL has to begin with, or
+    /// with its operations.
+    pub(crate) fn check_roots(&self) -> Result<(), String> {
+        let lists = |root: &RootOperations| root.operations.contains(&Operation::List);
+        if let Some((root, _)) = self.roots.iter().find(|(_, r)| lists(r)) {
+            return Err(format!(
+                "`operations.roots` gives `{root}` the operation `list`, but a request acts for \
+                 one root record; a root takes `read`, `create`, `update`, and `delete`"
+            ));
+        }
         let begins_a_url = |prefix: &str| {
             prefix.is_empty()
                 || prefix
@@ -324,7 +367,7 @@ impl OperationsConfig {
                     .is_some_and(|rest| rest.split('/').all(is_url_segment))
         };
         match self.roots.iter().find(|(_, r)| !begins_a_url(&r.prefix)) {
-            Some((root, RootOperations { prefix })) => Err(format!(
+            Some((root, RootOperations { prefix, .. })) => Err(format!(
                 "`operations.roots` gives `{root}` the prefix `{prefix}`; a prefix is empty, or \
                  begins with `/`, does not end with one, and needs no escaping in a URL"
             )),
@@ -350,6 +393,11 @@ pub struct RootOperations {
     /// Empty by default.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prefix: String,
+    /// What a service does with the root record itself, at one URL named for
+    /// its class. None by default, and never `list`, since a request acts for
+    /// one root record.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub operations: BTreeSet<Operation>,
 }
 
 /// The `[check.<name>]` table — validation policy for one schema's
@@ -1261,6 +1309,41 @@ rust_time = "chrono2"
                 error.contains(&format!("`{bad}`")) && error.contains("`R`"),
                 "`{error}` names `{bad}` and its root"
             );
+        }
+    }
+
+    #[test]
+    fn the_operations_a_service_offers_are_read_or_refused_at_parse() {
+        let parse = |table: &str, operations: &str| {
+            Manifest::from_str(&format!(
+                "[schemas]\na = {{ path = \"a\" }}\n[generate.a]\nopenapi = \"o.json\"\n\
+                 [generate.a.operations.{table}]\noperations = {operations}\n"
+            ))
+        };
+
+        let manifest = parse("resources.C", r#"["update", "list", "list"]"#).expect("parses");
+        let operations = manifest.generate["a"].operations.as_ref().expect("a table");
+        assert_eq!(
+            operations.resources["C"].operations,
+            BTreeSet::from([Operation::List, Operation::Update])
+        );
+        assert!(parse("roots.R", r#"["read", "create", "update", "delete"]"#).is_ok());
+
+        let unlisted = Manifest::from_str(
+            "[schemas]\na = { path = \"a\" }\n[generate.a]\nopenapi = \"o.json\"\n\
+             [generate.a.operations.resources.C]\n",
+        )
+        .expect_err("an entry that lists nothing would take every path away")
+        .to_string();
+        assert!(unlisted.contains("`operations`"), "{unlisted}");
+
+        for (table, operations, named) in [
+            ("resources.C", r#"["patch"]"#, "patch"),
+            ("roots.R", r#"["read", "list"]"#, "`R`"),
+        ] {
+            let error = parse(table, operations).expect_err(named).to_string();
+            assert!(error.contains(named), "`{error}` names {named}");
+            assert!(error.contains("list"), "`{error}` names the operation");
         }
     }
 

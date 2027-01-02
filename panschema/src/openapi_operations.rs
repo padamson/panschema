@@ -1,9 +1,10 @@
 //! The operations of a service over a schema's records, for the OpenAPI
 //! output: the paths of each resource, and the components only they use.
 //!
-//! A resource is a class whose identified records a `tree_root` holds in a
-//! collection. Its URL is the root's prefix and the name of the slot that
-//! holds it, so no plural is guessed. The conventions (client-chosen
+//! A resource is a class whose identified records a `tree_root`, or another
+//! resource, holds in a collection. Its URL is the root's prefix and the name
+//! of each slot on the way to it, so no plural is guessed. A root is served
+//! only when the manifest asks. The conventions (client-chosen
 //! identifiers, `PUT` to create and to update, `If-Match` against the
 //! record's revision, problem+json errors) are described in
 //! `docs/features/66-operations-in-the-openapi-output.md`.
@@ -12,13 +13,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
-use crate::casing::pascal_case;
+use crate::casing::{pascal_case, snake_case};
 use crate::json_schema_writer::{Projection, class_range, id_optional_def};
 use crate::linkml::SchemaDefinition;
 use crate::linkml_resolve::{
     Holding, InliningHolders, camelcase, holding, is_inlined, resolve_effective_slots,
 };
-use crate::manifest::{OperationsConfig, is_url_segment};
+use crate::manifest::{Operation, OperationsConfig, is_url_segment};
 use crate::openapi_writer::{components, visit_refs};
 use crate::server_assigned::{ServerAssigned, server_assigned_slots};
 
@@ -28,12 +29,23 @@ pub(crate) enum OperationsError {
     #[error("`operations.roots` names `{0}`, which is not a `tree_root` class of the schema")]
     NotARoot(String),
     #[error(
+        "`operations.resources` names `{0}`, which is not a resource: a class with an identifier, \
+         whose records a root or another resource holds in a collection"
+    )]
+    NotAResource(String),
+    #[error(
+        "`operations.resources` names `{0}`, which is a `tree_root`; what a service does with the \
+         root record itself goes in `operations.roots.{0}`"
+    )]
+    RootAsResource(String),
+    #[error(
         "class `{class}` would be the component `{component}`, which the operations add to the \
          document; rename the class"
     )]
     ComponentNameTaken { class: String, component: String },
     #[error(
-        "`{first}` and `{second}` would share the URL `{url}`; give their roots different prefixes"
+        "`{first}` and `{second}` would share the URL `{url}`; give their roots different prefixes, or \
+         rename a slot or a class"
     )]
     SharedUrl {
         url: String,
@@ -48,25 +60,174 @@ pub(crate) enum OperationsError {
         first: String,
         second: String,
     },
+    #[error(
+        "the URL of `{holder}` would name two parameters `{parameter}`; rename an identifier or a \
+         class"
+    )]
+    SharedParameter { holder: String, parameter: String },
     #[error("`{0}` cannot be part of a URL as it is written")]
     NotAUrlSegment(String),
     #[error("{0}")]
-    Prefix(String),
+    Root(String),
 }
 
-/// A class whose records a root holds in one collection, and so can be
-/// listed and named by a URL.
+/// A class whose records a URL can name: those a root or another resource
+/// holds in one collection, or the root record itself.
 struct Resource<'s> {
-    root: &'s str,
-    /// The root's slot that holds the records.
-    collection: String,
+    /// The classes that hold it, the root first. Empty for a root.
+    holders: Vec<&'s str>,
+    /// The slot of each holder that leads to it.
+    slots: Vec<String>,
+    /// The URL of its collection, or of a root's one record, after the
+    /// root's prefix.
+    url: String,
+    /// The parameter in `url` for each holder but the root.
+    parameters: Vec<Parameter>,
     class: &'s str,
     /// The component that describes one of its records.
     component: String,
-    /// The slot whose value names a record in a URL.
-    identifier: String,
+    /// The slot whose value names a record in a URL. None for a root, since
+    /// a request acts for one root record.
+    identifier: Option<String>,
     /// Whether the server keeps a revision, and so an `ETag`, of a record.
     revisioned: bool,
+    operations: BTreeSet<Operation>,
+}
+
+/// A part of a URL that holds the identifier of a record.
+#[derive(Clone)]
+struct Parameter {
+    name: String,
+    /// The component of the record, and its property for the identifier.
+    component: String,
+    identifier: String,
+}
+
+impl<'s> Resource<'s> {
+    fn new(schema: &SchemaDefinition, class: &'s str) -> Self {
+        Resource {
+            holders: Vec::new(),
+            slots: Vec::new(),
+            url: format!("/{}", snake_case(&identifier_part(class))),
+            parameters: Vec::new(),
+            class,
+            component: camelcase(class),
+            identifier: None,
+            revisioned: server_assigned_slots(schema, class)
+                .values()
+                .any(|assigned| *assigned == ServerAssigned::Revision),
+            operations: Operation::ALL.into(),
+        }
+    }
+
+    /// The `class` records, named by `identifier`, in this one's `slot`.
+    fn part(
+        &self,
+        schema: &SchemaDefinition,
+        slot: String,
+        class: &'s str,
+        identifier: String,
+    ) -> Self {
+        let mut part = Resource::new(schema, class);
+        part.parameters = self.parameters.clone();
+        let holder = snake_case(&identifier_part(self.class));
+        part.url = match self.own_parameter(|own| format!("{holder}_{own}")) {
+            Some(own) => {
+                let url = format!("{}/{{{}}}/{slot}", self.url, own.name);
+                part.parameters.push(own);
+                url
+            }
+            None => format!("/{slot}"),
+        };
+        part.holders = [self.holders.as_slice(), &[self.class]].concat();
+        part.slots = [self.slots.as_slice(), &[slot]].concat();
+        part.identifier = Some(identifier);
+        part
+    }
+
+    fn root(&self) -> &'s str {
+        self.holders.first().copied().unwrap_or(self.class)
+    }
+
+    /// The root and the slots that lead to the records, as a message names
+    /// them.
+    fn place(&self) -> String {
+        let slots = self.slots.iter().map(String::as_str);
+        std::iter::once(self.root())
+            .chain(slots)
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+
+    fn offers(&self, operation: Operation) -> bool {
+        self.operations.contains(&operation)
+    }
+
+    /// Whether a record beneath another holds it, which may not exist.
+    fn is_beneath_a_record(&self) -> bool {
+        !self.parameters.is_empty()
+    }
+
+    /// The parameter `name` that holds its own identifier. None for a root.
+    fn own_parameter(&self, name: impl FnOnce(&str) -> String) -> Option<Parameter> {
+        let identifier = self.identifier.as_ref()?;
+        Some(Parameter {
+            name: name(identifier),
+            component: self.component.clone(),
+            identifier: identifier.clone(),
+        })
+    }
+
+    /// Whether one of `all` with operations is this resource, or has a URL
+    /// that goes through its records.
+    fn is_on_a_url(&self, all: &[Resource<'_>]) -> bool {
+        let goes_through = |other: &Resource<'_>| {
+            self.identifier.is_some()
+                && other.root() == self.root()
+                && other.slots.starts_with(&self.slots)
+        };
+        !self.operations.is_empty()
+            || all
+                .iter()
+                .any(|other| !other.operations.is_empty() && goes_through(other))
+    }
+
+    /// The URL of one record, after the root's prefix.
+    fn item_url(&self) -> String {
+        match &self.identifier {
+            Some(identifier) => format!("{}/{{{identifier}}}", self.url),
+            None => self.url.clone(),
+        }
+    }
+
+    /// Each of its URLs after the root's prefix, with the parameters it names
+    /// and the methods it takes.
+    fn paths(&self, ids: &OperationIds) -> Vec<(String, Vec<Parameter>, Map<String, Value>)> {
+        let mut parameters = self.parameters.clone();
+        let collection = (
+            self.url.clone(),
+            parameters.clone(),
+            collection_methods(self, ids),
+        );
+        parameters.extend(self.own_parameter(str::to_string));
+        let item = (self.item_url(), parameters, item_methods(self, ids));
+        let mut paths = vec![collection, item];
+        paths.retain(|(_, _, methods)| !methods.is_empty());
+        paths
+    }
+}
+
+impl Parameter {
+    /// The parameter, typed as the record's own property for the slot, so
+    /// the two read alike.
+    fn describe(&self, records: &Value) -> Value {
+        json!({
+            "name": self.name,
+            "in": "path",
+            "required": true,
+            "schema": records[&self.component]["properties"][&self.identifier]
+        })
+    }
 }
 
 /// Add to `document` the paths of every resource and the components they use.
@@ -75,59 +236,8 @@ pub(crate) fn add_operations(
     schema: &SchemaDefinition,
     config: &OperationsConfig,
 ) -> Result<(), OperationsError> {
-    if let Some(name) = config
-        .roots
-        .keys()
-        .find(|name| !schema.classes.get(*name).is_some_and(|c| c.tree_root))
-    {
-        return Err(OperationsError::NotARoot(name.clone()));
-    }
-    config.check_prefixes().map_err(OperationsError::Prefix)?;
-    let (resources, _) = collections(schema);
-
-    let mut paths = Map::new();
-    let mut held_at: BTreeMap<String, String> = BTreeMap::new();
-    let mut named: BTreeMap<String, String> = BTreeMap::new();
-    for resource in &resources {
-        let identifier = &resource.identifier;
-        for segment in [&resource.collection, identifier] {
-            if !is_url_segment(segment) {
-                return Err(OperationsError::NotAUrlSegment(segment.clone()));
-            }
-        }
-        let prefix = config
-            .roots
-            .get(resource.root)
-            .map_or("", |root| root.prefix.as_str());
-        let url = format!("{prefix}/{}", resource.collection);
-        let holder = format!("{}.{}", resource.root, resource.collection);
-        if let Some(first) = held_at.insert(url.clone(), holder.clone()) {
-            return Err(OperationsError::SharedUrl {
-                url,
-                first,
-                second: holder,
-            });
-        }
-        let ids = OperationIds::of(resource, &resources);
-        for id in [ids.list.clone(), format!("read{}", ids.record)] {
-            if let Some(first) = named.insert(id.clone(), holder.clone()) {
-                return Err(OperationsError::SharedOperationId {
-                    id,
-                    first,
-                    second: holder,
-                });
-            }
-        }
-        // The record's own property for the slot, so the two read alike.
-        let id_schema = document["components"]["schemas"][&resource.component]["properties"]
-            [identifier]
-            .clone();
-        paths.insert(
-            format!("{url}/{{{identifier}}}"),
-            item_path(resource, &ids, id_schema),
-        );
-        paths.insert(url, collection_path(resource, &ids));
-    }
+    let resources = offered(schema, config)?;
+    let paths = paths(&resources, config, &document["components"]["schemas"])?;
 
     let schemas = document["components"]["schemas"]
         .as_object_mut()
@@ -135,12 +245,15 @@ pub(crate) fn add_operations(
     let mut added = request_components(schemas, schema, &resources);
     for resource in &resources {
         let component = &resource.component;
-        added.insert(format!("{component}Page"), page(component));
-        if resource.revisioned {
+        if resource.offers(Operation::List) {
+            added.insert(format!("{component}Page"), page(component));
+        }
+        let can_be_stale = resource.offers(Operation::Update) || resource.offers(Operation::Delete);
+        if resource.revisioned && can_be_stale {
             added.insert(format!("{component}Stale"), stale(component));
         }
     }
-    if !resources.is_empty() {
+    if !paths.is_empty() {
         added.insert("Problem".to_string(), problem());
     }
     if let Some(component) = added.keys().find(|name| schemas.contains_key(*name)) {
@@ -162,11 +275,135 @@ pub(crate) fn add_operations(
     Ok(())
 }
 
+/// The schema's resources and the roots `config` serves, each with the
+/// operations `config` gives it.
+fn offered<'s>(
+    schema: &'s SchemaDefinition,
+    config: &OperationsConfig,
+) -> Result<Vec<Resource<'s>>, OperationsError> {
+    config.check_roots().map_err(OperationsError::Root)?;
+    let (mut resources, _) = resources(schema);
+    for (name, entry) in &config.resources {
+        let mut named = resources.iter_mut().filter(|r| r.class == name).peekable();
+        if named.peek().is_none() {
+            let is_root = schema.classes.get(name).is_some_and(|c| c.tree_root);
+            return Err(if is_root {
+                OperationsError::RootAsResource(name.clone())
+            } else {
+                OperationsError::NotAResource(name.clone())
+            });
+        }
+        named.for_each(|resource| resource.operations = entry.operations.clone());
+    }
+    for (name, entry) in &config.roots {
+        let Some((root, _)) = schema
+            .classes
+            .get_key_value(name)
+            .filter(|(_, class)| class.tree_root)
+        else {
+            return Err(OperationsError::NotARoot(name.clone()));
+        };
+        let mut root = Resource::new(schema, root);
+        root.operations = entry.operations.clone();
+        resources.push(root);
+    }
+    Ok(resources)
+}
+
+/// The document's paths, refused where two would be one or a URL could not
+/// be written.
+fn paths(
+    resources: &[Resource<'_>],
+    config: &OperationsConfig,
+    records: &Value,
+) -> Result<Map<String, Value>, OperationsError> {
+    let mut paths = Map::new();
+    let mut held_at: BTreeMap<String, String> = BTreeMap::new();
+    let mut named: BTreeMap<String, String> = BTreeMap::new();
+    for resource in resources {
+        if !resource.is_on_a_url(resources) {
+            continue;
+        }
+        let holders = resource.parameters.iter().map(|p| &p.identifier);
+        let mut names = (resource.slots.iter().chain(&resource.identifier)).chain(holders);
+        if let Some(name) = names.find(|name| !is_url_segment(name)) {
+            return Err(OperationsError::NotAUrlSegment(name.clone()));
+        }
+        let prefix = config
+            .roots
+            .get(resource.root())
+            .map_or("", |root| root.prefix.as_str());
+        // Whichever methods it offers: one class listed at a URL whose records
+        // are read as another's is no collection.
+        for url in [resource.url.clone(), resource.item_url()] {
+            let url = format!("{prefix}{url}");
+            let place = resource.place();
+            match held_at.insert(without_names(&url), place.clone()) {
+                Some(first) if first != place => {
+                    return Err(OperationsError::SharedUrl {
+                        url,
+                        first,
+                        second: place,
+                    });
+                }
+                _ => {}
+            }
+        }
+        let ids = OperationIds::of(resource, resources);
+        for (url, parameters, mut path) in resource.paths(&ids) {
+            let mut seen = BTreeSet::new();
+            if let Some(twice) = parameters.iter().find(|p| !seen.insert(&p.name)) {
+                return Err(OperationsError::SharedParameter {
+                    holder: resource.place(),
+                    parameter: twice.name.clone(),
+                });
+            }
+            for id in path.values().filter_map(|m| m["operationId"].as_str()) {
+                if let Some(first) = named.insert(id.to_string(), resource.place()) {
+                    return Err(OperationsError::SharedOperationId {
+                        id: id.to_string(),
+                        first,
+                        second: resource.place(),
+                    });
+                }
+            }
+            if !parameters.is_empty() {
+                let described = parameters.iter().map(|p| p.describe(records)).collect();
+                path.insert("parameters".to_string(), Value::Array(described));
+            }
+            paths.insert(format!("{prefix}{url}"), Value::Object(path));
+        }
+    }
+    Ok(paths)
+}
+
+/// `url` with its parameters unnamed: OpenAPI takes two URLs that differ
+/// only in what they call a parameter for one.
+fn without_names(url: &str) -> String {
+    url.split('/')
+        .map(|segment| {
+            if segment.starts_with('{') {
+                "{}"
+            } else {
+                segment
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// One sentence per slot whose records get no paths, naming their class and
-/// why, or one for the schema where its roots hold no records at all.
-pub fn classes_without_operations(schema: &SchemaDefinition) -> Vec<String> {
-    let (resources, mut left_out) = collections(schema);
-    if resources.is_empty() && left_out.is_empty() {
+/// why, or one for the schema where its roots hold no records at all and
+/// `config` serves none of them. A class that holds itself gets one sentence,
+/// wherever it is held, and a part with no identifier gets none, since it is
+/// served with its holder.
+pub fn classes_without_operations(
+    schema: &SchemaDefinition,
+    config: &OperationsConfig,
+) -> Vec<String> {
+    let (resources, mut left_out) = resources(schema);
+    let serves_a_root = config.roots.values().any(|r| !r.operations.is_empty());
+    if resources.is_empty() && left_out.is_empty() && !serves_a_root {
         let reason = if schema.classes.values().any(|class| class.tree_root) {
             "no `tree_root` class holds a collection of records"
         } else {
@@ -174,66 +411,57 @@ pub fn classes_without_operations(schema: &SchemaDefinition) -> Vec<String> {
         };
         left_out.push(format!("the schema gets no paths: {reason}"));
     }
-    left_out.extend(parts_without_operations(schema, &resources));
     left_out
 }
 
-/// A sentence for each slot that holds identified records within a resource,
-/// directly or through its other parts.
-fn parts_without_operations(schema: &SchemaDefinition, resources: &[Resource<'_>]) -> Vec<String> {
-    let mut left_out = Vec::new();
-    let mut unvisited: Vec<&str> = resources.iter().map(|r| r.class).collect();
-    let mut visited: BTreeSet<&str> = BTreeSet::new();
-    while let Some(holder) = unvisited.pop() {
-        if !visited.insert(holder) {
-            continue;
-        }
-        for (name, slot) in resolve_effective_slots(&schema.classes[holder], schema) {
-            let branches = slot.any_of.iter().map(|branch| &branch.range);
-            let ranges = std::iter::once(&slot.range)
-                .filter(|_| slot.any_of.is_empty())
-                .chain(branches);
-            for range in ranges.flatten() {
-                let Some((class, definition)) = schema.classes.get_key_value(range) else {
-                    continue;
-                };
-                let slots = resolve_effective_slots(definition, schema);
-                if !is_inlined(&slot, &slots) {
-                    continue;
-                }
-                unvisited.push(class);
-                if slots.values().any(|slot| slot.identifier) {
-                    left_out.push(format!(
-                        "the `{class}` records in `{name}` on `{holder}` get no paths: another \
-                         record holds them, not a root"
-                    ));
-                }
-            }
-        }
+/// The resources the schema's roots hold, and a sentence for each record they
+/// hold that is none.
+fn resources(schema: &SchemaDefinition) -> (Vec<Resource<'_>>, Vec<String>) {
+    let mut walk = Walk {
+        schema,
+        holders: InliningHolders::new(schema),
+        resources: Vec::new(),
+        left_out: Vec::new(),
+        unnamed: BTreeSet::new(),
+    };
+    for (root, _) in schema.classes.iter().filter(|(_, c)| c.tree_root) {
+        walk.parts_of(root, Some(&Resource::new(schema, root)));
     }
-    left_out
+    (walk.resources, walk.left_out)
 }
 
-/// The resources the schema's roots hold, and a sentence for each record a
-/// root holds that is none.
-fn collections(schema: &SchemaDefinition) -> (Vec<Resource<'_>>, Vec<String>) {
-    let mut resources: Vec<Resource<'_>> = Vec::new();
-    let mut left_out = Vec::new();
-    let holders = InliningHolders::new(schema);
-    for (root, definition) in schema.classes.iter().filter(|(_, c)| c.tree_root) {
-        let mut held: BTreeMap<&str, Vec<Resource<'_>>> = BTreeMap::new();
-        for (collection, slot) in resolve_effective_slots(definition, schema) {
+/// A walk from the roots down through the records each record holds.
+struct Walk<'s> {
+    schema: &'s SchemaDefinition,
+    holders: InliningHolders<'s>,
+    resources: Vec<Resource<'s>>,
+    left_out: Vec<String>,
+    /// The classes already walked as held where no URL names their records.
+    unnamed: BTreeSet<&'s str>,
+}
+
+impl<'s> Walk<'s> {
+    /// Visit what each slot of `holder` holds, where `place` is the holder as
+    /// a resource, or `None` where no URL names its records.
+    fn parts_of(&mut self, holder: &'s str, place: Option<&Resource<'s>>) {
+        let schema = self.schema;
+        let held_by_a_root = place.is_some_and(|place| place.holders.is_empty());
+        let mut collections: BTreeMap<&'s str, Vec<Resource<'s>>> = BTreeMap::new();
+        for (name, slot) in resolve_effective_slots(&schema.classes[holder], schema) {
             if !slot.any_of.is_empty() {
-                if slot
-                    .any_of
-                    .iter()
-                    .filter_map(|branch| branch.range.as_deref())
-                    .any(|range| schema.classes.contains_key(range))
-                {
-                    left_out.push(format!(
-                        "`{collection}` on `{root}` ranges over an `any_of` of classes, so its \
-                         records get no paths"
-                    ));
+                let branches = slot.any_of.iter().filter_map(|b| b.range.as_ref());
+                for (class, range) in branches.filter_map(|r| schema.classes.get_key_value(r)) {
+                    let slots = resolve_effective_slots(range, schema);
+                    if !is_inlined(&slot, &slots) {
+                        continue;
+                    }
+                    if held_by_a_root || slots.values().any(|slot| slot.identifier) {
+                        self.leave_out(format!(
+                            "the records in `{name}` on `{holder}` get no paths: the slot ranges \
+                             over an `any_of` of classes"
+                        ));
+                    }
+                    self.parts_of_unnamed(class);
                 }
                 continue;
             }
@@ -246,45 +474,75 @@ fn collections(schema: &SchemaDefinition) -> (Vec<Resource<'_>>, Vec<String>) {
                 continue;
             }
             let identifier = slots.iter().find(|(_, slot)| slot.identifier);
-            let reason = if holds == Holding::Record {
-                "holds one record, not a collection"
-            } else if range.is_abstract_or_mixin() {
-                "holds records of an abstract class, which has none of its own"
-            } else if holders.of(class).contains(class) {
-                "holds records of a class that holds itself, so its URLs would have no end"
-            } else if let Some((name, _)) = identifier {
-                held.entry(class).or_default().push(Resource {
-                    root,
-                    collection,
-                    class,
-                    component: camelcase(class),
-                    identifier: name.clone(),
-                    revisioned: server_assigned_slots(schema, class)
-                        .values()
-                        .any(|assigned| *assigned == ServerAssigned::Revision),
-                });
-                continue;
-            } else {
-                "holds records with no identifier, which no URL can name"
+            let reason = match (identifier, place) {
+                // Served as part of the record that holds it.
+                (None, _) if !held_by_a_root => None,
+                _ if self.holders.of(class).contains(class) => {
+                    self.leave_out(format!(
+                        "`{class}` gets no paths: it holds itself, so its URLs would have no end"
+                    ));
+                    None
+                }
+                (_, None) => Some(format!("a `{holder}` has no URL of its own")),
+                _ if holds == Holding::Record => {
+                    Some("the slot holds one record, not a collection".to_string())
+                }
+                _ if range.is_abstract_or_mixin() => {
+                    Some("the class is abstract, and has no records of its own".to_string())
+                }
+                (None, _) => Some("they have no identifier for a URL to name".to_string()),
+                (Some((identifier, _)), Some(place)) => {
+                    let part = place.part(schema, name, class, identifier.clone());
+                    collections.entry(class).or_default().push(part);
+                    continue;
+                }
             };
-            left_out.push(format!(
-                "`{class}` gets no paths: `{collection}` on `{root}` {reason}"
-            ));
-        }
-        for (class, mut holders) in held {
-            if let [_] = holders.as_slice() {
-                resources.append(&mut holders);
-            } else {
-                let slots: Vec<_> = holders.iter().map(|r| r.collection.as_str()).collect();
-                left_out.push(format!(
-                    "`{class}` gets no paths: `{root}` holds its records in more than one \
-                     collection (`{}`)",
-                    slots.join("`, `")
+            if let Some(reason) = reason {
+                self.leave_out(format!(
+                    "the `{class}` records in `{name}` on `{holder}` get no paths: {reason}"
                 ));
             }
+            self.parts_of_unnamed(class);
+        }
+        for (class, held) in collections {
+            let held = match <[_; 1]>::try_from(held) {
+                Ok([part]) => {
+                    // Ahead of its parts, so a clash names the outermost two.
+                    let before = self.resources.len();
+                    self.parts_of(class, Some(&part));
+                    self.resources.insert(before, part);
+                    continue;
+                }
+                Err(held) => held,
+            };
+            let slots: Vec<_> = held
+                .iter()
+                .filter_map(|part| part.slots.last())
+                .map(|slot| format!("`{slot}`"))
+                .collect();
+            self.leave_out(format!(
+                "the `{class}` records in {} on `{holder}` get no paths: they are in more \
+                 than one collection",
+                slots.join(" and ")
+            ));
+            self.parts_of_unnamed(class);
         }
     }
-    (resources, left_out)
+
+    /// Visit the parts of a `class` record that no URL names, once however
+    /// many places hold one.
+    fn parts_of_unnamed(&mut self, class: &'s str) {
+        if self.unnamed.insert(class) {
+            self.parts_of(class, None);
+        }
+    }
+
+    /// Add `sentence`, unless the walk came this way before.
+    fn leave_out(&mut self, sentence: String) {
+        if !self.left_out.contains(&sentence) {
+            self.left_out.push(sentence);
+        }
+    }
 }
 
 /// The `operationId` of each of a resource's operations, unique in the
@@ -296,22 +554,38 @@ struct OperationIds {
 }
 
 impl OperationIds {
-    /// The slot names the listing and the class the rest. The root's name
-    /// goes before both where another root's resource would take the same.
+    /// The slot names the listing and the class the rest. Where a resource
+    /// held elsewhere would take the same, the names of its nearest holders
+    /// go before both, as few as tell the two apart.
     fn of(resource: &Resource<'_>, all: &[Resource<'_>]) -> Self {
-        let shared = all.iter().any(|other| {
-            other.root != resource.root
-                && (identifier_part(other.class) == identifier_part(resource.class)
-                    || identifier_part(&other.collection) == identifier_part(&resource.collection))
-        });
-        let root = if shared {
-            identifier_part(resource.root)
-        } else {
-            String::new()
+        let collection = |r: &Resource<'_>| r.slots.last().map(|slot| identifier_part(slot));
+        let (class, slot) = (identifier_part(resource.class), collection(resource));
+        let alike: Vec<_> = all
+            .iter()
+            .filter(|other| other.holders != resource.holders)
+            .filter(|other| {
+                identifier_part(other.class) == class
+                    || (slot.is_some() && collection(other) == slot)
+            })
+            .collect();
+        let nearest = |r: &Resource<'_>, count: usize| -> String {
+            let skipped = r.holders.len().saturating_sub(count);
+            r.holders[skipped..]
+                .iter()
+                .map(|h| identifier_part(h))
+                .collect()
         };
+        let all_holders = resource.holders.len();
+        let count = (0..all_holders)
+            .find(|&count| {
+                let name = nearest(resource, count);
+                alike.iter().all(|other| nearest(other, count) != name)
+            })
+            .unwrap_or(all_holders);
+        let holders = nearest(resource, count);
         OperationIds {
-            list: format!("list{root}{}", identifier_part(&resource.collection)),
-            record: format!("{root}{}", identifier_part(resource.class)),
+            list: format!("list{holders}{}", slot.unwrap_or_default()),
+            record: format!("{holders}{class}"),
         }
     }
 }
@@ -322,11 +596,27 @@ fn identifier_part(name: &str) -> String {
     pascal_case(&name.replace(|c: char| !c.is_alphanumeric(), "_"))
 }
 
-/// The path of the collection itself.
-fn collection_path(resource: &Resource<'_>, ids: &OperationIds) -> Value {
+/// What the URL of the collection itself offers.
+fn collection_methods(resource: &Resource<'_>, ids: &OperationIds) -> Map<String, Value> {
     let class = resource.class;
-    json!({
-        "get": {
+    let mut methods = Map::new();
+    if !resource.offers(Operation::List) {
+        return methods;
+    }
+    let mut responses = json!({
+        "200": {
+            "description": "A page of records, in the order of their identifiers",
+            "content": content("application/json", &format!("{}Page", resource.component))
+        },
+        "400": problem_response("A query parameter does not fit its schema")
+    });
+    if resource.is_beneath_a_record() {
+        responses["404"] =
+            problem_response("There is no record to hold them, or the caller may not see it");
+    }
+    methods.insert(
+        "get".to_string(),
+        json!({
             "operationId": ids.list,
             "tags": [class],
             "summary": format!("List each {class}, a page at a time"),
@@ -344,108 +634,166 @@ fn collection_path(resource: &Resource<'_>, ids: &OperationIds) -> Value {
                     "schema": { "type": "integer", "minimum": 1 }
                 }
             ],
-            "responses": {
-                "200": {
-                    "description": "A page of records, in the order of their identifiers",
-                    "content": content("application/json", &format!("{}Page", resource.component))
-                },
-                "400": problem_response("A query parameter does not fit its schema")
-            }
-        }
-    })
+            "responses": responses
+        }),
+    );
+    methods
 }
 
-/// The path of one record in the collection.
-fn item_path(resource: &Resource<'_>, ids: &OperationIds, id_schema: Value) -> Value {
+/// What the URL of one record offers.
+fn item_methods(resource: &Resource<'_>, ids: &OperationIds) -> Map<String, Value> {
     let (class, record) = (resource.class, &ids.record);
-    let stored = |description: &str| {
-        with_etag(
-            resource,
-            json!({ "description": description, "content": content("application/json", &resource.component) }),
-        )
-    };
-    let if_match = |required: bool, description: &str| {
-        let value = if resource.revisioned {
-            "the record's `ETag`"
-        } else {
-            "`*`, since the record has no revision"
-        };
-        let mut parameter = json!({
-            "name": "If-Match",
-            "in": "header",
-            "description": format!("{description}: {value}"),
-            "schema": { "type": "string" }
-        });
-        if required {
-            parameter["required"] = json!(true);
-        }
-        parameter
-    };
     let missing = problem_response("There is no such record, or the caller may not see it");
-
-    let mut put_responses = json!({
-        "200": stored("The record as updated, or as an identical create had already stored it"),
-        "201": stored("The record as created"),
-        "400": problem_response("The body is not JSON"),
-        "404": missing,
-        "409": problem_response("The identifier or a unique key is taken"),
-        "422": problem_response("The body does not fit its schema, or the record breaks a rule"),
-        "428": problem_response(
-            "The record exists and differs, and `If-Match` does not say which is meant"
-        )
-    });
-    let mut delete_responses = json!({
-        "204": { "description": "The record is deleted" },
-        "404": missing,
-        "409": problem_response("Another record still refers to this one"),
-        "428": problem_response("`If-Match` does not say which record is meant")
-    });
-    if resource.revisioned {
-        let changed = with_etag(
-            resource,
+    let mut methods = Map::new();
+    if resource.offers(Operation::Read) {
+        methods.insert(
+            "get".to_string(),
             json!({
-                "description": "`If-Match` is stale; the current record is in the body",
-                "content": content("application/problem+json", &format!("{}Stale", resource.component))
+                "operationId": format!("read{record}"),
+                "tags": [class],
+                "summary": format!("Read one {class}"),
+                "responses": { "200": stored(resource, "The record"), "404": missing }
             }),
         );
-        put_responses["412"] = changed.clone();
-        delete_responses["412"] = changed;
     }
-
-    json!({
-        "parameters": [{
-            "name": resource.identifier,
-            "in": "path",
-            "required": true,
-            "schema": id_schema
-        }],
-        "get": {
-            "operationId": format!("read{record}"),
-            "tags": [class],
-            "summary": format!("Read one {class}"),
-            "responses": { "200": stored("The record"), "404": missing }
-        },
-        "put": {
-            "operationId": format!("put{record}"),
-            "tags": [class],
-            "summary": format!("Create a {class}, or update it with `If-Match`"),
-            "description": "The identifier in the body and the one in the URL are the same. \
-                            An update leaves out the identified parts the record holds.",
-            "parameters": [if_match(false, "Left out to create; to update")],
-            "requestBody": {
-                "required": true,
-                "content": content("application/json", &request_name(&resource.component))
-            },
-            "responses": put_responses
-        },
-        "delete": {
-            "operationId": format!("delete{record}"),
-            "tags": [class],
-            "summary": format!("Delete one {class}"),
-            "parameters": [if_match(true, "The record to delete")],
-            "responses": delete_responses
+    let (creates, updates) = (
+        resource.offers(Operation::Create),
+        resource.offers(Operation::Update),
+    );
+    if creates || updates {
+        methods.insert("put".to_string(), put(resource, ids, creates, updates));
+    }
+    if resource.offers(Operation::Delete) {
+        let mut responses = json!({
+            "204": { "description": "The record is deleted" },
+            "404": missing,
+            "409": problem_response("Another record still refers to this one"),
+            "428": problem_response("`If-Match` does not say which record is meant")
+        });
+        if resource.revisioned {
+            responses["412"] = changed(resource);
         }
-    })
+        methods.insert(
+            "delete".to_string(),
+            json!({
+                "operationId": format!("delete{record}"),
+                "tags": [class],
+                "summary": format!("Delete one {class}"),
+                "parameters": [if_match(resource, true, "The record to delete")],
+                "responses": responses
+            }),
+        );
+    }
+    methods
+}
+
+/// The one method that creates a record and updates it, where the resource
+/// offers either.
+fn put(resource: &Resource<'_>, ids: &OperationIds, creates: bool, updates: bool) -> Value {
+    let class = resource.class;
+    let (summary, succeeded) = match (creates, updates) {
+        (true, true) => (
+            format!("Create a {class}, or update it with `If-Match`"),
+            "The record as updated, or as an identical create had already stored it",
+        ),
+        (true, false) => (
+            format!("Create a {class}"),
+            "The record as an identical request had already stored it",
+        ),
+        (false, _) => (format!("Update a {class}"), "The record as updated"),
+    };
+    let mut responses = json!({
+        "200": stored(resource, succeeded),
+        "400": problem_response("The body is not JSON"),
+        "409": problem_response("The identifier or a unique key is taken"),
+        "422": problem_response("The body does not fit its schema, or the record breaks a rule")
+    });
+    let mut description = Vec::new();
+    if resource.identifier.is_some() {
+        description.push("The identifier in the body and the one in the URL are the same.");
+    }
+    if creates {
+        responses["201"] = stored(resource, "The record as created");
+    }
+    if updates || resource.is_beneath_a_record() {
+        responses["404"] =
+            problem_response("There is no such record, or the caller may not see it");
+    }
+    if updates {
+        description.push("An update leaves out the identified parts the record holds.");
+        responses["428"] = problem_response(
+            "The record exists and differs, and `If-Match` does not say which is meant",
+        );
+        if resource.revisioned {
+            responses["412"] = changed(resource);
+        }
+    }
+    let mut put = json!({
+        "operationId": format!("put{}", ids.record),
+        "tags": [class],
+        "summary": summary,
+        "requestBody": {
+            "required": true,
+            "content": content("application/json", &request_name(&resource.component))
+        },
+        "responses": responses
+    });
+    if !description.is_empty() {
+        put["description"] = json!(description.join(" "));
+    }
+    if updates {
+        let meaning = if creates {
+            "Left out to create; to update"
+        } else {
+            "The record to update"
+        };
+        put["parameters"] = json!([if_match(resource, !creates, meaning)]);
+    }
+    put
+}
+
+/// The header that says which stored version a request means.
+fn if_match(resource: &Resource<'_>, required: bool, meaning: &str) -> Value {
+    let (value, schema) = if resource.revisioned {
+        ("the record's `ETag`", json!({ "type": "string" }))
+    } else {
+        (
+            "`*`, since the record has no revision",
+            json!({ "type": "string", "const": "*" }),
+        )
+    };
+    let mut parameter = json!({
+        "name": "If-Match",
+        "in": "header",
+        "description": format!("{meaning}: {value}"),
+        "schema": schema
+    });
+    if required {
+        parameter["required"] = json!(true);
+    }
+    parameter
+}
+
+/// A response that carries the record.
+fn stored(resource: &Resource<'_>, description: &str) -> Value {
+    with_etag(
+        resource,
+        json!({
+            "description": description,
+            "content": content("application/json", &resource.component)
+        }),
+    )
+}
+
+/// The response to an `If-Match` that names an older revision.
+fn changed(resource: &Resource<'_>) -> Value {
+    with_etag(
+        resource,
+        json!({
+            "description": "`If-Match` is stale; the current record is in the body",
+            "content": content("application/problem+json", &format!("{}Stale", resource.component))
+        }),
+    )
 }
 
 /// `response`, with the record's `ETag` where it has a revision.
@@ -521,7 +869,8 @@ fn stale(component: &str) -> Value {
 }
 
 /// The components the requests need beside the records' own: one per
-/// resource, and one per part a request holds that differs from the record.
+/// resource that takes a request, and one per part a request holds that
+/// differs from the record.
 fn request_components(
     records: &Map<String, Value>,
     schema: &SchemaDefinition,
@@ -536,11 +885,16 @@ fn request_components(
             })
             .collect();
 
+    let sent: Vec<String> = resources
+        .iter()
+        .filter(|r| r.offers(Operation::Create) || r.offers(Operation::Update))
+        .map(|r| r.component.clone())
+        .collect();
     let mut differ: BTreeSet<String> = requests
         .iter()
         .filter(|(name, (request, _))| records.get(*name) != Some(request))
         .map(|(name, _)| name.clone())
-        .chain(resources.iter().map(|r| r.component.clone()))
+        .chain(sent.iter().cloned())
         .collect();
     // A component that holds one that differs differs too.
     let mut unvisited: Vec<String> = differ.iter().cloned().collect();
@@ -553,7 +907,7 @@ fn request_components(
     }
 
     let mut added = Map::new();
-    let mut reached: Vec<String> = resources.iter().map(|r| r.component.clone()).collect();
+    let mut reached = sent;
     while let Some(name) = reached.pop() {
         if !differ.contains(&name) {
             continue;
@@ -607,9 +961,12 @@ mod tests {
         schema
     }
 
+    fn config(toml: &str) -> OperationsConfig {
+        toml::from_str(toml).expect("operations")
+    }
     /// The operations of a service whose `Depot` paths begin with `/v2`.
     fn v2() -> OperationsConfig {
-        toml::from_str("[roots.Depot]\nprefix = \"/v2\"\n").expect("operations")
+        config("[roots.Depot]\nprefix = \"/v2\"\n")
     }
 
     fn try_document(text: &str, config: OperationsConfig) -> Result<Value, String> {
@@ -638,6 +995,14 @@ mod tests {
     const ITEM: &str = "  Item:\n    attributes:\n      id: {identifier: true}\n";
     const ITEMS: &str = "      items: {range: Item, multivalued: true, inlined_as_list: true}\n";
 
+    /// `slot`, holding a list of `class` records.
+    fn list_of(slot: &str, class: &str) -> String {
+        format!("      {slot}: {{range: {class}, multivalued: true, inlined_as_list: true}}\n")
+    }
+    /// An identified class with these slots besides.
+    fn identified(class: &str, slots: &str) -> String {
+        format!("  {class}:\n    attributes:\n      id: {{identifier: true}}\n{slots}")
+    }
     fn conforms_to_openapi_3_1(document: &Value) -> Result<(), String> {
         let official: Value = serde_json::from_str(OPENAPI_3_1).expect("the official schema");
         jsonschema::validator_for(&official)
@@ -1074,7 +1439,9 @@ mod tests {
                 holding(
                     ITEMS,
                     &format!(
-                        "{ITEM}      parts: {{range: Part, multivalued: true, inlined: true}}\n      \
+                        "{ITEM}      box: {{range: Box, inlined: true}}\n  \
+                         Box:\n    attributes:\n      \
+                         parts: {{range: Part, multivalued: true, inlined: true}}\n      \
                          others: {{range: part input, multivalued: true, inlined: true}}\n  \
                          Part:\n    attributes:\n      id: {{identifier: true}}\n      \
                          rev: {{range: integer, annotations: {{server_assigned: revision}}}}\n  \
@@ -1221,7 +1588,7 @@ mod tests {
                     ),
                     &format!("{ITEM}{}{root_s}", ITEM.replace("Item", "RItem")),
                 ),
-                "`readRItem`",
+                "`deleteRItem`",
                 ["`R.items`", "`R.more`"],
             ),
         ] {
@@ -1344,7 +1711,7 @@ mod tests {
             ),
         ] {
             let text = holding(root_slots, classes);
-            let notes = classes_without_operations(&schema(&text));
+            let notes = classes_without_operations(&schema(&text), &OperationsConfig::default());
 
             let [note] = notes.as_slice() else {
                 panic!("one note for {text}, not {notes:?}");
@@ -1366,7 +1733,7 @@ mod tests {
         );
 
         assert_eq!(
-            classes_without_operations(&schema(&text)),
+            classes_without_operations(&schema(&text), &OperationsConfig::default()),
             Vec::<String>::new()
         );
     }
@@ -1417,7 +1784,7 @@ mod tests {
         );
 
         let error = try_document(&text, OperationsConfig::default()).expect_err("refused");
-        for name in ["`readNamedThing`", "`R.items`", "`R.more`"] {
+        for name in ["`deleteNamedThing`", "`R.items`", "`R.more`"] {
             assert!(error.contains(name), "`{error}` names {name}");
         }
     }
@@ -1427,9 +1794,11 @@ mod tests {
         for prefix in ["v2", "/v2/", "/my api"] {
             let root = RootOperations {
                 prefix: prefix.to_string(),
+                ..Default::default()
             };
             let config = OperationsConfig {
                 roots: BTreeMap::from([("Depot".to_string(), root)]),
+                ..Default::default()
             };
 
             let error = try_document(DEPOT, config).expect_err(prefix);
@@ -1439,41 +1808,602 @@ mod tests {
         }
     }
 
+    /// The paths of `document`, sorted.
+    fn urls(document: &Value) -> Vec<&str> {
+        let paths = document["paths"].as_object().expect("paths");
+        paths.keys().map(String::as_str).collect()
+    }
+
+    /// A root holding `a` records, which hold `b` records, which hold `c`.
+    fn three_deep() -> String {
+        holding(
+            &list_of("as", "A"),
+            &[
+                "  A:\n    attributes:\n      code: {identifier: true, range: integer}\n",
+                &list_of("bs", "B"),
+                &identified("B", &list_of("cs", "C")),
+                &identified("C", ""),
+            ]
+            .concat(),
+        )
+    }
+
     #[test]
-    fn identified_parts_a_resource_holds_are_named_as_having_no_paths() {
-        let part = |name: &str, slots: &str| format!("{}{slots}", ITEM.replace("Item", name));
+    fn a_part_is_served_beneath_its_holder_and_takes_both_identifiers() {
+        let document = depot();
+
+        assert_eq!(
+            operations(&document, "/v2/shipments/{shipment_id}/parcels"),
+            [operation(
+                "get",
+                "listParcels",
+                &["path shipment_id!", "query cursor", "query limit"],
+                &["200", "400", "404"]
+            )]
+        );
+        let item: Vec<_> = operations(&document, "/v2/shipments/{shipment_id}/parcels/{id}")
+            .into_iter()
+            .map(|(method, id, parameters, _)| (method, id, parameters[..2].join(" ")))
+            .collect();
+        assert_eq!(
+            item,
+            [
+                ("delete", "deleteParcel"),
+                ("get", "readParcel"),
+                ("put", "putParcel")
+            ]
+            .map(|(method, id)| (
+                method.into(),
+                id.into(),
+                "path shipment_id! path id!".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_part_of_a_part_takes_the_identifier_of_each_holder_as_that_holder_writes_it() {
+        let document = document(&three_deep());
+
+        assert_eq!(
+            urls(&document),
+            [
+                "/as",
+                "/as/{a_code}/bs",
+                "/as/{a_code}/bs/{b_id}/cs",
+                "/as/{a_code}/bs/{b_id}/cs/{id}",
+                "/as/{a_code}/bs/{id}",
+                "/as/{code}",
+            ]
+        );
+        let parameters = &document["paths"]["/as/{a_code}/bs/{b_id}/cs/{id}"]["parameters"];
+        let types: Vec<_> = (0..3)
+            .map(|i| (&parameters[i]["name"], &parameters[i]["schema"]["type"]))
+            .collect();
+        assert_eq!(
+            types,
+            [
+                (&json!("a_code"), &json!("integer")),
+                (&json!("b_id"), &json!("string")),
+                (&json!("id"), &json!("string")),
+            ]
+        );
+    }
+
+    /// OpenAPI's own schema does not compare a URL with its parameters.
+    #[test]
+    fn every_url_declares_exactly_the_parameters_it_names() {
+        let with_root = config("[roots.Depot]\noperations = [\"read\", \"update\"]\n");
+        for document in [
+            depot(),
+            document(&three_deep()),
+            try_document(DEPOT, with_root).expect("a document"),
+        ] {
+            assert_eq!(conforms_to_openapi_3_1(&document), Ok(()));
+            for (url, item) in document["paths"].as_object().expect("paths") {
+                let named: Vec<&str> = url
+                    .split('/')
+                    .filter_map(|segment| segment.strip_prefix('{')?.strip_suffix('}'))
+                    .collect();
+                let declared: Vec<&str> = item["parameters"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|parameter| parameter["name"].as_str().expect("a name"))
+                    .collect();
+                assert_eq!(declared, named, "`{url}`");
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_with_no_identifier_has_no_url_and_is_in_its_holders_component() {
+        let document = depot();
+
+        let naming_notes: Vec<_> = urls(&document)
+            .into_iter()
+            .filter(|url| url.contains("note"))
+            .collect();
+        assert_eq!(naming_notes, Vec::<&str>::new());
+        for holder in ["Shipment", "ShipmentInput"] {
+            let mut found = BTreeSet::new();
+            refs(&document["components"]["schemas"][holder], &mut found);
+            assert!(
+                found.contains("#/components/schemas/Note"),
+                "`{holder}` holds {found:?}"
+            );
+        }
+        assert_eq!(
+            classes_without_operations(&schema(DEPOT), &OperationsConfig::default()),
+            Vec::<String>::new(),
+            "a note is served with its shipment, so nothing is left out"
+        );
+    }
+
+    #[test]
+    fn a_class_that_holds_itself_within_a_resource_gets_no_paths_and_is_named_once() {
+        for (classes, endless) in [
+            (
+                identified("Folder", &list_of("folders", "Folder")),
+                vec!["Folder"],
+            ),
+            (
+                identified("Folder", &list_of("inner", "Inner"))
+                    + &identified("Inner", &list_of("folders", "Folder")),
+                vec!["Folder", "Inner"],
+            ),
+        ] {
+            let text = holding(
+                ITEMS,
+                &format!("{ITEM}{}{classes}", list_of("folders", "Folder")),
+            );
+
+            assert_eq!(urls(&document(&text)), ["/items", "/items/{id}"], "{text}");
+            let notes = classes_without_operations(&schema(&text), &OperationsConfig::default());
+            assert_eq!(notes.len(), endless.len(), "{notes:?}");
+            for (note, class) in notes.iter().zip(endless) {
+                assert!(
+                    note.contains(&format!("`{class}`")) && note.contains("itself"),
+                    "`{note}` names `{class}` and says why"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_no_url_can_reach_is_named_with_its_slot_its_holder_and_the_reason() {
+        let text = holding(
+            ITEMS,
+            &[
+                ITEM,
+                "      box: {range: Box}\n      made_by: {range: Cited}\n      \
+                 either: {any_of: [{range: Choice}, {range: string}], inlined: true}\n      \
+                 label: {range: Label, inlined: true}\n      \
+                 cites: {any_of: [{range: Cited}, {range: string}]}\n      \
+                 sizes: {any_of: [{range: Size}, {range: string}], inlined: true}\n",
+                &list_of("ideas", "Idea"),
+                &list_of("first", "Twice"),
+                &list_of("second", "Twice"),
+                "  Box:\n    attributes:\n",
+                &list_of("parts", "Part"),
+                &identified("Part", ""),
+                &identified("Cited", ""),
+                "  Size:\n    attributes:\n      width: {}\n",
+                &identified("Choice", &list_of("options", "Option")),
+                &identified("Option", ""),
+                &identified("Label", &list_of("marks", "Mark")),
+                &identified("Mark", ""),
+                &identified("Twice", &list_of("halves", "Half")),
+                &identified("Half", ""),
+                &identified("Idea", "")
+                    .replace("    attributes", "    abstract: true\n    attributes"),
+            ]
+            .concat(),
+        );
+        let notes = classes_without_operations(&schema(&text), &OperationsConfig::default());
+
+        let expected = [
+            ("parts", "Box", "no URL of its own"),
+            ("either", "Item", "any_of"),
+            ("label", "Item", "one record"),
+            ("marks", "Label", "no URL of its own"),
+            ("options", "Choice", "no URL of its own"),
+            ("halves", "Twice", "no URL of its own"),
+            ("ideas", "Item", "abstract"),
+            ("second", "Item", "more than one collection"),
+        ];
+        for (slot, holder, reason) in expected {
+            let named = [slot, holder].map(|name| format!("`{name}`"));
+            let about: Vec<_> = notes
+                .iter()
+                .filter(|note| named.iter().all(|name| note.contains(name)))
+                .collect();
+            let [note] = about.as_slice() else {
+                panic!("one note names {named:?}: {notes:#?}");
+            };
+            assert!(note.contains(reason), "`{note}` says why: {reason}");
+        }
+        assert_eq!(notes.len(), expected.len(), "{notes:#?}");
+        assert_eq!(urls(&document(&text)), ["/items", "/items/{id}"]);
+    }
+
+    #[test]
+    fn a_part_left_out_beneath_two_roots_is_named_once() {
         let text = holding(
             ITEMS,
             &format!(
-                "{ITEM}      box: {{range: Box}}\n      made_by: {{range: Cited}}\n      \
-                 either: {{any_of: [{{range: Choice}}, {{range: string}}], inlined: true}}\n  \
-                 Box:\n    attributes:\n      \
-                 parts: {{range: Part, multivalued: true, inlined_as_list: true}}\n{}{}{}{}",
-                part("Part", "      inner: {range: Inner, inlined: true}\n"),
-                part("Inner", "      again: {range: Part, inlined: true}\n"),
-                part("Cited", ""),
-                part("Choice", ""),
+                "{ITEM}      box: {{range: Box, inlined: true}}\n{}",
+                identified("Box", "")
             ),
-        );
-        let notes = classes_without_operations(&schema(&text));
+        ) + "  S:\n    tree_root: true\n    attributes:\n"
+            + &list_of("things", "Item");
 
-        for (class, slot, holder) in [
-            ("Part", "parts", "Box"),
-            ("Inner", "inner", "Part"),
-            ("Part", "again", "Inner"),
-            ("Choice", "either", "Item"),
+        let notes = classes_without_operations(&schema(&text), &OperationsConfig::default());
+
+        assert_eq!(notes.len(), 1, "{notes:?}");
+    }
+
+    #[test]
+    fn a_class_with_no_revision_takes_only_a_star_as_its_if_match() {
+        let plain = document(&holding(ITEMS, ITEM));
+        let depot = depot();
+        let if_match = |item: &Value, method: &str| {
+            let parameter = item[method]["parameters"][0].clone();
+            assert_eq!(parameter["name"], "If-Match");
+            (
+                parameter["required"] == json!(true),
+                parameter["schema"].clone(),
+            )
+        };
+        let star = json!({ "type": "string", "const": "*" });
+        let any = json!({ "type": "string" });
+
+        let item = &plain["paths"]["/items/{id}"];
+        assert_eq!(
+            if_match(item, "put"),
+            (false, star.clone()),
+            "a create has none"
+        );
+        assert_eq!(if_match(item, "delete"), (true, star));
+        let revisioned = &depot["paths"]["/v2/shipments/{id}"];
+        assert_eq!(if_match(revisioned, "put"), (false, any.clone()));
+        assert_eq!(if_match(revisioned, "delete"), (true, any));
+    }
+
+    /// The methods at each of the carrier's URLs, and the components beside
+    /// `Carrier` that only its operations use.
+    #[test]
+    fn a_resource_has_only_the_operations_its_entry_lists() {
+        for (listed, collection, item, components) in [
+            (
+                r#""read", "list""#,
+                vec!["get"],
+                vec!["get"],
+                vec!["CarrierPage"],
+            ),
+            (r#""list""#, vec!["get"], vec![], vec!["CarrierPage"]),
+            (r#""delete""#, vec![], vec!["delete"], vec!["CarrierStale"]),
+            (r#""create""#, vec![], vec!["put"], vec!["CarrierInput"]),
+            (
+                r#""update""#,
+                vec![],
+                vec!["put"],
+                vec!["CarrierInput", "CarrierStale"],
+            ),
+            ("", vec![], vec![], vec![]),
         ] {
-            let named = [class, slot, holder].map(|name| format!("`{name}`"));
+            let offered = config(&format!("[resources.Carrier]\noperations = [{listed}]\n"));
+            let document = try_document(DEPOT, offered).expect("a document");
+            let methods = |url: &str| -> Vec<String> {
+                match document["paths"].get(url) {
+                    Some(_) => operations(&document, url)
+                        .into_iter()
+                        .map(|o| o.0)
+                        .collect(),
+                    None => Vec::new(),
+                }
+            };
+
+            assert_eq!(methods("/carriers"), collection, "[{listed}]");
+            assert_eq!(methods("/carriers/{id}"), item, "[{listed}]");
+            let added: Vec<_> = document["components"]["schemas"]
+                .as_object()
+                .expect("components")
+                .keys()
+                .filter_map(|name| name.strip_prefix("Carrier").map(|_| name.as_str()))
+                .filter(|name| *name != "Carrier")
+                .collect();
+            assert_eq!(added, components, "[{listed}]");
+            assert_eq!(methods("/shipments/{id}"), ["delete", "get", "put"]);
+            assert_eq!(conforms_to_openapi_3_1(&document), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_service_with_no_operations_at_all_adds_nothing_to_the_document() {
+        let none = config("[resources.Item]\noperations = []\n");
+        let document = try_document(&holding(ITEMS, ITEM), none).expect("a document");
+
+        let components = document["components"]["schemas"]
+            .as_object()
+            .expect("components");
+        assert_eq!(components.keys().collect::<Vec<_>>(), ["Item", "R"]);
+        assert_eq!(document["paths"], json!({}));
+    }
+
+    /// One `PUT` creates and updates, so what it takes and answers follows
+    /// from which of the two is offered.
+    #[test]
+    fn a_put_that_only_creates_or_only_updates_says_so() {
+        for (listed, if_match, statuses) in [
+            ("create", None, vec!["200", "201", "400", "409", "422"]),
+            (
+                "update",
+                Some("header If-Match!"),
+                vec!["200", "400", "404", "409", "412", "422", "428"],
+            ),
+        ] {
+            let offered = config(&format!(
+                "[resources.Shipment]\noperations = [\"{listed}\"]\n\
+                 [resources.Parcel]\noperations = [\"{listed}\"]\n"
+            ));
+            let document = try_document(DEPOT, offered).expect("a document");
+
+            let parameters: Vec<&str> = std::iter::once("path id!").chain(if_match).collect();
             assert_eq!(
-                notes
-                    .iter()
-                    .filter(|note| named.iter().all(|name| note.contains(name)))
-                    .count(),
-                1,
-                "one note names {named:?}: {notes:?}"
+                operations(&document, "/shipments/{id}"),
+                [operation("put", "putShipment", &parameters, &statuses)]
+            );
+            let parcel = &operations(&document, "/shipments/{shipment_id}/parcels/{id}")[0];
+            assert!(
+                parcel.3.contains(&"404".to_string()),
+                "its shipment may not exist: {parcel:?}"
             );
         }
-        assert_eq!(notes.len(), 4, "{notes:?}");
+    }
+
+    #[test]
+    fn a_put_has_a_description_only_where_there_is_something_to_describe() {
+        let create = "operations = [\"create\"]\n";
+        let offered = config(&format!(
+            "[roots.Depot]\n{create}[resources.Carrier]\n{create}"
+        ));
+        let document = try_document(DEPOT, offered).expect("a document");
+
+        let described = |url: &str| document["paths"][url]["put"].get("description").is_some();
+        assert!(!described("/depot"), "a root has no identifier in its URL");
+        assert!(described("/carriers/{id}"));
+    }
+
+    #[test]
+    fn a_resource_with_no_operations_keeps_the_paths_of_its_parts() {
+        let none = config("[resources.Shipment]\noperations = []\n");
+        let document = try_document(DEPOT, none).expect("a document");
+
+        let shipments: Vec<_> = urls(&document)
+            .into_iter()
+            .filter(|url| url.starts_with("/shipments"))
+            .collect();
+        assert_eq!(
+            shipments,
+            [
+                "/shipments/{shipment_id}/parcels",
+                "/shipments/{shipment_id}/parcels/{id}"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_no_url_can_have_is_refused_only_where_a_url_would_have_it() {
+        let parts = list_of("my parts", "Part");
+        let text = holding(ITEMS, &format!("{ITEM}{parts}{}", identified("Part", "")));
+        let held = holding(
+            ITEMS,
+            &(identified("Item", "").replace("id:", "my/id:")
+                + &list_of("parts", "Part")
+                + &identified("Part", "")),
+        );
+        let off = |class: &str| format!("[resources.{class}]\noperations = []\n");
+
+        let error = try_document(&text, config("")).expect_err("refused");
+        assert!(error.contains("`my parts`"), "{error}");
+        assert!(try_document(&text, config(&off("Part"))).is_ok());
+
+        let error = try_document(&held, config(&off("Item"))).expect_err("its parts' URLs have it");
+        assert!(error.contains("`my/id`"), "{error}");
+        let both = off("Item") + &off("Part");
+        assert!(try_document(&held, config(&both)).is_ok());
+    }
+
+    #[test]
+    fn a_root_has_a_url_only_when_it_is_given_operations() {
+        assert!(!urls(&depot()).contains(&"/v2/depot"));
+
+        let all = r#"["read", "create", "update", "delete"]"#;
+        let served = config(&format!(
+            "[roots.Depot]\nprefix = \"/v2\"\noperations = {all}\n"
+        ));
+        let document = try_document(DEPOT, served).expect("a document");
+
+        assert_eq!(
+            operations(&document, "/v2/depot"),
+            [
+                operation(
+                    "delete",
+                    "deleteDepot",
+                    &["header If-Match!"],
+                    &["204", "404", "409", "412", "428"]
+                ),
+                operation("get", "readDepot", &[], &["200", "404"]),
+                operation(
+                    "put",
+                    "putDepot",
+                    &["header If-Match"],
+                    &["200", "201", "400", "404", "409", "412", "422", "428"]
+                ),
+            ]
+        );
+        let schemas = document["components"]["schemas"]
+            .as_object()
+            .expect("components");
+        assert!(schemas.contains_key("DepotInput") && !schemas.contains_key("DepotPage"));
+        assert_eq!(
+            operations(&document, "/v2/shipments")[0].1,
+            "listShipments",
+            "what the root holds keeps its paths"
+        );
+    }
+
+    #[test]
+    fn a_root_with_no_identifier_can_be_served_under_a_url_made_of_its_words() {
+        let text = holding("      motto: {}\n", "").replace("  R:\n", "  HomePage:\n");
+        let served = config("[roots.HomePage]\noperations = [\"read\"]\n");
+
+        assert_eq!(
+            classes_without_operations(&schema(&text), &served),
+            Vec::<String>::new()
+        );
+        let document = try_document(&text, served).expect("a document");
+        assert_eq!(
+            operations(&document, "/home_page"),
+            [operation("get", "readHomePage", &[], &["200", "404"])]
+        );
+    }
+
+    #[test]
+    fn an_entry_for_what_is_no_resource_is_refused_naming_the_class() {
+        for class in ["Note", "Warehouse", "Depot"] {
+            let entry = config(&format!("[resources.{class}]\noperations = [\"read\"]\n"));
+            let error = try_document(DEPOT, entry).expect_err(class);
+            assert!(error.contains(&format!("`{class}`")), "`{error}`");
+            assert_eq!(
+                error.contains("operations.roots.Depot"),
+                class == "Depot",
+                "a root is told where its operations go: `{error}`"
+            );
+        }
+        let listed = config("[roots.Depot]\noperations = [\"list\"]\n");
+        let error = try_document(DEPOT, listed).expect_err("refused");
+        assert!(
+            error.contains("`Depot`") && error.contains("list"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_shared_url_is_refused_naming_both_until_a_prefix_parts_them() {
+        let two_roots = holding(ITEMS, &identified("Item", &list_of("parts", "Part")))
+            + &identified("Part", "")
+            + "  S:\n    tree_root: true\n    attributes:\n"
+            + &list_of("items", "Thing")
+            + &identified("Thing", &list_of("parts", "Part"));
+        let parts_in_one = holding(ITEMS, &identified("Item", &list_of("parts", "Part")))
+            + &identified("Part", "")
+            + "  S:\n    tree_root: true\n    attributes:\n"
+            + &list_of("items", "Thing")
+            + &identified("Thing", "");
+        let root_and_slot = holding(&ITEMS.replace("items", "r"), ITEM);
+        let reading_r = "[roots.R]\noperations = [\"read\"]\n";
+        for (text, clashing, parted, names) in [
+            (
+                &two_roots,
+                "",
+                "[roots.S]\nprefix = \"/s\"\n",
+                ["`R.items`", "`S.items`", "`/items`"],
+            ),
+            // The holders offer nothing, and their parts still meet.
+            (
+                &two_roots,
+                "[resources.Item]\noperations = []\n[resources.Thing]\noperations = []\n",
+                "[roots.S]\nprefix = \"/s\"\n",
+                ["`R.items`", "`S.items`", "`/items`"],
+            ),
+            // `/items` would list one class and `/items/{id}` read the other.
+            (
+                &two_roots,
+                "[resources.Item]\noperations = [\"read\"]\n\
+                 [resources.Thing]\noperations = [\"list\"]\n\
+                 [resources.Part]\noperations = []\n",
+                "[roots.S]\nprefix = \"/s\"\n",
+                ["`R.items`", "`S.items`", "`/items`"],
+            ),
+            // `/items/{id}` would be a `Thing`, and hold the parts of an `Item`.
+            (
+                &parts_in_one,
+                "[resources.Item]\noperations = []\n",
+                "[resources.Item]\noperations = []\n[resources.Part]\noperations = []\n",
+                ["`R.items`", "`S.items`", "`/items`"],
+            ),
+            (&root_and_slot, reading_r, "", ["`R`", "`R.r`", "`/r`"]),
+            (
+                &root_and_slot,
+                "[roots.R]\noperations = [\"read\"]\n[resources.Item]\noperations = [\"read\"]\n",
+                "[resources.Item]\noperations = [\"read\"]\n",
+                ["`R`", "`R.r`", "`/r`"],
+            ),
+        ] {
+            let error = try_document(text, config(clashing)).expect_err(clashing);
+            for name in names {
+                assert!(error.contains(name), "`{error}` names {name}");
+            }
+            assert!(try_document(text, config(parted)).is_ok(), "{parted}");
+        }
+    }
+
+    #[test]
+    fn a_url_that_would_name_one_parameter_twice_is_refused_naming_it() {
+        let text = holding(
+            ITEMS,
+            &format!(
+                "{ITEM}{}  Part:\n    attributes:\n      item_id: {{identifier: true}}\n",
+                list_of("parts", "Part")
+            ),
+        );
+
+        let error = try_document(&text, OperationsConfig::default()).expect_err("refused");
+
+        for name in ["`item_id`", "`R.items.parts`"] {
+            assert!(error.contains(name), "`{error}` names {name}");
+        }
+    }
+
+    #[test]
+    fn a_class_held_in_several_places_gets_operation_ids_naming_as_few_holders_as_tell_them_apart()
+    {
+        let text = holding(
+            &(list_of("items", "Item") + &list_of("boxes", "Box")),
+            &(identified("Item", &list_of("parts", "Part"))
+                + &identified("Box", &list_of("parts", "Part"))
+                + &identified("Part", "")),
+        ) + "  S:\n    tree_root: true\n    attributes:\n"
+            + &list_of("kept", "Item");
+        let document = document(&text);
+
+        for (url, id) in [
+            ("/items/{item_id}/parts", "listRItemParts"),
+            ("/kept/{item_id}/parts", "listSItemParts"),
+            ("/boxes/{box_id}/parts", "listBoxParts"),
+            ("/boxes/{box_id}/parts/{id}", "deleteBoxPart"),
+            ("/boxes", "listBoxes"),
+            ("/kept", "listSKept"),
+        ] {
+            assert_eq!(operations(&document, url)[0].1, id, "`{url}`");
+        }
+
+        let listed = config("[resources.Part]\noperations = [\"list\"]\n");
+        let document = try_document(&text, listed).expect("a document");
+        let parts: Vec<_> = urls(&document)
+            .into_iter()
+            .filter(|url| url.contains("/parts"))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                "/boxes/{box_id}/parts",
+                "/items/{item_id}/parts",
+                "/kept/{item_id}/parts"
+            ],
+            "an entry holds wherever the class is held"
+        );
     }
 
     #[test]
@@ -1486,7 +2416,7 @@ mod tests {
                 "no `tree_root` class holds",
             ),
         ] {
-            let notes = classes_without_operations(&schema(&text));
+            let notes = classes_without_operations(&schema(&text), &OperationsConfig::default());
 
             assert_eq!(document(&text)["paths"], json!({}));
             let [note] = notes.as_slice() else {

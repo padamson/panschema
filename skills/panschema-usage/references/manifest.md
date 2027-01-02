@@ -113,26 +113,93 @@ Run `panschema migrate` to add to it.
 
 ### `[generate.<name>.operations]` — a service's paths
 
+The section adds paths to the `openapi` output, and an entry without that
+output refuses it. Both tables in it are keyed by class name:
+
+| Key | Value | Left out |
+|---|---|---|
+| `roots.<Class>.prefix` | What the URLs of everything that `tree_root` class holds begin with: `""`, or a path that begins with `/` and does not end with one | `""` |
+| `roots.<Class>.operations` | The operations on the root record itself, from `read`, `create`, `update`, and `delete`. `list` is refused, since a request acts for one root record | The root record has no URL |
+| `resources.<Class>.operations` | The operations on the class's records, wherever they are held, from `list`, `read`, `create`, `update`, and `delete`. `[]` leaves out the class's own paths and keeps its parts'. A class that is not a resource is refused | All five |
+
+A **resource** is a class with an identifier whose records a root, or another
+resource, holds inline in a multivalued slot. Its URLs follow from where it
+is held:
+
+| Records | The collection (`list`) | One record (the other operations) |
+|---|---|---|
+| Held by a root | `<prefix>/<slot>` | `<prefix>/<slot>/{<identifier>}` |
+| Held by another resource | `<holder>/<slot>` | `<holder>/<slot>/{<identifier>}` |
+| The root itself | none | `<prefix>/<class>` |
+
+`<slot>` is the slot that holds the records, and `<identifier>` the name of
+the class's identifier slot. `<holder>` is the URL of one holding record, with
+its parameter renamed `{<class>_<identifier>}` so that no two in a URL are
+alike. Class names are in snake case. A part with no identifier has no URL,
+and travels in the record that holds it.
+
+For example, in this schema a depot holds carriers and shipments, and a
+shipment holds parcels:
+
+```yaml
+classes:
+  Depot:
+    tree_root: true
+    attributes:
+      carriers: {range: Carrier, multivalued: true, inlined_as_list: true}
+      shipments: {range: Shipment, multivalued: true, inlined_as_list: true}
+  Carrier:
+    attributes:
+      id: {identifier: true}
+  Shipment:
+    attributes:
+      id: {identifier: true}
+      parcels: {range: Parcel, multivalued: true, inlined_as_list: true}
+  Parcel:
+    attributes:
+      id: {identifier: true}
+```
+
+With this manifest, whose service only reads carriers and also serves the
+depot's own record:
+
 ```toml
 [generate.depot]
 openapi = "api/openapi.json"
 
 [generate.depot.operations.roots.Depot]
 prefix = "/v2"
+operations = ["read", "update"]
+
+[generate.depot.operations.resources.Carrier]
+operations = ["list", "read"]
 ```
 
-Each key under `roots` is a `tree_root` class; a root left out of it has
-the prefix `""`. Every class with an identifier that a root holds inline in
-a multivalued slot gets a list at
-`<prefix>/<slot>` and read, put, and delete at `<prefix>/<slot>/{id}`.
-`prefix` is `""`, or a path that begins with `/` and does not end
-with one. `generate` warns with the reason for each held class that gets no
-paths (no identifier, abstract, held in two places), for identified records
-that another record holds rather than a root, and for a schema with no
-`tree_root` class. It refuses the entry
-when two classes would share a URL or a schema class's component would have
-the name of one the document adds (`ShipmentInput`, from a class
-`ShipmentInput` or `shipment input`).
+the document has these paths:
+
+| Path | Methods |
+|---|---|
+| `/v2/depot` | `GET`, `PUT` |
+| `/v2/carriers` | `GET` |
+| `/v2/carriers/{id}` | `GET` |
+| `/v2/shipments` | `GET` |
+| `/v2/shipments/{id}` | `GET`, `PUT`, `DELETE` |
+| `/v2/shipments/{shipment_id}/parcels` | `GET` |
+| `/v2/shipments/{shipment_id}/parcels/{id}` | `GET`, `PUT`, `DELETE` |
+
+`create` and `update` are both the `PUT`: with no `If-Match` it creates, with
+one it updates.
+
+`generate` warns, with the reason, about identified records that get no
+paths: an abstract class, one held in two collections of one record, in a
+single-valued slot, through an `any_of`, or beneath a record that has no URL,
+and a class that holds itself. It also warns about a root's records with no
+identifier, and a schema with no `tree_root` class. It refuses the entry
+when two resources would share a URL, whichever operations each offers (give
+their roots different prefixes),
+or a schema class's component would have
+the name of one the document adds: `<Class>Input`, `<Class>Page`,
+`<Class>Stale`, or `Problem`.
 
 Mark what the server fills in on the schema's slots, so that no client can
 send it:
@@ -145,7 +212,8 @@ updated_at: {range: datetime, annotations: {server_assigned: updated_at}}
 
 Such a slot is `readOnly` in the record and absent from the request's
 component. A class with a `revision` slot also gets an `ETag`, and a stale
-`If-Match` answers `412` with the current record.
+`If-Match` answers `412` with the current record. One without has no `ETag`,
+and its update and delete take `If-Match: *`.
 
 ## `[check.<name>]` — what gets verified
 

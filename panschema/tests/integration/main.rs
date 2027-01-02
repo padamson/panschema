@@ -8800,17 +8800,17 @@ fn an_operations_section_adds_the_paths_of_what_a_root_holds_and_check_covers_th
             "/v2/products/{id}",
             "/v2/shipments",
             "/v2/shipments/{id}",
+            "/v2/shipments/{shipment_id}/parcels",
+            "/v2/shipments/{shipment_id}/parcels/{id}",
         ]
     );
     let stderr = stderr_of(&out);
-    for slot in ["`remarks`", "`parcels`"] {
-        assert!(
-            stderr
-                .lines()
-                .any(|line| line.starts_with("warning:") && line.contains(slot)),
-            "{slot}, whose records get no paths, is named; stderr: {stderr}"
-        );
-    }
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.starts_with("warning:") && line.contains("`remarks`")),
+        "`remarks`, whose records get no paths, is named; stderr: {stderr}"
+    );
     assert_eq!(
         run_in(consumer, &["generate", "--check"]).status.code(),
         Some(0),
@@ -8864,6 +8864,11 @@ fn a_document_that_cannot_be_written_stops_the_entry_before_any_output() {
         (clash.as_str(), openapi("Depot"), "class `ShipmentInput`"),
         (unknown.as_str(), openapi("Depot"), "slot `revision`"),
         (DEPOT_SERVICE, openapi("Warehouse"), "names `Warehouse`"),
+        (
+            DEPOT_SERVICE,
+            openapi("Depot") + "[generate.depot.operations.resources.Note]\noperations = []\n",
+            "names `Note`",
+        ),
         (one_name.as_str(), json_schema, "`Note` and `note`"),
     ] {
         let tmp = depot_consumer(

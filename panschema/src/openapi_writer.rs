@@ -61,9 +61,10 @@ impl OpenApiWriter {
     ///       id: {identifier: true}
     /// ",
     /// )?;
-    /// let root = RootOperations { prefix: "/v2".to_string() };
+    /// let root = RootOperations { prefix: "/v2".to_string(), ..Default::default() };
     /// let operations = OperationsConfig {
     ///     roots: [("Depot".to_string(), root)].into(),
+    ///     ..Default::default()
     /// };
     ///
     /// let document = OpenApiWriter::new().with_operations(operations).document(&schema)?;

@@ -111,6 +111,10 @@ prefix = "/v2"
 operations = ["read", "list"]
 ```
 
+The operations are `list`, `read`, `create`, `update`, and `delete`. A
+resource offers all of them unless its entry lists some, and `[]` leaves out
+its paths without leaving out its parts'.
+
 Without an `operations` section, the output is what it is today: components
 and no paths. LinkML has no notion of an operation, so a schema alone is not
 enough to say that a service exists.
@@ -143,7 +147,10 @@ stop at. It gets no paths, and `generate` says so. The same goes for the other
 classes the data store leaves out (feature 64).
 
 A root is not a resource by default. It is what a request acts for, and
-creating one is usually part of signing up. `operations` can turn it on.
+creating one is usually part of signing up. `operations` under
+`roots.Depot` turns it on, at `/v2/depot`. That URL has no identifier, since a
+request acts for one root record, as the URLs of what the root holds already
+assume, and a root cannot be listed for the same reason.
 
 Each operation has an `operationId` and one tag per resource, because the
 generators that read the document name functions and group them by those.
@@ -215,29 +222,33 @@ from a document nobody wrote by hand.
   `openapi-to-rust` 0.12.0 types the field as arbitrary JSON; with it, the
   field is a Rust enum.
 - `server_assigned` is modeled here, and features 64 and 65 read it.
-- Until slice 2 gives parts their own paths, `generate` warns about each slot
-  that holds identified records within a resource.
 
 ### Slice 2: Parts, roots, and exceptions
 
-**Status:** Not Started
+**Status:** Completed
 
 **User Value:** The document covers every kind of record in the schema, and
 leaves out the operations a service does not offer.
 
 **Acceptance Criteria:**
-- [ ] A parcel's paths are beneath its shipment's, and take both identifiers.
-- [ ] A part with no identifier has no path, and appears in the component of
+- [x] A parcel's paths are beneath its shipment's, and take both identifiers.
+- [x] A part with no identifier has no path, and appears in the component of
   the record that holds it.
-- [ ] A class that holds itself gets no paths, and the message names it.
-- [ ] A class without a revision has no `ETag` in its responses, and its
+- [x] A class that holds itself gets no paths, and the message names it.
+- [x] A class without a revision has no `ETag` in its responses, and its
   update and delete require `If-Match: *`.
-- [ ] A resource whose manifest entry lists some operations has only those.
-- [ ] A root has paths only when the manifest gives it operations.
-- [ ] A manifest entry for a class that is not a resource is refused, and the
+- [x] A resource whose manifest entry lists some operations has only those.
+- [x] A root has paths only when the manifest gives it operations.
+- [x] A manifest entry for a class that is not a resource is refused, and the
   message names the class.
-- [ ] Two resources that would share a URL are refused, and the message names
+- [x] Two resources that would share a URL are refused, and the message names
   both. A `prefix` on a root separates them.
+
+**Notes:**
+- A part held in a single-valued slot, or beneath a record that has no URL,
+  gets no paths, and `generate` names it. An update refuses it like any
+  identified part, so until such a part has a URL it can be written only when
+  its holder is created.
 
 ### Slice 3: One document for the whole service
 
@@ -277,7 +288,7 @@ leaves out the operations a service does not offer.
 | Slice | Priority | Depends On | Status |
 |-------|----------|------------|--------|
 | Slice 1 | Must Have | None | Completed |
-| Slice 2 | Must Have | Slice 1 | Not Started |
+| Slice 2 | Must Have | Slice 1 | Completed |
 | Slice 3 | Must Have | Slice 1 | Not Started |
 
 ---
