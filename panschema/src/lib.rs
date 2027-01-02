@@ -26,6 +26,7 @@ pub mod mdbook;
 /// Backs the `migrate` command; not part of the conversion API.
 #[doc(hidden)]
 pub mod migrations;
+pub mod openapi_fragment;
 pub mod openapi_operations;
 pub mod openapi_writer;
 pub mod owl_model;

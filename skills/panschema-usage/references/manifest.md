@@ -114,10 +114,11 @@ Run `panschema migrate` to add to it.
 ### `[generate.<name>.operations]` — a service's paths
 
 The section adds paths to the `openapi` output, and an entry without that
-output refuses it. Both tables in it are keyed by class name:
+output refuses it. Its `roots` and `resources` tables are keyed by class name:
 
 | Key | Value | Left out |
 |---|---|---|
+| `fragment` | An OpenAPI 3.1 file, in YAML or JSON and relative to the manifest, merged into the document. See below | The document has what the schema says |
 | `roots.<Class>.prefix` | What the URLs of everything that `tree_root` class holds begin with: `""`, or a path that begins with `/` and does not end with one | `""` |
 | `roots.<Class>.operations` | The operations on the root record itself, from `read`, `create`, `update`, and `delete`. `list` is refused, since a request acts for one root record | The root record has no URL |
 | `resources.<Class>.operations` | The operations on the class's records, wherever they are held, from `list`, `read`, `create`, `update`, and `delete`. `[]` leaves out the class's own paths and keeps its parts'. A class that is not a resource is refused | All five |
@@ -200,6 +201,44 @@ their roots different prefixes),
 or a schema class's component would have
 the name of one the document adds: `<Class>Input`, `<Class>Page`,
 `<Class>Stale`, or `Problem`.
+
+The fragment holds what the schema cannot say: sign-in, uploads, actions on a
+record, security schemes, `servers`, and `info`. It may refer to generated
+components and paths, and it need not be a whole document:
+
+```yaml
+info: {title: Depot API}
+security:
+  - session: []
+paths:
+  /v2/shipments/{id}/seal:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      operationId: sealShipment
+      responses:
+        "200":
+          description: The shipment, sealed
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Shipment"}
+components:
+  securitySchemes:
+    session: {type: http, scheme: bearer}
+```
+
+Its `info` goes over the title and version the schema gives, field by field,
+and a top-level `security` covers the generated operations too. Everything
+else only adds: `generate` refuses a path, a component, or an `operationId`
+the document already has, and a path that differs from one only in its
+parameters' names. It also refuses a reference to something the document does
+not have or to another file, a security scheme no one defines, and a field
+OpenAPI 3.1 has no place for at the top level or in `info`, `components`, a
+path, or an operation. What is deeper, such as a response or a parameter, is
+copied as written, so check the document with an OpenAPI validator if you
+write much by hand. Point each reference into `components`: OpenAPI allows
+one into `paths`, and so does `generate`, but Apple's Swift OpenAPI Generator
+refuses it. A change to the fragment is drift under `generate --check`.
 
 Mark what the server fills in on the schema's slots, so that no client can
 send it:

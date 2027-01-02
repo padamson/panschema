@@ -295,6 +295,11 @@ pub struct GenerateConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct OperationsConfig {
+    /// An OpenAPI fragment, in YAML or JSON, whose paths, components,
+    /// security schemes, and `info` go into the document beside the
+    /// generated ones. Relative to the manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fragment: Option<PathBuf>,
     /// Settings for the resources each `tree_root` class holds, by the
     /// class's name. A root not named here takes the defaults.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

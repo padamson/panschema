@@ -944,9 +944,8 @@ struct GenerateOptions<'a> {
     html_page_layout: Option<panschema::html_writer::PageLayout>,
     html_schema_sections: Option<bool>,
     rust_time: Option<&'a str>,
-    /// The operations the OpenAPI document describes, as the manifest
-    /// configures them.
-    operations: Option<&'a panschema::manifest::OperationsConfig>,
+    /// The `openapi` writer, as the manifest configures it.
+    openapi: Option<&'a panschema::openapi_writer::OpenApiWriter>,
     /// Promote load-time diagnostics to hard errors.
     strict: bool,
     /// Name every outbound reference when this run verifies instances.
@@ -1033,15 +1032,23 @@ fn print_projection_gaps(
     }
 }
 
-/// The `openapi` writer, for a service where the entry has `operations`.
+/// The `openapi` writer, for a service where the entry has `operations`,
+/// whose fragment is found from `manifest_dir`.
 fn openapi_writer(
     operations: Option<&panschema::manifest::OperationsConfig>,
-) -> panschema::openapi_writer::OpenApiWriter {
+    manifest_dir: &Path,
+) -> anyhow::Result<panschema::openapi_writer::OpenApiWriter> {
     let writer = panschema::openapi_writer::OpenApiWriter::new();
-    match operations {
-        Some(operations) => writer.with_operations(operations.clone()),
+    let Some(operations) = operations else {
+        return Ok(writer);
+    };
+    let writer = writer.with_operations(operations.clone());
+    Ok(match &operations.fragment {
+        Some(path) => writer.with_fragment(panschema::openapi_fragment::read_fragment(
+            &manifest_dir.join(path),
+        )?),
         None => writer,
-    }
+    })
 }
 
 /// Render an already-loaded `schema` to `output` in `format`, or under
@@ -1062,7 +1069,7 @@ fn write_output(
         html_page_layout,
         html_schema_sections,
         rust_time,
-        operations,
+        openapi,
         check,
         dataset,
         ..
@@ -1216,9 +1223,9 @@ fn write_output(
         RustWriter::with_time_crate(time)
             .write(schema, output)
             .map_err(|e| anyhow::anyhow!("{}", e))?;
-    } else if format.eq_ignore_ascii_case("openapi") {
+    } else if let Some(writer) = openapi.filter(|_| format.eq_ignore_ascii_case("openapi")) {
         use panschema::io::Writer;
-        openapi_writer(operations)
+        writer
             .write(schema, output)
             .map_err(|e| anyhow::anyhow!("{}", e))?;
     } else {
@@ -1486,6 +1493,7 @@ fn generate_from_manifest(
                 .map_err(|e| anyhow::anyhow!("{e}"))
                 .with_context(|| format!("schema `{name}`, format `json-schema`"))?;
         }
+        let mut openapi = None;
         if gen_cfg.openapi.is_some() {
             if let Some(operations) = &gen_cfg.operations {
                 for note in
@@ -1494,10 +1502,14 @@ fn generate_from_manifest(
                     eprintln!("warning: {note}");
                 }
             }
-            openapi_writer(gen_cfg.operations.as_ref())
+            let context = || format!("schema `{name}`, format `openapi`");
+            let writer =
+                openapi_writer(gen_cfg.operations.as_ref(), &manifest_dir).with_context(context)?;
+            writer
                 .document(&schema)
                 .map_err(|e| anyhow::anyhow!("{e}"))
-                .with_context(|| format!("schema `{name}`, format `openapi`"))?;
+                .with_context(context)?;
+            openapi = Some(writer);
         }
         if let Some(html_out) = &gen_cfg.html {
             let html_out = manifest_dir.join(html_out);
@@ -1540,7 +1552,7 @@ fn generate_from_manifest(
         ] {
             let Some(out) = out_opt else { continue };
             let context = || format!("schema `{name}`, format `{format}`");
-            // `rust_time` and `operations` ride along unconditionally; only
+            // `rust_time` and `openapi` ride along unconditionally; only
             // the branch of `write_output` for their format reads each.
             print_projection_gaps(&registry, &schema, format);
             let write = |out: &Path, instances: &[PathBuf], dataset| {
@@ -1552,7 +1564,7 @@ fn generate_from_manifest(
                     format,
                     &GenerateOptions {
                         rust_time: gen_cfg.rust_time.as_deref(),
-                        operations: gen_cfg.operations.as_ref(),
+                        openapi: openapi.as_ref(),
                         check,
                         dataset,
                         ..Default::default()

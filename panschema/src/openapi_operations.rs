@@ -377,17 +377,14 @@ fn paths(
 
 /// `url` with its parameters unnamed: OpenAPI takes two URLs that differ
 /// only in what they call a parameter for one.
-fn without_names(url: &str) -> String {
-    url.split('/')
-        .map(|segment| {
-            if segment.starts_with('{') {
-                "{}"
-            } else {
-                segment
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("/")
+pub(crate) fn without_names(url: &str) -> String {
+    let mut parts = url.split('{');
+    let mut unnamed = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        unnamed.push_str("{}");
+        unnamed.push_str(part.split_once('}').map_or("", |(_, rest)| rest));
+    }
+    unnamed
 }
 
 /// One sentence per slot whose records get no paths, naming their class and
@@ -945,15 +942,15 @@ fn component_refs(value: &Value) -> BTreeSet<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::manifest::RootOperations;
     use crate::openapi_writer::OpenApiWriter;
 
-    const DEPOT: &str = include_str!("../tests/fixtures/depot_service.yaml");
+    pub(crate) const DEPOT: &str = include_str!("../tests/fixtures/depot_service.yaml");
     const OPENAPI_3_1: &str = include_str!("../tests/fixtures/openapi-3.1-2022-10-07.schema.json");
 
-    fn schema(text: &str) -> SchemaDefinition {
+    pub(crate) fn schema(text: &str) -> SchemaDefinition {
         let mut schema: SchemaDefinition = serde_norway::from_str(text).expect("schema");
         crate::linkml_resolve::materialize_default_range(&mut schema);
         schema
@@ -1001,7 +998,7 @@ mod tests {
     fn identified(class: &str, slots: &str) -> String {
         format!("  {class}:\n    attributes:\n      id: {{identifier: true}}\n{slots}")
     }
-    fn conforms_to_openapi_3_1(document: &Value) -> Result<(), String> {
+    pub(crate) fn conforms_to_openapi_3_1(document: &Value) -> Result<(), String> {
         let official: Value = serde_json::from_str(OPENAPI_3_1).expect("the official schema");
         jsonschema::validator_for(&official)
             .expect("the official schema compiles")

@@ -8830,6 +8830,42 @@ fn an_operations_section_adds_the_paths_of_what_a_root_holds_and_check_covers_th
     );
 }
 
+/// The fragment's path is taken from the manifest, and what it says is in the
+/// document, so a change to it is drift.
+#[test]
+fn a_fragment_is_merged_into_the_document_and_a_change_to_it_is_drift() {
+    let tmp = depot_consumer(
+        DEPOT_SERVICE,
+        "[generate.depot]\nopenapi = \"openapi.json\"\n\n\
+         [generate.depot.operations]\nfragment = \"api/extra.yaml\"\n\n\
+         [generate.depot.operations.roots.Depot]\nprefix = \"/v2\"\n",
+    );
+    let consumer = tmp.path();
+    let fragment = consumer.join("api/extra.yaml");
+
+    let out = run_in(consumer, &["generate"]);
+    let stderr = stderr_of(&out);
+    assert_eq!(
+        (out.status.code(), stderr.contains("extra.yaml")),
+        (COULD_NOT_RUN, true),
+        "(exit code, names the file) with no fragment there; stderr: {stderr}"
+    );
+
+    fs::create_dir(consumer.join("api")).expect("create the directory");
+    fs::write(&fragment, include_str!("../fixtures/depot_fragment.yaml")).expect("write it");
+    let out = run_in(consumer, &["generate"]);
+    assert!(out.status.success(), "stderr: {}", stderr_of(&out));
+    let paths = openapi_paths(consumer);
+    for path in ["/v2/shipments/{id}", "/v2/shipments/{id}/seal"] {
+        assert!(paths.iter().any(|p| p == path), "`{path}` is in {paths:?}");
+    }
+    let check = || run_in(consumer, &["generate", "--check"]).status.code();
+    assert_eq!(check(), Some(0), "a fresh document has not drifted");
+
+    fs::write(&fragment, "info: {title: Other}\n").expect("change it");
+    assert_eq!(check(), FOUND, "the document is the old fragment's");
+}
+
 #[test]
 fn without_an_operations_section_the_openapi_document_has_no_paths() {
     let tmp = depot_consumer(

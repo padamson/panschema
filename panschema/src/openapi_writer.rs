@@ -10,7 +10,8 @@
 //! LinkML models the *data model*, not HTTP operations, so a schema alone
 //! gives schema components only. [`OpenApiWriter::with_operations`] adds the
 //! `paths` of a service over the schema's records (see
-//! [`crate::openapi_operations`]).
+//! [`crate::openapi_operations`]), and [`OpenApiWriter::with_fragment`] what
+//! its author writes by hand.
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -25,6 +26,7 @@ use crate::json_schema_writer::{
 use crate::linkml::SchemaDefinition;
 use crate::linkml_resolve::camelcase;
 use crate::manifest::OperationsConfig;
+use crate::openapi_fragment::merge;
 use crate::openapi_operations::add_operations;
 use crate::server_assigned::{server_assigned_issues, server_assigned_slots};
 
@@ -34,6 +36,7 @@ use crate::server_assigned::{server_assigned_issues, server_assigned_slots};
 #[derive(Default)]
 pub struct OpenApiWriter {
     operations: Option<OperationsConfig>,
+    fragment: Option<Value>,
 }
 
 impl OpenApiWriter {
@@ -42,7 +45,8 @@ impl OpenApiWriter {
     }
 
     /// Describe a service's operations too, as a manifest's
-    /// `[generate.<name>.operations]` configures them.
+    /// `[generate.<name>.operations]` configures them, but for its
+    /// `fragment`, which [`with_fragment`](Self::with_fragment) takes.
     ///
     /// ```
     /// use panschema::linkml::SchemaDefinition;
@@ -79,9 +83,36 @@ impl OpenApiWriter {
         self
     }
 
+    /// A writer that adds `fragment` to the document: the OpenAPI a service
+    /// writes by hand for what its schema cannot say.
+    /// [`read_fragment`](crate::openapi_fragment::read_fragment) reads one
+    /// from a file.
+    ///
+    /// ```
+    /// use panschema::linkml::SchemaDefinition;
+    /// use panschema::openapi_writer::OpenApiWriter;
+    /// use serde_json::json;
+    ///
+    /// let fragment = json!({
+    ///     "info": { "title": "Depot API" },
+    ///     "paths": { "/sign-in": { "post": { "operationId": "signIn" } } }
+    /// });
+    ///
+    /// let document = OpenApiWriter::new()
+    ///     .with_fragment(fragment)
+    ///     .document(&SchemaDefinition::new("depot"))?;
+    /// assert_eq!(document["info"]["title"], "Depot API");
+    /// assert_eq!(document["paths"]["/sign-in"]["post"]["operationId"], "signIn");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn with_fragment(mut self, fragment: Value) -> Self {
+        self.fragment = Some(fragment);
+        self
+    }
+
     /// The document [`write`](Writer::write) writes. Refused when the
-    /// `server_assigned` annotation on a class's slot is defective, or the operations and the
-    /// schema do not fit together, and where [`build_openapi`] refuses the
+    /// `server_assigned` annotation on a class's slot is defective, or the operations, the
+    /// fragment, and the schema do not fit together, and where [`build_openapi`] refuses the
     /// schema.
     pub fn document(&self, schema: &SchemaDefinition) -> IoResult<Value> {
         let issues = server_assigned_issues(schema);
@@ -92,6 +123,9 @@ impl OpenApiWriter {
         if let Some(operations) = &self.operations {
             add_operations(&mut document, schema, operations)
                 .map_err(|e| IoError::Write(e.to_string()))?;
+        }
+        if let Some(fragment) = &self.fragment {
+            merge(&mut document, fragment.clone()).map_err(|e| IoError::Write(e.to_string()))?;
         }
         Ok(document)
     }
@@ -142,7 +176,7 @@ pub fn build_openapi(schema: &SchemaDefinition) -> IoResult<Value> {
 }
 
 /// Whether OpenAPI takes `name` as the key of a component.
-fn is_component_name(name: &str) -> bool {
+pub(crate) fn is_component_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()

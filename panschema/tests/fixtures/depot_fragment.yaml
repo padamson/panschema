@@ -1,0 +1,74 @@
+# What the depot's service does that its schema cannot say.
+openapi: 3.1.0
+info:
+  title: Depot API
+  description: Ships parcels.
+  license: {name: MIT}
+servers:
+  - url: https://depot.example.org
+security:
+  - session: []
+paths:
+  /v2/sign-in:
+    post:
+      operationId: signIn
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Credentials"}
+      responses:
+        200:
+          description: Signed in
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Session"}
+        401: {$ref: "#/components/responses/Unauthorized"}
+  /v2/shipments/{id}/seal:
+    parameters:
+      - {$ref: "#/components/parameters/ShipmentId"}
+    post:
+      operationId: sealShipment
+      security:
+        - session: [seal]
+      responses:
+        200:
+          description: The shipment, sealed
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Shipment"}
+        404: {$ref: "#/components/responses/NotFound"}
+components:
+  schemas:
+    Credentials:
+      type: object
+      properties:
+        email: {type: string}
+        password: {type: string}
+      required: [email, password]
+    Session:
+      type: object
+      properties:
+        token: {type: string}
+        expires_at: {type: [string, "null"], format: date-time}
+      required: [token]
+  parameters:
+    ShipmentId:
+      name: id
+      in: path
+      required: true
+      schema: {type: string}
+  responses:
+    NotFound:
+      description: No such shipment
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Unauthorized:
+      description: The credentials are wrong
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+  securitySchemes:
+    session: {type: http, scheme: bearer}
